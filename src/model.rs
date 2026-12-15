@@ -1,4 +1,5 @@
 mod history;
+pub use history::Sample;
 
 use std::time::{Duration, Instant};
 use time::OffsetDateTime;
@@ -54,7 +55,7 @@ pub struct Snapshot {
     pub alias: String,
     pub ssh_user: String,
     pub cpu_percent: Option<u8>,
-    pub cpu_history: Vec<Option<f32>>,
+    pub cpu_history: Vec<Sample>,
     pub absent_charts: Vec<history::AbsentChart>,
     pub cores: Option<u32>,
     pub load: Option<f32>,
@@ -101,9 +102,8 @@ pub struct Gpu {
     pub mig_enabled: bool,
     pub utilization: Option<u8>,
     pub memory: Memory,
-    /// Chronological percentages. Missing intervals remain None.
-    pub utilization_history: Vec<Option<f32>>,
-    pub memory_history: Vec<Option<f32>>,
+    pub utilization_history: Vec<Sample>,
+    pub memory_history: Vec<Sample>,
     pub temperature_c: Option<i32>,
     pub power_w: Option<f32>,
     pub power_limit_w: Option<f32>,

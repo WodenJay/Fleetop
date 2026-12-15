@@ -1,26 +1,22 @@
-use crate::ui::palette;
+use crate::{model::Sample, ui::palette};
 use gpui_kit::{
     Bounds, IntoElement, PathBuilder, Pixels, Styled, Window, canvas, fill, point, px, rgb, rgba,
     size,
 };
 
-fn runs(samples: &[Option<f32>]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
-    let mut i = 0;
-    std::iter::from_fn(move || {
-        while i < samples.len() && samples[i].is_none() {
-            i += 1;
-        }
-        let start = i;
-        while i < samples.len() && samples[i].is_some() {
-            i += 1;
-        }
-        (start < i).then_some(start..i)
-    })
+fn runs(samples: &[Sample]) -> impl Iterator<Item = &[Sample]> {
+    samples
+        .split(|s| s.value.is_none())
+        .filter(|run| !run.is_empty())
+}
+
+fn age_fraction(sample: &Sample, latest: &Sample) -> f32 {
+    (latest.at - sample.at).as_seconds_f32() / Sample::WINDOW.as_seconds_f32()
 }
 
 pub(in crate::ui) fn chart(
-    values: &[Option<f32>],
-    memory: Option<&[Option<f32>]>,
+    values: &[Sample],
+    memory: Option<&[Sample]>,
     color: u32,
 ) -> impl IntoElement {
     let values = values.to_vec();
@@ -48,23 +44,23 @@ pub(in crate::ui) fn chart(
 }
 
 fn series(
-    samples: &[Option<f32>],
+    samples: &[Sample],
     bounds: Bounds<Pixels>,
     color: u32,
     dashed: bool,
     window: &mut Window,
 ) {
     let base = bounds.bottom() - px(2.);
-    let step = (bounds.size.width - px(4.)) / (samples.len().max(60) - 1) as f32;
-    let at = |i: usize| {
+    let Some(latest) = samples.last() else { return };
+    let at = |sample: &Sample| {
         point(
-            bounds.right() - px(2.) - step * (samples.len() - 1 - i) as f32,
-            base - (bounds.size.height - px(4.)) * (samples[i].unwrap().clamp(0., 100.) / 100.),
+            bounds.right() - px(2.) - (bounds.size.width - px(4.)) * age_fraction(sample, latest),
+            base - (bounds.size.height - px(4.)) * (sample.value.unwrap().clamp(0., 100.) / 100.),
         )
     };
     for run in runs(samples) {
-        let first = at(run.start);
-        let last = at(run.end - 1);
+        let first = at(&run[0]);
+        let last = at(&run[run.len() - 1]);
         if run.len() == 1 {
             window.paint_quad(fill(
                 Bounds::new(first - point(px(1.), px(1.)), size(px(2.), px(2.))),
@@ -81,8 +77,8 @@ fn series(
         area.move_to(point(first.x, base));
         area.line_to(first);
         line.move_to(first);
-        for i in run.skip(1) {
-            let point = at(i);
+        for sample in &run[1..] {
+            let point = at(sample);
             if !dashed {
                 area.line_to(point);
             }
@@ -102,7 +98,41 @@ fn series(
 }
 
 #[test]
+fn slow_samples_form_one_line() {
+    use crate::model::{Gpu, Snapshot};
+    let mut host = Snapshot::default();
+    for i in 0..30 {
+        host.observe(Snapshot {
+            last_seen: Some(time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(i * 2)),
+            cpu_percent: Some(100),
+            gpus: vec![Gpu {
+                utilization: Some(100),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+    let samples = &host.gpus[0].utilization_history;
+    for series in [samples, &host.cpu_history] {
+        assert_eq!(runs(series).map(<[_]>::len).collect::<Vec<_>>(), [30]);
+        assert_eq!(age_fraction(&series[0], &series[29]), 58. / 60.);
+    }
+}
+
+#[test]
 fn missing_samples_leave_gaps_at_their_original_times() {
-    let samples = [Some(9.), Some(0.), None, None, Some(45.)];
-    assert_eq!(runs(&samples).collect::<Vec<_>>(), [0..2, 4..5]);
+    let mut host = crate::model::Snapshot::default();
+    for (i, cpu_percent) in [Some(9), Some(0), None, None, Some(45)]
+        .into_iter()
+        .enumerate()
+    {
+        host.observe(crate::model::Snapshot {
+            last_seen: Some(time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(i as i64)),
+            cpu_percent,
+            ..Default::default()
+        });
+    }
+    let samples = &host.cpu_history;
+    assert_eq!(runs(samples).map(<[_]>::len).collect::<Vec<_>>(), [2, 1]);
+    assert_eq!(age_fraction(&samples[1], &samples[4]), 3. / 60.);
 }

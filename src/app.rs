@@ -483,12 +483,19 @@ fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
     let recovered = &sections[1].hosts[0];
     assert!(recovered.live());
     assert_eq!(recovered.cpu_percent, Some(28));
-    assert_eq!(recovered.cpu_history, [Some(42.), None, Some(28.)]);
+    assert_eq!(
+        recovered
+            .cpu_history
+            .iter()
+            .map(|s| s.value)
+            .collect::<Vec<_>>(),
+        [Some(42.), None, Some(28.)]
+    );
     assert_eq!(sections.len(), 2);
 }
 
 #[test]
-fn charts_retain_sixty_intervals_by_device_across_missing_readings() {
+fn charts_retain_sixty_seconds_by_device_across_missing_readings() {
     use crate::model::{Gpu, Memory};
     let mut layout = Layout::default();
     let mut sections = layout.regroup(vec![Snapshot {
@@ -529,18 +536,24 @@ fn charts_retain_sixty_intervals_by_device_across_missing_readings() {
         );
     }
     let host = sections.iter().flat_map(|s| &s.hosts).next().unwrap();
-    assert_eq!(host.cpu_history.len(), 60);
-    assert_eq!(host.cpu_history[0], Some(6.));
+    assert_eq!(host.cpu_history.len(), 58);
+    assert_eq!(host.cpu_history[0].value, Some(6.));
     let device = &host.gpus[0];
     assert_eq!(
-        &device.utilization_history[54..],
-        &[Some(60.), None, Some(62.), None, None, Some(65.)]
+        device.utilization_history[54..]
+            .iter()
+            .map(|s| s.value)
+            .collect::<Vec<_>>(),
+        [Some(60.), None, Some(62.), Some(65.)]
     );
     assert_eq!(
-        &device.memory_history[54..],
-        &[Some(25.), None, None, None, None, Some(25.)]
+        device.memory_history[54..]
+            .iter()
+            .map(|s| s.value)
+            .collect::<Vec<_>>(),
+        [Some(25.), None, None, Some(25.)]
     );
-    assert_eq!(host.gpus[1].utilization_history[55], Some(90.));
+    assert_eq!(host.gpus[1].utilization_history[55].value, Some(90.));
 }
 
 #[test]

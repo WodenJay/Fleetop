@@ -1,28 +1,37 @@
 use super::Snapshot;
 
-const LIMIT: usize = 60;
+use time::{Duration, OffsetDateTime};
+
+#[derive(Clone, Copy)]
+pub struct Sample {
+    pub at: OffsetDateTime,
+    pub value: Option<f32>,
+}
+
+impl Sample {
+    pub const WINDOW: Duration = Duration::seconds(60);
+}
 
 // Retain trends through a missing device or driver error, without counting stale GPUs.
 pub struct AbsentChart {
     index: u32,
-    utilization: Vec<Option<f32>>,
-    memory: Vec<Option<f32>>,
-}
-
-fn append(series: &mut Vec<Option<f32>>, gaps: usize, value: Option<f32>) {
-    series.resize(series.len() + gaps, None);
-    series.push(value);
-    series.drain(..series.len().saturating_sub(LIMIT));
+    utilization: Vec<Sample>,
+    memory: Vec<Sample>,
 }
 
 impl Snapshot {
     pub fn observe(&mut self, mut next: Snapshot) {
-        let gaps = self.last_seen.zip(next.last_seen).map_or(0, |(last, now)| {
-            let elapsed = (now - last).whole_seconds();
-            (elapsed - 1).clamp(i64::from(self.failure.is_some()), LIMIT as i64 - 1) as usize
-        });
+        let at = next.last_seen.unwrap_or_else(OffsetDateTime::now_utc);
+        let append = |series: &mut Vec<Sample>, value| {
+            series.retain(|s| s.at <= at && at - s.at < Sample::WINDOW);
+            // Slow collection changes point spacing. Only a failed connection breaks all lines.
+            if self.failure.is_some() && series.last().is_some_and(|s| s.value.is_some()) {
+                series.push(Sample { at, value: None });
+            }
+            series.push(Sample { at, value });
+        };
         next.cpu_history = std::mem::take(&mut self.cpu_history);
-        append(&mut next.cpu_history, gaps, next.cpu_percent.map(f32::from));
+        append(&mut next.cpu_history, next.cpu_percent.map(f32::from));
 
         let mut charts = std::mem::take(&mut self.absent_charts);
         charts.extend(self.gpus.drain(..).map(|gpu| AbsentChart {
@@ -42,21 +51,17 @@ impl Snapshot {
                 .zip(gpu.memory.total_mib)
                 .filter(|&(_, total)| total > 0)
                 .map(|(used, total)| 100. * used as f32 / total as f32);
-            append(
-                &mut gpu.utilization_history,
-                gaps,
-                gpu.utilization.map(f32::from),
-            );
-            append(&mut gpu.memory_history, gaps, memory);
+            append(&mut gpu.utilization_history, gpu.utilization.map(f32::from));
+            append(&mut gpu.memory_history, memory);
         }
         charts.retain_mut(|chart| {
-            append(&mut chart.utilization, gaps, None);
-            append(&mut chart.memory, gaps, None);
+            append(&mut chart.utilization, None);
+            append(&mut chart.memory, None);
             chart
                 .utilization
                 .iter()
                 .chain(&chart.memory)
-                .any(Option::is_some)
+                .any(|s| s.value.is_some())
         });
         next.absent_charts = charts;
         *self = next;
