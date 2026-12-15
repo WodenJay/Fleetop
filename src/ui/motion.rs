@@ -1,4 +1,4 @@
-use crate::model::Snapshot;
+use crate::model::{Gpu, Snapshot};
 use std::{collections::HashMap, time::Instant};
 
 #[derive(Default)]
@@ -25,6 +25,13 @@ fn metrics(host: &Snapshot) -> Snapshot {
         gpus: host.gpus.clone(),
         ..Default::default()
     }
+}
+
+fn unattributed(gpu: &Gpu) -> Option<u64> {
+    let owners = gpu.allocations.as_ref()?;
+    gpu.memory
+        .used_mib?
+        .checked_sub(owners.iter().map(|a| a.mib).sum())
 }
 
 impl Motion {
@@ -103,20 +110,21 @@ impl Motion {
             if let Some((a, b)) = prev.temperature_c.zip(gpu.temperature_c) {
                 frame.temperature_c = Some(mix(a.into(), b.into()).round() as i32);
             }
-            // A changed owner set or attribution gap must appear immediately.
+            // Ease each segment separately to avoid rounding errors creating an
+            // Unknown label. Changes in ownership or visibility take effect at once.
             if let (Some(before), Some(after), Some(owners)) =
                 (&prev.allocations, &gpu.allocations, &mut frame.allocations)
                 && before
                     .iter()
                     .map(|a| &a.user)
                     .eq(after.iter().map(|a| &a.user))
-                && Some(before.iter().map(|a| a.mib).sum()) == prev.memory.used_mib
-                && Some(after.iter().map(|a| a.mib).sum()) == gpu.memory.used_mib
+                && let Some((a, b)) = unattributed(prev).zip(unattributed(gpu))
+                && (a == 0) == (b == 0)
             {
                 for ((a, b), owner) in before.iter().zip(after).zip(owners.iter_mut()) {
                     owner.mib = mib(a.mib, b.mib);
                 }
-                frame.memory.used_mib = Some(owners.iter().map(|a| a.mib).sum());
+                frame.memory.used_mib = Some(owners.iter().map(|a| a.mib).sum::<u64>() + mib(a, b));
             }
         }
         true
@@ -127,6 +135,25 @@ impl Motion {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn interpolate_used_memory_without_losing_unknown_usage() {
+        let mut host = crate::samples::fleet().remove(0).hosts.remove(0);
+        let now = Instant::now();
+        let mut motion = Motion::default();
+        let gpu = &mut host.gpus[0];
+        gpu.allocations.as_mut().unwrap()[0].mib = 100;
+        gpu.memory.used_mib = Some(120);
+        motion.update(&host, now);
+        host.last_seen = host.last_seen.map(|t| t + Duration::from_secs(1));
+        host.gpus[0].allocations.as_mut().unwrap()[0].mib = 500;
+        host.gpus[0].memory.used_mib = Some(560);
+        motion.update(&host, now);
+        motion.update(&host, now + Duration::from_millis(350));
+        let gpu = &motion.display(&host).gpus[0];
+        assert_eq!(gpu.memory.used_mib, Some(505));
+        assert_eq!(gpu.memory_by_user().last(), Some((None, 55)));
+    }
 
     #[test]
     fn interpolate_by_device_without_inventing_missing_or_stale_readings() {
