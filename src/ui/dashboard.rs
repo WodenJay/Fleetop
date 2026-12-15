@@ -11,7 +11,7 @@ use super::{
 use crate::{
     app::Fleetop,
     model::Snapshot,
-    settings::{Layout, Section},
+    settings::{Layout, PINNED, Section},
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -127,7 +127,7 @@ impl Fleetop {
         let mut found = false;
         for (index, section) in self.sections.iter().enumerate() {
             let (collapsed, hosts) = filtered(section, &self.layout, query);
-            if hosts.is_empty() && !show_empty_groups {
+            if hosts.is_empty() && (!show_empty_groups || section.name == PINNED) {
                 continue;
             }
             found = true;
