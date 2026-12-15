@@ -175,10 +175,13 @@ impl Change {
             #[cfg(windows)]
             Self::Terminal => {
                 let alias = alias.to_owned();
+                let template = app.layout.terminal.active_template().map(str::to_owned);
                 let handle = window.window_handle();
                 cx.spawn(async move |_, cx| {
                     let result = cx
-                        .background_spawn(async move { terminal::open(&alias) })
+                        .background_spawn(
+                            async move { terminal::open(&alias, template.as_deref()) },
+                        )
                         .await;
                     if let Err(e) = result {
                         let _ = handle.update(cx, |_, window, cx| {
@@ -193,7 +196,7 @@ impl Change {
             }
             #[cfg(unix)]
             Self::Terminal => {
-                if let Err(e) = terminal::open(alias) {
+                if let Err(e) = terminal::open(alias, app.layout.terminal.active_template()) {
                     window.push_notification(
                         Notification::error(format!("Cannot open terminal: {e}")),
                         cx,

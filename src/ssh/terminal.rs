@@ -134,15 +134,24 @@ fn open_with(
     spawn(terminal(legacy, alias))
 }
 
+/// What `auto` opens, for the settings page.
+pub const AUTO: &str = if cfg!(windows) {
+    "Auto opens PowerShell 7, or Windows PowerShell when it is missing."
+} else if cfg!(target_os = "macos") {
+    "Auto opens Terminal.app."
+} else {
+    "Auto opens xdg-terminal-exec, or x-terminal-emulator when it is missing."
+};
+
 #[cfg(windows)]
-pub fn open(alias: &str) -> io::Result<()> {
+fn auto(alias: &str) -> io::Result<()> {
     open_with(alias, pwsh_on_path().as_deref(), |command| {
         async_process::Command::from(command).spawn().map(drop)
     })
 }
 
 #[cfg(unix)]
-pub fn open(alias: &str) -> io::Result<()> {
+fn auto(alias: &str) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     let alias = &clipboard(alias)?;
     let child = async_process::Command::from(terminal(alias)).spawn();
@@ -156,9 +165,84 @@ pub fn open(alias: &str) -> io::Result<()> {
     child.map(drop)
 }
 
+const PLACEHOLDER: &str = "{ssh}";
+
+/// Build a custom terminal command. `{ssh}` expands to `ssh -- <alias>` as
+/// separate arguments, so no shell ever parses the alias.
+pub fn custom(template: &str, alias: &str) -> Result<Command, String> {
+    let words = shlex::split(template).ok_or("Unbalanced quotes or trailing backslash")?;
+    if words
+        .iter()
+        .any(|w| w != PLACEHOLDER && w.contains(PLACEHOLDER))
+    {
+        return Err("{ssh} must be a separate argument".into());
+    }
+    if !words.iter().any(|w| w == PLACEHOLDER) {
+        return Err("Add {ssh} where the ssh command goes".into());
+    }
+    // Windows Terminal splits its command line at `;` unless escaped.
+    let windows_terminal = std::path::Path::new(&words[0])
+        .file_stem()
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("wt"));
+    let alias = if windows_terminal {
+        alias.replace(';', r"\;")
+    } else {
+        alias.to_owned()
+    };
+    let mut args = words.into_iter().flat_map(|word| {
+        if word == PLACEHOLDER {
+            vec!["ssh".into(), "--".into(), alias.clone()]
+        } else {
+            vec![word]
+        }
+    });
+    let mut command = Command::new(args.next().unwrap_or_default());
+    command.args(args);
+    #[cfg(windows)]
+    command.creation_flags(0x10); // CREATE_NEW_CONSOLE for console terminals
+    Ok(command)
+}
+
+pub fn check(template: &str) -> Result<(), String> {
+    custom(template, "host").map(drop)
+}
+
+/// Open the custom template when it is usable, otherwise the platform default.
+pub fn open(alias: &str, template: Option<&str>) -> io::Result<()> {
+    match template.map(|template| custom(template, alias)) {
+        Some(Ok(command)) => async_process::Command::from(command).spawn().map(drop),
+        _ => auto(alias),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_template_keeps_ssh_and_alias_as_separate_arguments() {
+        let alias = "-o 'x';$(echo test)";
+        let command = custom(r#"alacritty -T "My Host" -e {ssh}"#, alias).unwrap();
+        assert_eq!(command.get_program(), "alacritty");
+        let args = command.get_args().collect::<Vec<_>>();
+        assert_eq!(args, ["-T", "My Host", "-e", "ssh", "--", alias]);
+    }
+
+    #[test]
+    fn windows_terminal_keeps_semicolons_inside_the_alias() {
+        let command = custom(r#""C:\Apps\WT.exe" {ssh}"#, "a;b").unwrap();
+        assert_eq!(command.get_args().last().unwrap(), r"a\;b");
+        let command = custom("alacritty -e {ssh}", "a;b").unwrap();
+        assert_eq!(command.get_args().last().unwrap(), "a;b");
+    }
+
+    #[test]
+    fn templates_need_a_standalone_placeholder_and_balanced_quotes() {
+        for template in ["", "wt.exe", "kitty --cmd={ssh}", "alacritty -e \"{ssh}"] {
+            assert!(check(template).is_err(), "{template}");
+        }
+        assert!(check("alacritty -e {ssh}").is_ok());
+    }
 
     #[cfg(windows)]
     #[test]

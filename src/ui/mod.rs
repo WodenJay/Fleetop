@@ -4,7 +4,7 @@ pub(crate) mod detail;
 mod metrics;
 pub(crate) mod motion;
 mod organize;
-mod settings;
+pub(crate) mod settings;
 pub(crate) mod theme;
 mod titlebar;
 pub(crate) mod updates;
@@ -13,7 +13,7 @@ use crate::{
     app::Fleetop,
     model::{GpuIssue, Snapshot},
 };
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
 use theme::{Colors, dp, palette, scale};
 
@@ -27,6 +27,27 @@ const MONO: &str = if cfg!(target_os = "windows") {
 
 fn row() -> Div {
     div().flex().items_center()
+}
+/// A text button that leaves the current layer, with its Esc hint.
+fn back_link(id: &'static str, label: &'static str, p: Colors) -> Stateful<Div> {
+    row()
+        .id(id)
+        .h(dp(28.))
+        .gap(dp(7.))
+        .cursor_pointer()
+        .text_color(rgb(p.secondary))
+        .hover(move |d| d.text_color(rgb(p.text)))
+        .child(Icon::new(IconName::ArrowLeft).size(dp(15.)))
+        .child(label)
+        .child(
+            div()
+                .rounded(dp(4.))
+                .border_1()
+                .border_color(rgb(p.line))
+                .px(dp(4.))
+                .text_size(dp(11.))
+                .child("Esc"),
+        )
 }
 fn dot(color: u32) -> Div {
     div()

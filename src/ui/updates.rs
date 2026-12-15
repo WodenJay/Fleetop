@@ -24,6 +24,13 @@ impl Updates {
         state
     }
 
+    /// Settings may open long after the throttled startup check skipped the request.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.available() && self.busy.is_none() {
+            self.check(true, cx);
+        }
+    }
+
     pub fn available(&self) -> bool {
         self.release.is_some()
     }

@@ -1,0 +1,156 @@
+mod about;
+mod appearance;
+mod terminal;
+
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        Icon, Sizable,
+        button::{Button, ButtonVariants},
+        input::{InputEvent, InputState},
+        setting::{SettingField, Settings},
+    },
+    prelude::*,
+    *,
+};
+
+use super::{Colors, dp, palette, row};
+use crate::app::Fleetop;
+
+/// The open settings page and the editor it keeps across renders.
+pub(crate) struct SettingsPanel {
+    focus: FocusHandle,
+    template: Entity<InputState>,
+    _template_events: Subscription,
+}
+
+impl Fleetop {
+    pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = self.settings.take() {
+            let template = panel.template.read(cx).value();
+            self.save_template(&template, cx);
+            // Esc only reaches the app through a focused element.
+            if let Some(detail) = &self.detail {
+                window.focus(&detail.focus, cx);
+            }
+        } else {
+            self.updates.update(cx, |updates, cx| updates.refresh(cx));
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            let template = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(terminal::EXAMPLE)
+                    .default_value(self.layout.terminal.template.clone())
+            });
+            let events = cx.subscribe(&template, |app, input, event: &InputEvent, cx| {
+                match event {
+                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                        let template = input.read(cx).value();
+                        app.save_template(&template, cx);
+                    }
+                    // Validation follows the text as it is typed.
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::Focus => {}
+                }
+            });
+            self.settings = Some(SettingsPanel {
+                focus,
+                template,
+                _template_events: events,
+            });
+        }
+        cx.notify();
+    }
+
+    fn save_template(&mut self, template: &str, cx: &mut Context<Self>) {
+        if self.layout.terminal.template != template {
+            self.edit_preferences(|layout| layout.terminal.template = template.into(), cx);
+        }
+    }
+
+    pub(super) fn settings_layer(&self, cx: &Context<Self>) -> Option<Div> {
+        let panel = self.settings.as_ref()?;
+        let p = palette(cx);
+        let view = cx.weak_entity();
+        let back = super::back_link("close-settings", "Back", p)
+            .on_click(cx.listener(|app, _, window, cx| app.toggle_settings(window, cx)));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .track_focus(&panel.focus)
+                .flex()
+                .flex_col()
+                .bg(rgb(p.bg))
+                .child(row().flex_shrink_0().px(dp(16.)).py(dp(8.)).child(back))
+                .child(
+                    div().flex_1().min_h_0().child(
+                        Settings::new("settings")
+                            .searchable(false)
+                            .page(appearance::page(view.clone()))
+                            .page(terminal::page(
+                                view,
+                                panel.template.clone(),
+                                self.layout.terminal.custom,
+                            ))
+                            .page(about::page(self.updates.clone())),
+                    ),
+                ),
+        )
+    }
+}
+
+fn segmented<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: &[(T, Option<IconName>, &'static str)],
+    current: T,
+    p: Colors,
+    select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    row()
+        .rounded(dp(8.))
+        .bg(rgb(p.panel))
+        .border_1()
+        .border_color(rgb(p.line))
+        .children(
+            options
+                .iter()
+                .enumerate()
+                .map(|(i, &(value, icon, label))| {
+                    let select = select.clone();
+                    Button::new((id, i))
+                        .ghost()
+                        .small()
+                        .when_some(icon, |button, icon| button.icon(Icon::new(icon)))
+                        .label(label)
+                        .when(value == current, |button| button.bg(rgb(p.line)))
+                        .on_click(move |_, window, cx| select(value, window, cx))
+                }),
+        )
+}
+
+/// A segmented field that shows one app setting and applies the picked value.
+fn choice<T: Copy + PartialEq + 'static>(
+    view: WeakEntity<Fleetop>,
+    id: &'static str,
+    options: &'static [(T, Option<IconName>, &'static str)],
+    get: fn(&Fleetop) -> T,
+    set: fn(&mut Fleetop, T, &mut Window, &mut Context<Fleetop>),
+) -> SettingField<SharedString> {
+    SettingField::render(move |_, _, cx| {
+        let Some(app) = view.upgrade() else {
+            return div();
+        };
+        let view = view.clone();
+        segmented(
+            id,
+            options,
+            get(app.read(cx)),
+            palette(cx),
+            move |value, window, cx| {
+                let _ = view.update(cx, |app, cx| set(app, value, window, cx));
+            },
+        )
+    })
+}

@@ -3,8 +3,7 @@ mod sessions;
 use sessions::Sessions;
 
 use gpui_kit::{
-    AppContext, Context, Entity, FocusHandle, Focusable, Keystroke, Modifiers, Subscription, Task,
-    Window,
+    AppContext, Context, Entity, Focusable, Keystroke, Modifiers, Subscription, Task, Window,
     component::{
         WindowExt,
         input::{InputEvent, InputState},
@@ -38,7 +37,7 @@ pub fn totals(sections: &[Section]) -> Totals {
     counts
 }
 
-fn primary(stroke: &Keystroke) -> bool {
+fn has_primary_modifier(stroke: &Keystroke) -> bool {
     stroke.modifiers == Modifiers::control()
         || (cfg!(target_os = "macos") && stroke.modifiers == Modifiers::command())
 }
@@ -47,13 +46,13 @@ fn search_shortcut(stroke: &Keystroke, editing: bool) -> bool {
     !editing
         && match stroke.key.as_str() {
             "/" => stroke.modifiers == Modifiers::none(),
-            "k" => primary(stroke),
+            "k" => has_primary_modifier(stroke),
             _ => false,
         }
 }
 
 fn settings_shortcut(stroke: &Keystroke) -> bool {
-    stroke.key == "," && primary(stroke)
+    stroke.key == "," && has_primary_modifier(stroke)
 }
 
 pub struct Fleetop {
@@ -61,7 +60,7 @@ pub struct Fleetop {
     pub sessions: Sessions<Task<()>>,
     pub search: Entity<InputState>,
     pub updates: Entity<crate::ui::updates::Updates>,
-    pub settings: Option<FocusHandle>,
+    pub settings: Option<crate::ui::settings::SettingsPanel>,
     pub detail: Option<crate::ui::detail::Detail>,
     pub motion: crate::ui::motion::Motion,
     pub aliases: Vec<String>,
@@ -163,6 +162,13 @@ impl Fleetop {
         if self.sessions.retry(alias, |alias| Self::start(alias, cx)) {
             cx.notify();
         }
+    }
+
+    /// Save a preference that leaves the shown hosts unchanged.
+    pub fn edit_preferences(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
+        edit(&mut self.layout);
+        self.layout.save();
+        cx.notify();
     }
 
     pub fn edit_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {

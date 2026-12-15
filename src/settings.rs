@@ -35,6 +35,20 @@ impl Scale {
     }
 }
 
+/// How "Open terminal" starts ssh. The template survives switching back to Auto.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Terminal {
+    pub custom: bool,
+    pub template: String,
+}
+
+impl Terminal {
+    pub fn active_template(&self) -> Option<&str> {
+        self.custom.then_some(self.template.as_str())
+    }
+}
+
 pub struct Section {
     pub name: String,
     pub collapsed: bool,
@@ -50,6 +64,7 @@ pub struct Layout {
     pub error: Option<String>,
     pub theme: Appearance,
     pub scale: Scale,
+    pub terminal: Terminal,
     groups: Vec<Group>,
     pins: Vec<String>,
     names: HashMap<String, String>,

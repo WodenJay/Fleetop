@@ -6,7 +6,7 @@ use super::{
     Colors, MONO, chart, dot, dp, metrics::color, palette, row, scale, status, status_dot,
 };
 use crate::app::Fleetop;
-use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
+use gpui_kit::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 pub(super) type Origin = Rc<Cell<Bounds<Pixels>>>;
@@ -72,26 +72,9 @@ impl Fleetop {
             return None;
         };
         let content_width = (width - 56.).min(1444.);
-        let back = row()
-            .id("all-servers")
+        let back = super::back_link("all-servers", "All servers", p)
             .w(dp(128.))
-            .h(dp(28.))
-            .gap(dp(7.))
             .mb(dp(10.))
-            .cursor_pointer()
-            .text_color(rgb(p.secondary))
-            .hover(move |d| d.text_color(rgb(p.text)))
-            .child(Icon::new(IconName::ArrowLeft).size(dp(15.)))
-            .child("All servers")
-            .child(
-                div()
-                    .rounded(dp(4.))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .px(dp(4.))
-                    .text_size(dp(11.))
-                    .child("Esc"),
-            )
             .on_click(cx.listener(|app, _, _, cx| app.close_detail(cx)));
         let name = self.layout.display_name(&host.alias);
         let title = row()
