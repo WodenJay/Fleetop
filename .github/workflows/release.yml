@@ -150,16 +150,7 @@ jobs:
           if gh release view "$TAG" --json isDraft > "$RUNNER_TEMP/state"; then
             jq -e '.isDraft' "$RUNNER_TEMP/state"
           else
-            gh release create "$TAG" --verify-tag --draft --generate-notes --notes-file - <<'NOTES'
-          ## First launch
-
-          Make sure `ssh` is on your PATH. Check the download against `SHA256SUMS` before opening it.
-
-          - **Windows x64:** Extract the ZIP and run `fleetop.exe`. The executable is unsigned. If SmartScreen warns you, verify the download before choosing **More info → Run anyway**.
-          - **macOS:** Choose the `aarch64` DMG for Apple Silicon or `x86_64` for Intel. Drag Fleetop into Applications and eject the disk image. Fleetop is ad-hoc signed, not notarized. If Gatekeeper blocks it, verify the download and use **System Settings → Privacy & Security → Open Anyway**. The macOS ZIPs are for in-app updates.
-          - **Linux:** Run `chmod +x <file>.AppImage`, then `./<file>.AppImage`. Built on Ubuntu 24.04 (glibc 2.39). If FUSE is unavailable, try `./<file>.AppImage --appimage-extract-and-run`.
-
-          NOTES
+            gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-from-tag
           fi
           gh release upload "$TAG" ./* --clobber
           cd ../..
