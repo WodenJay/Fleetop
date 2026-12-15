@@ -1,4 +1,6 @@
 mod install;
+#[cfg(unix)]
+pub use install::run_helper;
 pub use install::{restart, restart_dir, window_opened};
 
 use anyhow::{Context, Result, ensure};

@@ -23,10 +23,19 @@ fn main() {
         println!("fleetop {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    #[cfg(unix)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--install-update")
+    {
+        if let Err(err) = update::run_helper() {
+            eprintln!("Update failed: {err:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let handoff = update::restart_dir();
-    let dir = dirs::data_local_dir()
-        .expect("locate local data directory")
-        .join("Fleetop");
+    let dir = instance::directory();
     let Some(_instance) =
         instance::acquire(&dir, handoff.is_some()).expect("lock Fleetop instance")
     else {

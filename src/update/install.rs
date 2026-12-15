@@ -1,10 +1,14 @@
 mod handoff;
+mod helper;
+#[cfg(unix)]
 mod swap;
 use super::Verified;
 #[cfg(any(not(windows), test))]
 use anyhow::ensure;
 use anyhow::{Context, Result, bail};
 pub use handoff::{restart_dir, window_opened};
+#[cfg(unix)]
+pub use helper::run_helper;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -29,12 +33,13 @@ fn stage(bytes: &[u8], dir: &Path) -> Result<PathBuf> {
     ensure!(
         Command::new("/usr/bin/ditto")
             .args(["-x", "-k"])
-            .arg(zip)
+            .arg(&zip)
             .arg(dir)
             .status()?
             .success(),
         "Could not extract application"
     );
+    fs::remove_file(zip)?;
     let path = dir.join("Fleetop.app");
     ensure!(
         Command::new("/usr/bin/codesign")
@@ -83,6 +88,7 @@ fn destination() -> Result<PathBuf> {
     }
 }
 
+#[cfg(any(unix, test))]
 fn command(path: &Path) -> Command {
     if cfg!(target_os = "macos") {
         Command::new(path.join("Contents/MacOS/fleetop"))
@@ -104,42 +110,54 @@ pub fn restart(package: Verified) -> Result<()> {
         .prefix(".fleetop-")
         .tempdir_in(target.parent().context("Invalid install path")?)
         .context("Cannot write to the installation directory. Install manually")?;
-    let next = stage(&package.0, work.path())?;
-    replace(&target, &next, work, handoff::launch)
+    stage(&package.0, work.path())?;
+    helper::start(&target, work)
 }
 
+#[cfg(unix)]
+enum Installation {
+    Updated,
+    Original(std::io::Error),
+}
+
+#[cfg(unix)]
 fn replace(
     target: &Path,
     next: &Path,
-    work: tempfile::TempDir,
+    work: &Path,
     launch: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
-) -> Result<()> {
-    let backup = match swap::install(target, next) {
-        Ok(backup) => backup,
-        Err(err) => {
-            // ReplaceFileW can fail after moving the original to the backup.
-            #[cfg(windows)]
-            if work.path().join("previous.exe").exists() {
-                let dir = work.keep();
-                bail!(
-                    "Replacement failed: {err}. Original saved in {}",
-                    dir.display()
-                );
+) -> Result<Installation> {
+    let result = match swap::exchange(target, next) {
+        Ok(()) => {
+            let result = launch(target, work);
+            if result.is_err() {
+                // Leave the original intact if rollback itself fails.
+                swap::exchange(target, next).with_context(|| {
+                    format!("Could not restore original saved at {}", next.display())
+                })?;
             }
-            return Err(err).context("Cannot replace application. Install manually");
+            result
         }
+        Err(err) => Err(err),
     };
-    if let Err(err) = launch(target, work.path()) {
-        if let Err(rollback) = swap::restore(target, &backup) {
-            let _ = work.keep();
-            bail!(
-                "Update failed: {err}. Could not restore ({rollback}); original saved at {}",
-                backup.display()
-            );
+    // A cleanup error must never relaunch a successfully opened window.
+    for _ in 0..20 {
+        if next.is_dir() {
+            let _ = fs::remove_dir_all(next);
+        } else {
+            let _ = fs::remove_file(next);
         }
-        return Err(err.into());
+        let _ = fs::remove_file(work.join("ready"));
+        let _ = fs::remove_file(work.join("waiting"));
+        if fs::remove_dir(work).is_ok() || !work.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    Ok(())
+    Ok(match result {
+        Ok(()) => Installation::Updated,
+        Err(err) => Installation::Original(err),
+    })
 }
 
 #[cfg(test)]
@@ -157,14 +175,28 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let bytes = fs::read(package)?;
         let target = stage(&bytes, dir.path())?;
-        let work = tempfile::tempdir_in(dir.path())?;
-        let next = stage(&bytes, work.path())?;
-        replace(&target, &next, work, |path, _| {
-            assert!(command(path).arg("--version").status()?.success());
+        #[cfg(windows)]
+        {
+            ensure!(
+                command(&target).arg("--version").status()?.success(),
+                "Cannot run staged package"
+            );
             Ok(())
-        })
+        }
+        #[cfg(unix)]
+        {
+            let work = tempfile::tempdir_in(dir.path())?;
+            let next = stage(&bytes, work.path())?;
+            let outcome = replace(&target, &next, work.path(), |path, _| {
+                assert!(command(path).arg("--version").status()?.success());
+                Ok(())
+            })?;
+            assert!(matches!(outcome, Installation::Updated));
+            Ok(())
+        }
     }
 
+    #[cfg(unix)]
     #[test]
     fn failed_replace_or_launch_restores_original() {
         let dir = tempfile::tempdir().unwrap();
@@ -176,12 +208,12 @@ mod tests {
             if present {
                 fs::write(&next, "new").unwrap();
             }
-            assert!(
-                replace(&target, &next, work, |_, _| Err(std::io::Error::other(
-                    "launch"
-                )))
-                .is_err()
-            );
+            let outcome = replace(&target, &next, work.path(), |_, _| {
+                Err(std::io::Error::other("launch"))
+            })
+            .unwrap();
+            assert!(matches!(outcome, Installation::Original(_)));
+            assert!(!work.path().exists());
             assert_eq!(fs::read_to_string(&target).unwrap(), "original");
         }
     }

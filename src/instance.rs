@@ -4,6 +4,12 @@ use std::{
     path::Path,
 };
 
+pub fn directory() -> std::path::PathBuf {
+    dirs::data_local_dir()
+        .expect("locate local data directory")
+        .join("Fleetop")
+}
+
 pub fn acquire(dir: &Path, restarting: bool) -> io::Result<Option<File>> {
     fs::create_dir_all(dir)?;
     let open = |name: &str| {
@@ -16,7 +22,15 @@ pub fn acquire(dir: &Path, restarting: bool) -> io::Result<Option<File>> {
     };
     // Serialize the gap between checking for a running app and taking its shared lock.
     let gate = open("startup.lock")?;
-    gate.lock()?;
+    // On Windows the helper holds this gate until the replacement is ready.
+    if !restarting {
+        // Don't queue a launch of the trial binary across a rollback.
+        match gate.try_lock() {
+            Ok(()) => (),
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(err)) => return Err(err),
+        }
+    }
     let active = open("instance.lock")?;
     if !restarting {
         match active.try_lock() {
@@ -25,7 +39,7 @@ pub fn acquire(dir: &Path, restarting: bool) -> io::Result<Option<File>> {
             Err(fs::TryLockError::Error(err)) => return Err(err),
         }
     }
-    // The updater waits for the replacement window before the old process quits.
+    // The helper and the replacement can overlap during handoff.
     active.lock_shared()?;
     Ok(Some(active))
 }
@@ -33,6 +47,16 @@ pub fn acquire(dir: &Path, restarting: bool) -> io::Result<Option<File>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_replacement_can_start_while_helper_holds_gate() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let gate = File::create(dir.path().join("startup.lock"))?;
+        gate.lock()?;
+        assert!(acquire(dir.path(), false)?.is_none());
+        assert!(acquire(dir.path(), true)?.is_some());
+        Ok(())
+    }
 
     #[test]
     fn only_one_instance_even_during_update_handoff() -> io::Result<()> {
