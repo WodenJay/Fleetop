@@ -3,14 +3,20 @@ mod process;
 
 use crate::{model::Snapshot, ssh};
 use async_channel::Sender;
+use async_io::Timer;
+use futures_lite::future;
 use futures_lite::{AsyncBufReadExt, AsyncRead, StreamExt, io::BufReader};
-use std::io;
+use std::{io, time::Duration};
 
 pub use ssh::discover;
 
 pub async fn run(alias: String, updates: Sender<Snapshot>) -> io::Result<()> {
-    let session = ssh::open(&alias, include_str!("monitor/sample.sh")).await?;
-    stream(&alias, &session.user, session.output, updates).await
+    ssh::run(
+        &alias,
+        include_str!("monitor/sample.sh"),
+        async |user, output| stream(&alias, &user, output, updates).await,
+    )
+    .await
 }
 
 async fn stream(
@@ -19,28 +25,70 @@ async fn stream(
     output: impl AsyncRead + Unpin,
     updates: Sender<Snapshot>,
 ) -> io::Result<()> {
+    read_frames(alias, user, output, updates, Duration::from_secs(15)).await
+}
+
+async fn read_frames(
+    alias: &str,
+    user: &str,
+    output: impl AsyncRead + Unpin,
+    updates: Sender<Snapshot>,
+    timeout: Duration,
+) -> io::Result<()> {
+    let mut deadline = Timer::after(timeout);
     let mut lines = BufReader::new(output).lines();
     let mut frame = None;
     let mut processes = process::Rows::default();
     let mut section = String::new();
-    while let Some(line) = lines.next().await {
+    let mut gpu_output = false;
+    // Only a complete sample proves the remote collector is still advancing.
+    while let Some(line) = future::or(
+        async {
+            (&mut deadline).await;
+            Some(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for a complete sample",
+            )))
+        },
+        lines.next(),
+    )
+    .await
+    {
         let line = line?;
         match line.as_str() {
             "@fleetop:gpu" => {
                 section = line;
                 processes = process::Rows::default();
+                gpu_output = false;
                 frame = Some(Snapshot {
                     alias: alias.into(),
                     ssh_user: user.into(),
                     ..Default::default()
                 })
             }
+            marker if marker.starts_with("@fleetop:gpu-status ") => {
+                if let Some(host) = &mut frame {
+                    use crate::model::GpuIssue::*;
+                    host.gpu_issue = match marker.split_whitespace().nth(1) {
+                        Some("127") => Some(MissingTool),
+                        Some("0") if !host.gpus.is_empty() => None,
+                        Some("0") if !gpu_output => Some(NoDevices),
+                        _ => Some(host.gpu_issue.unwrap_or(Driver)),
+                    };
+                    if host.gpu_issue.is_some() {
+                        host.gpus.clear();
+                    }
+                }
+                section = line;
+            }
             "@fleetop:end" => {
                 if let Some(mut snapshot) = frame.take() {
                     processes.apply(&mut snapshot);
+                    snapshot.last_seen = Some(time::OffsetDateTime::now_utc());
                     if updates.send(snapshot).await.is_err() {
                         break;
                     }
+                    deadline.set_after(timeout);
                 }
             }
             marker if marker.starts_with("@fleetop:") => section = line,
@@ -48,9 +96,13 @@ async fn stream(
             _ => {
                 if section == "@fleetop:gpu"
                     && let Some(host) = &mut frame
-                    && let Some(device) = gpu::device(&line)
                 {
-                    host.gpus.push(device);
+                    gpu_output |= !line.trim().is_empty();
+                    if line.trim() == "No devices were found" {
+                        host.gpu_issue = Some(crate::model::GpuIssue::NoDevices);
+                    } else if let Some(device) = gpu::device(&line) {
+                        host.gpus.push(device);
+                    }
                 }
             }
         }
@@ -158,6 +210,42 @@ args 42 19 610a40666c6565746f703a656e640aff00
             next.gpus[0].memory_by_user().collect::<Vec<_>>(),
             [(None, 500)]
         );
+    }
+
+    #[test]
+    fn incomplete_frame_expires_even_with_an_open_transport() {
+        use futures_lite::AsyncReadExt;
+        let partial = b"@fleetop:gpu\n0, T4, 10, 500, 16384\n";
+        let output = (&partial[..]).chain(futures_lite::io::repeat(b'\n'));
+        let (tx, rx) = async_channel::bounded(1);
+        let err = block_on(read_frames(
+            "lab",
+            "lee",
+            output,
+            tx,
+            Duration::from_millis(10),
+        ))
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn collection_failures_are_live_observations_not_empty_devices() {
+        use crate::model::GpuIssue;
+        let output = b"@fleetop:gpu\nsh: nvidia-smi: not found\n@fleetop:gpu-status 127\n@fleetop:end\n@fleetop:gpu\nFailed to initialize NVML\n@fleetop:gpu-status 9\n@fleetop:end\n@fleetop:gpu\nNo devices were found\n@fleetop:gpu-status 6\n@fleetop:end\n@fleetop:gpu\n@fleetop:gpu-status 0\n@fleetop:end\n";
+        let (tx, rx) = async_channel::bounded(4);
+        block_on(stream("lab", "lee", &output[..], tx)).unwrap();
+        for expected in [
+            GpuIssue::MissingTool,
+            GpuIssue::Driver,
+            GpuIssue::NoDevices,
+            GpuIssue::NoDevices,
+        ] {
+            let host = rx.try_recv().unwrap();
+            assert!(host.live());
+            assert_eq!(host.gpu_issue, Some(expected));
+        }
     }
 
     #[test]
