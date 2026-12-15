@@ -137,6 +137,60 @@ mod tests {
     use super::*;
     use futures_lite::future::block_on;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_collector_joins_a_real_process_and_host_metrics_in_one_frame() {
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+        // Only the NVIDIA driver is simulated. Exercise the production shell,
+        // ps, /proc and frame decoder together on the Linux runner.
+        let tools = tempfile::tempdir().unwrap();
+        let smi = tools.path().join("nvidia-smi");
+        fs::write(
+            &smi,
+            r#"#!/bin/sh
+case "$1" in
+    --query-gpu=index,name,*) echo '0, T4, 32, 512, 16384, Disabled' ;;
+    --query-gpu=index,temperature.gpu,*) echo '0, 71, 50, 70, N/A, 900, 3000' ;;
+    -q) echo "<gpu id='0000:01:00.0'>
+<processes>
+<process_info>
+<pid>$JOB_PID</pid>
+<used_memory>500 MiB</used_memory>
+</process_info>
+</processes>
+</gpu>" ;;
+    *) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(smi, fs::Permissions::from_mode(0o755)).unwrap();
+        let pid = std::process::id();
+        let output = Command::new("sh")
+            .env("PATH", format!("{}:/usr/bin:/bin", tools.path().display()))
+            .env("JOB_PID", pid.to_string())
+            .args([
+                "-c",
+                concat!("sleep() { exit; }\n", include_str!("monitor/sample.sh")),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let host = sample_frame(&output.stdout);
+        assert!(host.ram.used_mib.is_some() && host.uptime_secs.is_some());
+        assert_eq!(host.gpus[0].temperature_c, Some(71));
+        let jobs = host.processes.unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].pid, pid);
+        assert_eq!(jobs[0].memory_mib(), Some(500));
+        assert!(jobs[0].user.is_some() && jobs[0].command.is_some());
+    }
+
     #[test]
     fn shared_gpus_join_linux_metadata_once_per_gpu_pid() {
         let output = b"@fleetop:gpu
