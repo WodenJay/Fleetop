@@ -5,7 +5,7 @@ use crate::{
     app::Fleetop,
     model::{Memory, Snapshot},
     settings::UNREACHABLE,
-    ui::{LINE, MINE, MONO, MUTED, ONLINE, PANEL, SECONDARY, dot, row},
+    ui::{LINE, MINE, MONO, MUTED, PANEL, SECONDARY, dot, row, status, status_dot},
 };
 
 pub(in crate::ui) fn percent(value: Option<u8>) -> String {
@@ -73,21 +73,25 @@ pub(super) fn card(
                 .gap(px(8.))
                 .text_size(px(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(dot(ONLINE))
+                .child(status_dot(host))
                 .child(div().truncate().child(name.to_owned())),
         )
-        .child(
-            div()
-                .mt(px(3.))
-                .text_size(px(11.5))
-                .text_color(rgb(MUTED))
-                .truncate()
-                .child(if name == host.alias {
-                    format!("{model}  ×{count}")
-                } else {
-                    format!("{} · {model}  ×{count}", host.alias)
-                }),
-        );
+        .when(count > 0 || name != host.alias, |title| {
+            title.child(
+                div()
+                    .mt(px(3.))
+                    .text_size(px(11.5))
+                    .text_color(rgb(MUTED))
+                    .truncate()
+                    .child(if count == 0 {
+                        host.alias.clone()
+                    } else if name == host.alias {
+                        format!("{model}  ×{count}")
+                    } else {
+                        format!("{} · {model}  ×{count}", host.alias)
+                    }),
+            )
+        });
     let header = row()
         .gap(px(6.))
         .when(group != UNREACHABLE, |r| {
@@ -148,14 +152,20 @@ pub(super) fn card(
         .flex()
         .flex_col()
         .gap(px(10.))
-        .child(metrics)
-        .child(
-            div()
-                .grid()
-                .grid_cols(cols as u16)
-                .gap(px(6.))
-                .children(host.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user))),
-        );
+        .children(status(host))
+        .when(host.last_seen.is_some(), |body| {
+            body.child(metrics.opacity(if host.live() { 1. } else { 0.5 }))
+        })
+        .when(count > 0, |body| {
+            body.child(
+                div()
+                    .opacity(if host.live() { 1. } else { 0.5 })
+                    .grid()
+                    .grid_cols(cols as u16)
+                    .gap(px(6.))
+                    .children(host.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user))),
+            )
+        });
     let card = div()
         .id(SharedString::from(alias))
         .relative()

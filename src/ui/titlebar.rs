@@ -101,6 +101,8 @@ impl Fleetop {
 
     fn summary(&self) -> Div {
         let hosts = self.sections.iter().flat_map(|s| &s.hosts);
+        let unreachable = hosts.clone().filter(|h| h.failure.is_some()).count();
+        let hosts = hosts.filter(|h| h.live());
         let online = hosts.clone().count();
         let devices: usize = hosts.clone().map(|h| h.gpus.len()).sum();
         let mine: usize = hosts.map(|h| h.mine()).sum();
@@ -113,6 +115,7 @@ impl Fleetop {
                     (online, "hosts online"),
                     (devices, "GPUs"),
                     (mine, "in use by you"),
+                    (unreachable, "unreachable"),
                 ]
                 .into_iter()
                 .enumerate()

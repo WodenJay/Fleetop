@@ -129,6 +129,22 @@ impl Fleetop {
         self.monitors.insert(alias.to_owned(), task);
     }
 
+    pub fn retry(&mut self, alias: &str, cx: &mut Context<Self>) {
+        if let Some(failure) = self
+            .sections
+            .iter_mut()
+            .flat_map(|s| &mut s.hosts)
+            .find(|host| host.alias == alias)
+            .and_then(|host| host.failure.as_mut())
+            && failure.retry_at > Instant::now()
+        {
+            failure.retry_at = Instant::now();
+            self.stop(alias);
+            self.start(alias, cx);
+            cx.notify();
+        }
+    }
+
     // Dropping this task cancels its background worker and kills only its SSH child.
     pub fn stop(&mut self, alias: &str) {
         self.monitors.remove(alias);

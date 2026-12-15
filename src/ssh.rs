@@ -5,9 +5,10 @@ use async_process::ChildStdout;
 use futures_lite::{AsyncRead, AsyncReadExt, AsyncWriteExt, future};
 use std::{
     io,
+    pin::pin,
     process::{Command, Stdio},
+    time::Duration,
 };
-use std::{pin::pin, time::Duration};
 
 pub fn discover() -> Vec<String> {
     std::env::home_dir().map_or_else(Vec::new, |home| config::aliases(&home))
@@ -132,7 +133,8 @@ async fn with_diagnostics(
     {
         return Err(io::Error::other(line.to_owned()));
     }
-    result.and_then(|()| Err(io::Error::other("SSH connection closed")))
+    result?;
+    Err(io::Error::other("SSH connection closed"))
 }
 
 fn login(config: &[u8]) -> io::Result<String> {
