@@ -144,7 +144,7 @@ impl Fleetop {
                     div()
                         .opacity(if host.live() { 1. } else { 0.5 })
                         .child(summary::summary(host, shown, content_width, p))
-                        .child(gpu_chart::devices(shown, content_width, p))
+                        .child(gpu_chart::devices(host, shown, content_width, p))
                         .child(detail.table.render(host, content_width, cx)),
                 )
             });

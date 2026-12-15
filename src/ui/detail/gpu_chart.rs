@@ -1,10 +1,10 @@
 use super::*;
 use crate::{
     model::{Gpu, Snapshot},
-    ui::metrics::{memory, owner_tint, percent},
+    ui::metrics::{memory, owner_fallback, owner_tint, percent},
 };
 
-pub(super) fn devices(host: &Snapshot, width: f32, p: Colors) -> Div {
+pub(super) fn devices(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) -> Div {
     div()
         .child(
             heading("GPUs", p)
@@ -26,11 +26,12 @@ pub(super) fn devices(host: &Snapshot, width: f32, p: Colors) -> Div {
                 .grid()
                 .grid_cols(((width + 10.) / 300.) as u16)
                 .gap(px(10.))
-                .children(host.gpus.iter().map(|g| device(g, &host.ssh_user, p))),
+                .children(shown.gpus.iter().map(|g| device(g, host, p))),
         )
 }
 
-fn device(gpu: &Gpu, login: &str, p: Colors) -> Div {
+fn device(gpu: &Gpu, host: &Snapshot, p: Colors) -> Div {
+    let login = &host.ssh_user;
     let owners = gpu.allocations.as_deref().unwrap_or_default();
     let mine = gpu.used_by(login);
     let tint = owner_tint(gpu, login, p);
@@ -45,16 +46,10 @@ fn device(gpu: &Gpu, login: &str, p: Colors) -> Div {
                 .min_w_0()
                 .flex_wrap()
                 .gap(px(4.))
-                .when(gpu.idle(), |d| d.text_color(rgb(p.muted)).child("Idle"))
-                .children(owners.iter().map(|a| user(&a.user, login, p)))
-                .when(gpu.memory_by_user().any(|(name, _)| name.is_none()), |r| {
-                    r.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.muted))
-                            .child("Unknown"),
-                    )
-                }),
+                .when_some(owner_fallback(host, gpu), |r, label| {
+                    r.text_color(rgb(p.muted)).child(label)
+                })
+                .children(owners.iter().map(|a| user(&a.user, login, p))),
         )
         .child(
             div()

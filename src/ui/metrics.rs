@@ -1,5 +1,5 @@
 use super::{Colors, row};
-use crate::model::{Gpu, Memory};
+use crate::model::{Gpu, Memory, Snapshot};
 use gpui_kit::{prelude::*, *};
 
 pub(super) fn percent(value: Option<u8>) -> String {
@@ -43,6 +43,25 @@ pub(super) fn color(user: &str, login: &str, p: Colors) -> u32 {
     p.users[hash as usize % p.users.len()]
 }
 
+pub(super) fn owner_fallback(host: &Snapshot, frame: &Gpu) -> Option<&'static str> {
+    // Animated utilization can lag behind the observed process list.
+    let gpu = host.gpus.iter().find(|gpu| gpu.index == frame.index)?;
+    if gpu
+        .allocations
+        .as_ref()
+        .is_some_and(|owners| !owners.is_empty())
+    {
+        return None;
+    }
+    Some(if gpu.idle() {
+        "Idle"
+    } else if host.gpu_in_use(gpu) {
+        "Unknown"
+    } else {
+        "—"
+    })
+}
+
 pub(super) fn owner_tint(gpu: &Gpu, login: &str, p: Colors) -> u32 {
     if gpu.used_by(login) {
         return p.mine;
@@ -62,4 +81,33 @@ pub(super) fn memory_segment(fraction: f32, name: Option<&str>, login: &str, p: 
                 .bg(pattern_slash(rgba(p.panel << 8 | 0x70), 2.5, 5.)),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::owner_fallback;
+
+    #[test]
+    fn extra_device_memory_does_not_add_an_owner() {
+        let mut host = crate::samples::training();
+        host.gpus[0].memory.used_mib = Some(101);
+        assert_eq!(owner_fallback(&host, &host.gpus[0]), None);
+    }
+
+    #[test]
+    fn only_active_devices_without_known_users_show_unknown() {
+        let mut host = crate::samples::training();
+        host.gpus[0].utilization = Some(0);
+        host.gpus[0].allocations = None;
+        host.processes.as_mut().unwrap()[0].user = None;
+        assert_eq!(owner_fallback(&host, &host.gpus[0]), Some("Unknown"));
+        host.processes = None;
+        let mut frame = host.gpus[0].clone();
+        frame.utilization = Some(50);
+        assert_eq!(owner_fallback(&host, &frame), Some("—"));
+        host.gpus[0].allocations = Some(vec![]);
+        assert_eq!(owner_fallback(&host, &host.gpus[0]), Some("Idle"));
+        host.gpus[0].utilization = Some(80);
+        assert_eq!(owner_fallback(&host, &host.gpus[0]), Some("Unknown"));
+    }
 }

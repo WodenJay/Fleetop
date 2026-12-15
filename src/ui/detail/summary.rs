@@ -75,7 +75,6 @@ fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
             *users.entry(name).or_default() += mib;
         }
     }
-    let tint = |name: &Option<&str>| name.map_or(p.muted, |name| color(name, &host.ssh_user, p));
     panel(p)
         .child(label("GPU MEMORY", p))
         .child(value(memory(&sum)))
@@ -86,17 +85,14 @@ fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
                 }))
             }),
         )
-        .child(
-            row()
-                .flex_wrap()
-                .gap(px(6.))
-                .text_size(px(10.5))
-                .children(users.iter().map(|(name, mib)| {
-                    div().text_color(rgb(tint(name))).child(format!(
-                        "{} {}",
-                        name.unwrap_or("Unknown"),
-                        gb(Some(*mib))
-                    ))
-                })),
-        )
+        .child(row().flex_wrap().gap(px(6.)).text_size(px(10.5)).children(
+            users.into_iter().filter_map(|(name, mib)| {
+                let name = name?;
+                Some(
+                    div()
+                        .text_color(rgb(color(name, &host.ssh_user, p)))
+                        .child(format!("{name} {}", gb(Some(mib)))),
+                )
+            }),
+        ))
 }

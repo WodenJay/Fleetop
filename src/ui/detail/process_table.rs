@@ -177,7 +177,7 @@ fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl 
         .text_size(px(12.))
         .child(cell(0).flex().child(match &p.user {
             Some(name) => user(name, login, colors),
-            None => div().text_color(rgb(colors.muted)).child("Unknown"),
+            None => div().text_color(rgb(colors.muted)).child("—"),
         }))
         .child(
             cell(1)

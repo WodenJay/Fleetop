@@ -140,21 +140,20 @@ impl Snapshot {
     }
 
     pub fn gpus_in_use(&self) -> usize {
-        self.gpus
-            .iter()
-            .filter(|gpu| {
-                gpu.utilization.is_some_and(|u| u > 0)
-                    || gpu
-                        .allocations
-                        .as_ref()
-                        .is_some_and(|owners| !owners.is_empty())
-                    || self
-                        .processes
-                        .iter()
-                        .flatten()
-                        .any(|job| job.devices.iter().any(|d| d.index == gpu.index))
-            })
-            .count()
+        self.gpus.iter().filter(|gpu| self.gpu_in_use(gpu)).count()
+    }
+
+    pub fn gpu_in_use(&self, gpu: &Gpu) -> bool {
+        gpu.utilization.is_some_and(|u| u > 0)
+            || gpu
+                .allocations
+                .as_ref()
+                .is_some_and(|owners| !owners.is_empty())
+            || self
+                .processes
+                .iter()
+                .flatten()
+                .any(|job| job.devices.iter().any(|d| d.index == gpu.index))
     }
 
     pub fn gpus_used_by_login(&self) -> usize {

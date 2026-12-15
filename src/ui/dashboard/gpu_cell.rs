@@ -1,8 +1,10 @@
 use gpui_kit::{prelude::*, *};
 
-use crate::ui::metrics::{color, memory, memory_segment, owner_tint, percent, segment, track};
+use crate::ui::metrics::{
+    color, memory, memory_segment, owner_fallback, owner_tint, percent, segment, track,
+};
 use crate::{
-    model::{Allocation, Gpu},
+    model::{Allocation, Gpu, Snapshot},
     ui::{Colors, MONO, dot, row},
 };
 
@@ -26,11 +28,11 @@ fn chip(owner: &Allocation, login: &str, p: Colors) -> Div {
         }))
 }
 
-pub(super) fn cell(gpu: &Gpu, login: &str, p: Colors) -> Div {
+pub(super) fn cell(gpu: &Gpu, host: &Snapshot, p: Colors) -> Div {
+    let login = &host.ssh_user;
     let owners = gpu.allocations.as_deref().unwrap_or_default();
     let mine = gpu.used_by(login);
     let idle = gpu.idle();
-    let unknown = gpu.memory_by_user().any(|(name, _)| name.is_none());
     let accent = owner_tint(gpu, login, p);
     let usage = row()
         .justify_between()
@@ -55,19 +57,10 @@ pub(super) fn cell(gpu: &Gpu, login: &str, p: Colors) -> Div {
         .gap(px(3.))
         .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
-        .when(owners.is_empty() && (idle || !unknown), |r| {
-            r.text_color(rgb(p.muted))
-                .child(if idle { "Idle" } else { "—" })
+        .when_some(owner_fallback(host, gpu), |r, label| {
+            r.text_color(rgb(p.muted)).child(label)
         })
-        .children(owners.iter().map(|owner| chip(owner, login, p)))
-        .when(unknown, |r| {
-            r.child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(rgb(p.muted))
-                    .child("Unknown"),
-            )
-        });
+        .children(owners.iter().map(|owner| chip(owner, login, p)));
     div()
         .min_w_0()
         .flex()
