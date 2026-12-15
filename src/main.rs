@@ -3,6 +3,7 @@
 mod app;
 mod model;
 mod samples;
+mod settings;
 mod ui;
 
 use gpui_kit::{
