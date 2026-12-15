@@ -44,9 +44,14 @@ fn main() {
                 ),
                 ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, |window, cx| {
+            let opening = gpui_kit::open_window(options, cx, |window, cx| {
                 window.set_window_title("Fleetop");
                 cx.new(|cx| app::Fleetop::new(window, cx))
+            });
+            cx.spawn(async move |_| {
+                opening.await?;
+                update::window_opened();
+                anyhow::Ok(())
             })
             .detach_and_log_err(cx);
             cx.activate(true);

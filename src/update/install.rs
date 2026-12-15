@@ -1,5 +1,10 @@
+mod handoff;
+mod swap;
 use super::Verified;
-use anyhow::{Context, Result, bail, ensure};
+#[cfg(any(not(windows), test))]
+use anyhow::ensure;
+use anyhow::{Context, Result, bail};
+pub use handoff::window_opened;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -86,6 +91,9 @@ fn command(path: &Path) -> Command {
         cmd.env_remove("APPIMAGE")
             .env_remove("APPDIR")
             .env_remove("ARGV0");
+        // The runtime consumes --appimage-extract-and-run before starting Fleetop.
+        #[cfg(target_os = "linux")]
+        cmd.env("APPIMAGE_EXTRACT_AND_RUN", "1");
         cmd
     }
 }
@@ -97,32 +105,32 @@ pub fn restart(package: Verified) -> Result<()> {
         .tempdir_in(target.parent().context("Invalid install path")?)
         .context("Cannot write to the installation directory. Install manually")?;
     let next = stage(&package.0, work.path())?;
-    ensure!(
-        command(&next).arg("--version").status()?.success(),
-        "New application failed its launch check"
-    );
-    replace(&target, &next, work, |path| {
-        command(path).spawn()?;
-        Ok(())
-    })
+    replace(&target, &next, work, handoff::launch)
 }
 
 fn replace(
     target: &Path,
     next: &Path,
     work: tempfile::TempDir,
-    launch: impl FnOnce(&Path) -> std::io::Result<()>,
+    launch: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<()> {
-    let backup = work.path().join("previous");
-    fs::rename(target, &backup)
-        .context("Cannot move the current installation. Install manually")?;
-    let result = fs::rename(next, target).and_then(|()| {
-        launch(target).inspect_err(|_| {
-            let _ = fs::rename(target, next);
-        })
-    });
-    if let Err(err) = result {
-        if let Err(rollback) = fs::rename(&backup, target) {
+    let backup = match swap::install(target, next) {
+        Ok(backup) => backup,
+        Err(err) => {
+            // ReplaceFileW can fail after moving the original to the backup.
+            #[cfg(windows)]
+            if work.path().join("previous.exe").exists() {
+                let dir = work.keep();
+                bail!(
+                    "Replacement failed: {err}. Original saved in {}",
+                    dir.display()
+                );
+            }
+            return Err(err).context("Cannot replace application. Install manually");
+        }
+    };
+    if let Err(err) = launch(target, work.path()) {
+        if let Err(rollback) = swap::restore(target, &backup) {
             let _ = work.keep();
             bail!(
                 "Update failed: {err}. Could not restore ({rollback}); original saved at {}",
@@ -151,7 +159,7 @@ mod tests {
         let target = stage(&bytes, dir.path())?;
         let work = tempfile::tempdir_in(dir.path())?;
         let next = stage(&bytes, work.path())?;
-        replace(&target, &next, work, |path| {
+        replace(&target, &next, work, |path, _| {
             assert!(command(path).arg("--version").status()?.success());
             Ok(())
         })
@@ -169,7 +177,7 @@ mod tests {
                 fs::write(&next, "new").unwrap();
             }
             assert!(
-                replace(&target, &next, work, |_| Err(std::io::Error::other(
+                replace(&target, &next, work, |_, _| Err(std::io::Error::other(
                     "launch"
                 )))
                 .is_err()

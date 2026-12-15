@@ -49,20 +49,33 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev libssl-dev libvulkan1 squashfs-tools desktop-file-utils
+            libxcb1-dev libssl-dev libvulkan1 squashfs-tools desktop-file-utils \
+            mesa-vulkan-drivers xvfb xauth xdotool
       - run: rustup update stable --no-self-update
       - run: cargo +stable build --locked --release
       - shell: bash
         run: bash packaging/package.sh "$TAG" "$TARGET"
       - name: Test native update package, replacement and relaunch
         shell: bash
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
           ext=zip
           if [[ $TARGET == linux-* ]]; then ext=AppImage; fi
           export FLEETOP_TEST_PACKAGE="dist/fleetop-$TAG-$TARGET.$ext"
           cargo +stable test --locked --release
+      - name: Open AppImage and verify restart acknowledgment without FUSE
+        if: runner.os == 'Linux'
+        run: |
+          mkdir dist/.fleetop-ci
+          xvfb-run -a -s '-screen 0 1440x900x24' bash -euc '
+            FLEETOP_RESTART_DIR=.fleetop-ci dist/*.AppImage --appimage-extract-and-run &
+            app=$!
+            trap "kill $app" EXIT
+            timeout 45 xdotool search --sync --onlyvisible --limit 1 --name Fleetop
+            timeout 10 bash -c "until test -f dist/.fleetop-ci/ready; do sleep .1; done"
+            kill -0 "$app"
+          '
+          rm dist/.fleetop-ci/ready
+          rmdir dist/.fleetop-ci
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: package-${{ matrix.target }}
@@ -126,7 +139,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          rustup update stable --no-self-update
+          # Rebuild the same crate archive on recovery, even after stable changes.
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
           cd release/dist
           sha256sum --check SHA256SUMS
           if gh release view "$TAG" --json isDraft > "$RUNNER_TEMP/state"; then
@@ -146,9 +160,9 @@ jobs:
           gh release upload "$TAG" ./* --clobber
           cd ../..
           version=${TAG#v}
-          status=$(curl -sS -o "$RUNNER_TEMP/crate" -w '%{http_code}' "https://crates.io/api/v1/crates/fleetop/$version")
+          status=$(curl -sS -A "Fleetop release (https://github.com/$GITHUB_REPOSITORY)" -o "$RUNNER_TEMP/crate" -w '%{http_code}' "https://crates.io/api/v1/crates/fleetop/$version")
           if [[ $status == 200 ]]; then
-            cargo +stable package --locked --no-verify
+            cargo +1.100.1 package --locked --no-verify
             echo "$(jq -er .version.checksum "$RUNNER_TEMP/crate")  target/package/fleetop-$version.crate" | sha256sum --check
             echo 'published=true' >> "$GITHUB_OUTPUT"
           else
@@ -160,7 +174,7 @@ jobs:
       - if: steps.draft.outputs.published != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.oidc.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo +stable publish --locked --no-verify
+        run: cargo +1.100.1 publish --locked --no-verify
       - run: gh release edit "$TAG" --draft=false
         env:
           GH_TOKEN: ${{ github.token }}

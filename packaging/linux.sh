@@ -21,7 +21,7 @@ ln -s fleetop.png "$app/.DirIcon"
 
 # Type 2 AppImage: static runtime followed immediately by a SquashFS filesystem.
 image=$output.AppImage
-mksquashfs "$app" "$work/root.squashfs" -noappend -all-root -comp xz -no-progress
+mksquashfs "$app" "$work/root.squashfs" -noappend -all-root -comp zstd -no-progress
 cat "$work/runtime" "$work/root.squashfs" > "$image"
 chmod +x "$image"
 (cd "$work" && "$image" --appimage-extract)
