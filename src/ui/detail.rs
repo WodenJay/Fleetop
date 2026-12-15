@@ -132,6 +132,7 @@ impl Fleetop {
                     )
                 },
             );
+        let shown = self.motion.display(host);
         let body = div()
             .w(px(content_width))
             .pt(px(18.))
@@ -143,8 +144,8 @@ impl Fleetop {
                 body.child(
                     div()
                         .opacity(if host.live() { 1. } else { 0.5 })
-                        .child(summary::summary(host, content_width, p))
-                        .child(gpu_chart::devices(host, content_width, p))
+                        .child(summary::summary(host, shown, content_width, p))
+                        .child(gpu_chart::devices(shown, content_width, p))
                         .child(detail.table.render(host, content_width, cx)),
                 )
             });

@@ -1,5 +1,6 @@
 mod dashboard;
 pub(crate) mod detail;
+pub(crate) mod motion;
 mod theme;
 mod titlebar;
 
@@ -82,6 +83,13 @@ fn status(host: &Snapshot, p: Colors) -> Option<Div> {
 impl Render for Fleetop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let now = std::time::Instant::now();
+        self.motion.retain_visible(&self.sections);
+        for host in self.sections.iter().flat_map(|s| &s.hosts) {
+            if self.motion.update(host, now) {
+                window.request_animation_frame();
+            }
+        }
         let width = f32::from(window.viewport_size().width);
         let layer = self.detail_layer(width, window, cx);
         div()

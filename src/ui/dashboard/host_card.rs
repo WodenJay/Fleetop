@@ -100,7 +100,8 @@ pub(super) fn card(
         })
         .child(title)
         .child(organize::overflow(&host.alias, cx));
-    let ram = &host.ram;
+    let shown = app.motion.display(host);
+    let ram = &shown.ram;
     let mine = host.mine();
     let busy = host.gpus.iter().filter(|g| !g.idle()).count();
     let metrics =
@@ -116,7 +117,7 @@ pub(super) fn card(
                 div()
                     .font_family(MONO)
                     .text_color(rgb(p.secondary))
-                    .child(percent(host.cpu_percent)),
+                    .child(percent(shown.cpu_percent)),
             )
             .child(div().ml(px(8.)).child("RAM"))
             .child(track(4., p).w(px(38.)).flex_shrink_0().when_some(
@@ -164,7 +165,7 @@ pub(super) fn card(
                     .grid()
                     .grid_cols(cols as u16)
                     .gap(px(6.))
-                    .children(host.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user, p))),
+                    .children(shown.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user, p))),
             )
         });
     let card = div()

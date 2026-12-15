@@ -63,13 +63,13 @@ impl Process {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Memory {
     pub used_mib: Option<u64>,
     pub total_mib: Option<u64>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Gpu {
     pub index: u32,
     pub model: String,
@@ -89,6 +89,7 @@ pub struct Gpu {
     pub allocations: Option<Vec<Allocation>>,
 }
 
+#[derive(Clone)]
 pub struct Allocation {
     pub user: String,
     pub mib: u64,

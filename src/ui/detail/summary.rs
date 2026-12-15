@@ -13,8 +13,8 @@ fn value(text: String) -> Div {
         .child(text)
 }
 
-pub(super) fn summary(host: &Snapshot, width: f32, p: Colors) -> Div {
-    let load = host.load.map_or_else(|| "—".into(), |n| format!("{n:.2}"));
+pub(super) fn summary(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) -> Div {
+    let load = shown.load.map_or_else(|| "—".into(), |n| format!("{n:.2}"));
     let cores = host
         .cores
         .map_or_else(String::new, |n| format!("{n} cores · "));
@@ -23,7 +23,7 @@ pub(super) fn summary(host: &Snapshot, width: f32, p: Colors) -> Div {
         .child(
             row()
                 .gap(px(10.))
-                .child(value(percent(host.cpu_percent)))
+                .child(value(percent(shown.cpu_percent)))
                 .child(div().flex_1().h(px(28.)).child(chart::chart(
                     &host.cpu_history,
                     None,
@@ -38,9 +38,9 @@ pub(super) fn summary(host: &Snapshot, width: f32, p: Colors) -> Div {
         );
     let ram = panel(p)
         .child(label("RAM", p))
-        .child(value(memory(&host.ram)))
+        .child(value(memory(&shown.ram)))
         .child(track(6., p).when_some(
-            host.ram.used_mib.zip(host.ram.total_mib),
+            shown.ram.used_mib.zip(shown.ram.total_mib),
             |bar, (used, total)| bar.child(segment(used as f32 / total.max(1) as f32, p.secondary)),
         ));
     let uptime = panel(p)
@@ -60,7 +60,7 @@ pub(super) fn summary(host: &Snapshot, width: f32, p: Colors) -> Div {
         .grid()
         .grid_cols((((width + 10.) / 200.) as u16).min(5))
         .gap(px(10.))
-        .children([cpu, ram, gpu_memory(host, p), uptime, logged])
+        .children([cpu, ram, gpu_memory(shown, p), uptime, logged])
 }
 
 fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
