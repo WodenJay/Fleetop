@@ -16,6 +16,7 @@ pub struct Layout {
     pins: Vec<String>,
     names: HashMap<String, String>,
     collapsed: HashSet<String>,
+    pub hidden: HashSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]

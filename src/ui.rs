@@ -48,7 +48,7 @@ impl Render for Fleetop {
             .bg(rgb(0x0b0c0e))
             .text_color(rgb(TEXT))
             .text_size(px(13.))
-            .child(self.titlebar(width))
+            .child(self.titlebar(width, cx))
             .child(
                 div()
                     .relative()

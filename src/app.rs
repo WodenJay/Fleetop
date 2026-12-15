@@ -14,6 +14,7 @@ pub struct Fleetop {
     pub sections: Vec<Section>,
     pub search: Entity<InputState>,
     pub detail: Option<crate::ui::detail::Detail>,
+    pub aliases: Vec<String>,
     monitors: HashMap<String, Task<()>>,
     pub layout: Layout,
     layout_path: Option<PathBuf>,
@@ -27,20 +28,8 @@ impl Fleetop {
         cx.spawn(async move |this, cx| {
             let aliases = cx.background_spawn(async { monitor::discover() }).await;
             let _ = this.update(cx, |app, cx| {
-                let mut hosts = Vec::new();
-                for alias in aliases {
-                    app.start(&alias, cx);
-                    hosts.push(Snapshot {
-                        alias,
-                        ..Default::default()
-                    });
-                }
-                app.sections.push(Section {
-                    name: "Hosts".into(),
-                    collapsed: false,
-                    hosts,
-                });
-                app.regroup();
+                app.aliases = aliases;
+                app.sync_visibility(cx);
                 cx.notify();
             });
         })
@@ -65,6 +54,7 @@ impl Fleetop {
             sections: Vec::new(),
             search,
             detail: None,
+            aliases: Vec::new(),
             monitors: HashMap::new(),
             layout,
             layout_path,
@@ -72,12 +62,28 @@ impl Fleetop {
         }
     }
 
-    pub fn start(&mut self, alias: &str, cx: &mut Context<Self>) {
-        if self.monitors.contains_key(alias) {
-            return;
-        }
+    pub fn restore(&mut self, alias: &str, cx: &mut Context<Self>) {
+        self.edit_layout(
+            |layout| {
+                layout.hidden.remove(alias);
+            },
+            cx,
+        );
+    }
+
+    fn sync_visibility(&mut self, cx: &mut Context<Self>) {
+        sync_sessions(
+            &self.aliases,
+            &mut self.layout,
+            &mut self.sections,
+            &mut self.monitors,
+            |alias| Self::start(alias, cx),
+        );
+    }
+
+    fn start(alias: &str, cx: &mut Context<Self>) -> Task<()> {
         let name = alias.to_owned();
-        let task = cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let (tx, rx) = async_channel::bounded(1);
             let worker = cx.background_spawn(monitor::run(name.clone(), tx));
             while let Ok(reading) = rx.recv().await {
@@ -94,24 +100,12 @@ impl Fleetop {
             if let Err(error) = worker.await {
                 eprintln!("{name}: {error}");
             }
-            let _ = this.update(cx, |app, _| app.stop(&name));
-        });
-        self.monitors.insert(alias.to_owned(), task);
-    }
-
-    // Dropping this task cancels its background worker and kills only its SSH child.
-    pub fn stop(&mut self, alias: &str) {
-        self.monitors.remove(alias);
-    }
-
-    pub fn regroup(&mut self) {
-        let hosts = self.sections.drain(..).flat_map(|s| s.hosts).collect();
-        self.sections = self.layout.regroup(hosts, |_| false);
+        })
     }
 
     pub fn edit_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
         edit(&mut self.layout);
-        self.regroup();
+        self.sync_visibility(cx);
         if let Some(path) = &self.layout_path {
             self.layout_error = self
                 .layout
@@ -123,6 +117,32 @@ impl Fleetop {
     }
 }
 
+fn sync_sessions<T>(
+    aliases: &[String],
+    layout: &mut Layout,
+    sections: &mut Vec<Section>,
+    monitors: &mut HashMap<String, T>,
+    mut start: impl FnMut(&str) -> T,
+) {
+    // A task owns the entire retry loop, including the current SSH worker.
+    monitors.retain(|alias, _| !layout.hidden.contains(alias));
+    let mut hosts: Vec<_> = sections
+        .drain(..)
+        .flat_map(|s| s.hosts)
+        .filter(|h| monitors.contains_key(&h.alias))
+        .collect();
+    for alias in aliases {
+        if !layout.hidden.contains(alias) && !monitors.contains_key(alias) {
+            monitors.insert(alias.clone(), start(alias));
+            hosts.push(Snapshot {
+                alias: alias.clone(),
+                ..Default::default()
+            });
+        }
+    }
+    *sections = layout.regroup(hosts, |_| false);
+}
+
 fn apply(sections: &mut [Section], reading: Snapshot) {
     if let Some(host) = sections
         .iter_mut()
@@ -131,6 +151,44 @@ fn apply(sections: &mut [Section], reading: Snapshot) {
     {
         *host = reading;
     }
+}
+
+#[test]
+fn hidden_sessions_stop_and_stay_stopped_until_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.json");
+    let aliases = ["train".into(), "eval".into()];
+    let mut sessions = HashMap::new();
+    let mut sections = vec![];
+    let mut layout = Layout::default();
+    layout.place("train", crate::settings::PINNED, None);
+    layout.rename("train", "Lab GPU");
+    let (started, events) = async_channel::unbounded();
+    let start = |alias: &str| {
+        let (tx, rx) = async_channel::bounded::<()>(1);
+        started.try_send((alias.to_owned(), rx)).unwrap();
+        tx
+    };
+    sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, start);
+    let (_, train) = events.try_recv().unwrap();
+    let (_, eval) = events.try_recv().unwrap();
+    layout.hidden.insert("train".into());
+    sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, start);
+    assert!(train.is_closed());
+    assert!(!eval.is_closed());
+    assert_eq!(sections.iter().flat_map(|s| &s.hosts).count(), 1);
+    layout.save(&path).unwrap();
+    let mut layout = Layout::load(&path).unwrap();
+    sessions.clear();
+    sections.clear();
+    sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, start);
+    assert_eq!(events.try_recv().unwrap().0, "eval");
+    assert!(events.is_empty());
+    layout.hidden.remove("train");
+    sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, start);
+    assert_eq!(events.try_recv().unwrap().0, "train");
+    assert_eq!(sections[0].hosts[0].alias, "train");
+    assert_eq!(layout.display_name("train"), "Lab GPU");
 }
 
 #[test]

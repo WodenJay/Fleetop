@@ -1,4 +1,5 @@
 mod config;
+pub mod terminal;
 
 use async_process::{Child, ChildStdout};
 use futures_lite::AsyncWriteExt;

@@ -1,6 +1,7 @@
 use crate::{
     app::Fleetop,
     settings::{PINNED, UNREACHABLE},
+    ssh::terminal,
     ui::{MINE, MUTED, PANEL, TEXT},
 };
 use gpui_kit::{
@@ -9,6 +10,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         input::{Input, InputState},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        notification::Notification,
     },
     prelude::*,
     *,
@@ -95,6 +97,9 @@ pub(super) fn menu(
         };
         menu = menu
             .scrollable(true)
+            .item(action("Copy SSH command", Change::Copy))
+            .item(action("Open terminal", Change::Terminal))
+            .separator()
             .item(action(
                 if pinned { "Unpin" } else { "Pin to top" },
                 Change::Pin,
@@ -106,10 +111,15 @@ pub(super) fn menu(
             menu = menu.item(action(group, Change::Move(group.into())));
         }
         menu.item(action("New group…", Change::NewGroup))
+            .separator()
+            .item(action("Hide host", Change::Hide))
     }
 }
 
 enum Change {
+    Copy,
+    Terminal,
+    Hide,
     Pin,
     Move(String),
     Rename,
@@ -125,6 +135,38 @@ impl Change {
         cx: &mut Context<Fleetop>,
     ) {
         match self {
+            Self::Copy => match terminal::clipboard(alias) {
+                Ok(command) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(command));
+                    window.push_notification(Notification::success("SSH command copied"), cx);
+                }
+                Err(e) => window.push_notification(Notification::error(e.to_string()), cx),
+            },
+            Self::Terminal => {
+                if let Err(e) = terminal::open(alias) {
+                    window.push_notification(
+                        Notification::error(format!("Cannot open terminal: {e}")),
+                        cx,
+                    );
+                }
+            }
+            Self::Hide => {
+                app.edit_layout(
+                    |layout| {
+                        layout.hidden.insert(alias.into());
+                    },
+                    cx,
+                );
+                let message = format!("Hidden {} · Undo", app.layout.display_name(alias));
+                let view = cx.entity().downgrade();
+                let alias = alias.to_owned();
+                window.push_notification(
+                    Notification::info(message).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |app, cx| app.restore(&alias, cx));
+                    }),
+                    cx,
+                );
+            }
             Self::Pin => app.edit_layout(
                 |layout| {
                     if layout.pinned(alias) {
