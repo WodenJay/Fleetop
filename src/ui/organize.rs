@@ -172,6 +172,26 @@ impl Change {
                 }
                 Err(e) => window.push_notification(Notification::error(e.to_string()), cx),
             },
+            #[cfg(windows)]
+            Self::Terminal => {
+                let alias = alias.to_owned();
+                let handle = window.window_handle();
+                cx.spawn(async move |_, cx| {
+                    let result = cx
+                        .background_spawn(async move { terminal::open(&alias) })
+                        .await;
+                    if let Err(e) = result {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            window.push_notification(
+                                Notification::error(format!("Cannot open terminal: {e}")),
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .detach();
+            }
+            #[cfg(unix)]
             Self::Terminal => {
                 if let Err(e) = terminal::open(alias) {
                     window.push_notification(
