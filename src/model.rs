@@ -1,4 +1,19 @@
+use std::time::{Duration, Instant};
 use time::OffsetDateTime;
+
+pub struct Failure {
+    pub error: String,
+    pub retry_at: Instant,
+}
+
+impl Failure {
+    pub fn new(error: String) -> Self {
+        Self {
+            error,
+            retry_at: Instant::now() + Duration::from_secs(30),
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum GpuIssue {
@@ -10,6 +25,7 @@ pub enum GpuIssue {
 #[derive(Default)]
 pub struct Snapshot {
     pub last_seen: Option<OffsetDateTime>,
+    pub failure: Option<Failure>,
     pub gpu_issue: Option<GpuIssue>,
     pub alias: String,
     pub ssh_user: String,
@@ -42,7 +58,7 @@ pub struct Allocation {
 
 impl Snapshot {
     pub fn live(&self) -> bool {
-        self.last_seen.is_some()
+        self.last_seen.is_some() && self.failure.is_none()
     }
 
     pub fn mine(&self) -> usize {
