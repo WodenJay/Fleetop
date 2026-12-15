@@ -1,4 +1,5 @@
 mod dashboard;
+pub(crate) mod detail;
 mod titlebar;
 
 use crate::app::Fleetop;
@@ -33,7 +34,14 @@ fn dot(color: u32) -> Div {
 impl Render for Fleetop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
+        let layer = self.detail_layer(width, window, cx);
         div()
+            .capture_key_down(cx.listener(|app, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && app.detail.is_some() {
+                    app.close_detail(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -41,6 +49,16 @@ impl Render for Fleetop {
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .child(self.titlebar(width))
-            .child(self.dashboard(width, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.dashboard(width, cx))
+                    .children(layer),
+            )
     }
 }

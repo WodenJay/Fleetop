@@ -1,0 +1,260 @@
+use super::*;
+use crate::model::{Process, Snapshot};
+use std::collections::HashSet;
+
+type Identity = (u32, Option<u64>);
+impl Process {
+    fn identity(&self) -> Identity {
+        (self.pid, self.start_ticks)
+    }
+}
+
+#[derive(Default, PartialEq, Clone, Copy)]
+enum Column {
+    User,
+    Pid,
+    #[default]
+    Gpu,
+    Memory,
+    Cpu,
+    Runtime,
+    Command,
+}
+
+#[derive(Default)]
+pub(super) struct Table {
+    column: Column,
+    descending: bool,
+    expanded: HashSet<Identity>,
+}
+
+impl Table {
+    fn sort_by(&mut self, by: Column) {
+        self.descending = if self.column == by {
+            !self.descending
+        } else {
+            matches!(by, Column::Memory | Column::Cpu | Column::Runtime)
+        };
+        self.column = by;
+    }
+    fn toggle(&mut self, id: Identity) {
+        if !self.expanded.remove(&id) {
+            self.expanded.insert(id);
+        }
+    }
+    fn rows<'a>(&self, jobs: &'a [Process]) -> Vec<(&'a Process, bool)> {
+        let mut rows: Vec<_> = jobs
+            .iter()
+            .map(|p| (p, self.expanded.contains(&p.identity())))
+            .collect();
+        rows.sort_by(|(a, _), (b, _)| {
+            let order = match self.column {
+                Column::User => a.user.cmp(&b.user),
+                Column::Pid => a.pid.cmp(&b.pid),
+                Column::Gpu => a
+                    .devices
+                    .iter()
+                    .map(|d| d.index)
+                    .cmp(b.devices.iter().map(|d| d.index)),
+                Column::Memory => a.memory_mib().cmp(&b.memory_mib()),
+                Column::Cpu => a
+                    .cpu_percent
+                    .partial_cmp(&b.cpu_percent)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                Column::Runtime => a.runtime_secs.cmp(&b.runtime_secs),
+                Column::Command => a.command.cmp(&b.command),
+            };
+            let directed = if self.descending {
+                order.reverse()
+            } else {
+                order
+            };
+            directed.then_with(|| a.pid.cmp(&b.pid))
+        });
+        rows
+    }
+}
+
+const COLUMNS: [(Column, &str, f32); 7] = [
+    (Column::User, "USER", 124.),
+    (Column::Pid, "PID", 68.),
+    (Column::Gpu, "GPU", 90.),
+    (Column::Memory, "GPU MEM", 96.),
+    (Column::Cpu, "CPU", 72.),
+    (Column::Runtime, "RUNTIME", 88.),
+    (Column::Command, "COMMAND", 0.),
+];
+
+fn cell(index: usize) -> Div {
+    let width = COLUMNS[index].2;
+    div()
+        .min_w_0()
+        .when(width == 0., |d| d.flex_1())
+        .when(width > 0., |d| d.w(px(width)).flex_shrink_0())
+        .when((1..=5).contains(&index), |d| d.text_right())
+        .truncate()
+}
+
+impl Table {
+    pub(super) fn render(&self, host: &Snapshot, width: f32, cx: &Context<Fleetop>) -> Div {
+        let mut title = heading("Processes");
+        let Some(jobs) = host.processes.as_deref() else {
+            return div().child(title).child(
+                panel()
+                    .text_color(rgb(MUTED))
+                    .child("GPU process data unavailable."),
+            );
+        };
+        title = title.child(format!("{} running", jobs.len()));
+        if jobs.is_empty() {
+            return div().child(title).child(
+                panel()
+                    .text_color(rgb(MUTED))
+                    .child("No GPU processes on this host."),
+            );
+        }
+        let header = row()
+            .h(px(34.))
+            .px(px(14.))
+            .gap(px(10.))
+            .bg(rgb(0x191b20))
+            .text_size(px(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .children(COLUMNS.iter().enumerate().map(|(i, &(by, label, _))| {
+                let selected = self.column == by;
+                let suffix = if !selected {
+                    ""
+                } else if self.descending {
+                    " ▼"
+                } else {
+                    " ▲"
+                };
+                cell(i)
+                    .id(("sort", i))
+                    .cursor_pointer()
+                    .text_color(rgb(if selected { TEXT } else { MUTED }))
+                    .hover(|d| d.text_color(rgb(TEXT)))
+                    .child(format!("{label}{suffix}"))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if let Some(detail) = &mut app.detail {
+                            detail.table.sort_by(by);
+                            cx.notify();
+                        }
+                    }))
+            }));
+        let body = panel()
+            .p_0()
+            .gap_0()
+            .w(px(width.max(820.)))
+            .overflow_hidden()
+            .child(header)
+            .children(
+                self.rows(jobs)
+                    .into_iter()
+                    .map(|(p, open)| process(p, open, &host.ssh_user, cx)),
+            );
+        div()
+            .child(title.child("Click a row for the full command and memory by GPU"))
+            .child(div().id("process-scroll").overflow_x_scroll().child(body))
+    }
+}
+
+fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl IntoElement {
+    let id = p.identity();
+    let command = p.command.clone().unwrap_or_else(|| "—".into());
+    let devices = p
+        .devices
+        .iter()
+        .map(|d| d.index.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let cells = row()
+        .gap(px(10.))
+        .h(px(36.))
+        .font_family(MONO)
+        .text_size(px(12.))
+        .child(cell(0).flex().child(match &p.user {
+            Some(name) => user(name, login),
+            None => div().text_color(rgb(MUTED)).child("Unknown"),
+        }))
+        .child(cell(1).text_color(rgb(SECONDARY)).child(p.pid.to_string()))
+        .child(cell(2).child(devices))
+        .child(cell(3).child(gb(p.memory_mib())))
+        .child(
+            cell(4).child(
+                p.cpu_percent
+                    .map_or_else(|| "—".into(), |n| format!("{n:.1}%")),
+            ),
+        )
+        .child(cell(5).child(p.runtime_secs.map_or_else(|| "—".into(), duration)))
+        .child(cell(6).child(command.clone()));
+    div()
+        .id(("process", p.pid as usize))
+        .cursor_pointer()
+        .px(px(14.))
+        .border_t_1()
+        .border_color(rgb(LINE))
+        .when(p.user.as_deref() == Some(login), |r| {
+            r.bg(rgb(0x191b29)).border_l_2().border_color(rgb(MINE))
+        })
+        .hover(|d| d.bg(rgb(LINE)))
+        .child(cells)
+        .when(open, |r| {
+            r.child(
+                div()
+                    .pb(px(12.))
+                    .font_family(MONO)
+                    .text_size(px(12.))
+                    .child(command)
+                    .child(
+                        row()
+                            .mt(px(5.))
+                            .gap(px(12.))
+                            .flex_wrap()
+                            .text_color(rgb(SECONDARY))
+                            .children(
+                                p.devices
+                                    .iter()
+                                    .map(|d| format!("GPU {}: {}", d.index, gb(d.mib))),
+                            ),
+                    ),
+            )
+        })
+        .on_click(cx.listener(move |app, _, _, cx| {
+            if let Some(detail) = &mut app.detail {
+                detail.table.toggle(id);
+                cx.notify();
+            }
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Column, Process, Table};
+
+    #[test]
+    fn stable_ties_and_expansion_survive_new_readings_and_changed_input_order() {
+        let mut jobs = [19, 7, 12].map(|pid| Process {
+            pid,
+            start_ticks: Some(8),
+            cpu_percent: Some(50.),
+            ..Default::default()
+        });
+        let mut table = Table::default();
+        table.sort_by(Column::Cpu);
+        table.toggle(jobs[0].identity());
+        let order = |jobs: &[Process]| {
+            table
+                .rows(jobs)
+                .into_iter()
+                .map(|(p, open)| (p.pid, open))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&jobs), [(7, false), (12, false), (19, true)]);
+        jobs.reverse();
+        jobs[2].cpu_percent = Some(90.);
+        assert_eq!(order(&jobs), [(19, true), (7, false), (12, false)]);
+        jobs[2].start_ticks = Some(205);
+        assert_eq!(order(&jobs)[0], (19, false));
+    }
+}

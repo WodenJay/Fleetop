@@ -3,6 +3,9 @@ mod host_card;
 mod layout;
 mod organize;
 
+pub(super) use gpu_cell::color;
+pub(super) use host_card::{memory, percent, segment, track};
+
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
 use super::{LINE, MINE, MUTED, SECONDARY, TEXT, row};

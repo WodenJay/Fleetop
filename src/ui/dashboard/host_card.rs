@@ -8,17 +8,17 @@ use crate::{
     ui::{LINE, MINE, MONO, MUTED, ONLINE, PANEL, SECONDARY, dot, row},
 };
 
-pub(super) fn percent(value: Option<u8>) -> String {
+pub(in crate::ui) fn percent(value: Option<u8>) -> String {
     value.map_or_else(|| "—".into(), |n| format!("{n}%"))
 }
 
-pub(super) fn memory(memory: &Memory) -> String {
+pub(in crate::ui) fn memory(memory: &Memory) -> String {
     let gb =
         |mib: Option<u64>| mib.map_or_else(|| "—".into(), |n| format!("{:.0}", n as f64 / 1024.));
     format!("{}/{} GB", gb(memory.used_mib), gb(memory.total_mib))
 }
 
-pub(super) fn track(height: f32) -> Div {
+pub(in crate::ui) fn track(height: f32) -> Div {
     row()
         .h(px(height))
         .rounded_full()
@@ -26,7 +26,7 @@ pub(super) fn track(height: f32) -> Div {
         .bg(rgb(LINE))
 }
 
-pub(super) fn segment(fraction: f32, color: u32) -> Div {
+pub(in crate::ui) fn segment(fraction: f32, color: u32) -> Div {
     div()
         .h_full()
         .w(relative(fraction.clamp(0., 1.)))
@@ -40,13 +40,31 @@ pub(super) fn card(
     app: &Fleetop,
     cx: &Context<Fleetop>,
 ) -> impl IntoElement {
+    let alias = host.alias.clone();
+    let bounds = app
+        .detail
+        .as_ref()
+        .filter(|d| d.alias == alias)
+        .map(|d| d.origin.clone())
+        .unwrap_or_default();
+    let open = |id: &'static str| {
+        let alias = alias.clone();
+        let bounds = bounds.clone();
+        div().id(id).cursor_pointer().on_click(cx.listener(
+            move |app, event: &ClickEvent, window, cx| {
+                if !event.is_right_click() && !event.is_middle_click() {
+                    app.open_detail(alias.clone(), bounds.clone(), window, cx);
+                }
+            },
+        ))
+    };
     let name = app.layout.display_name(&host.alias);
     let menu = organize::menu(&host.alias, cx);
     let count = host.gpus.len();
     let cols = columns(count, width);
     let basis = 92. * cols as f32 + 6. * (cols - 1) as f32 + 26.;
     let model = host.gpus.first().map_or("—", |g| g.model.as_str());
-    let title = div()
+    let title = open("host-title")
         .flex_1()
         .min_w_0()
         .line_height(px(17.))
@@ -126,8 +144,26 @@ pub(super) fn card(
                         )
                     })
             });
+    let body = open("host-body")
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(metrics)
+        .child(
+            div()
+                .grid()
+                .grid_cols(cols as u16)
+                .gap(px(6.))
+                .children(host.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user))),
+        );
     let card = div()
-        .id(SharedString::from(host.alias.clone()))
+        .id(SharedString::from(alias))
+        .relative()
+        .child(
+            canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
         .flex()
         .flex_col()
         .flex_grow(count as f32)
@@ -143,13 +179,6 @@ pub(super) fn card(
         .border_color(rgb(LINE))
         .hover(|card| card.border_color(rgb(0x454851)))
         .child(header)
-        .child(metrics)
-        .child(
-            div()
-                .grid()
-                .grid_cols(cols as u16)
-                .gap(px(6.))
-                .children(host.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user))),
-        );
+        .child(body);
     organize::drop_target(card, group, Some(host.alias.clone()), cx).context_menu(menu)
 }

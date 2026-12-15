@@ -21,6 +21,7 @@ pub struct Section {
 pub struct Fleetop {
     pub sections: Vec<Section>,
     pub search: Entity<InputState>,
+    pub detail: Option<crate::ui::detail::Detail>,
     monitors: HashMap<String, Task<()>>,
     pub layout: Layout,
     layout_path: Option<PathBuf>,
@@ -71,6 +72,7 @@ impl Fleetop {
         Self {
             sections: Vec::new(),
             search,
+            detail: None,
             monitors: HashMap::new(),
             layout,
             layout_path,
