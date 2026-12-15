@@ -18,16 +18,32 @@ pub fn clipboard(alias: &str) -> io::Result<String> {
     {
         // cmd and PowerShell disagree about quoting, expansion and escapes.
         // For shell metacharacters, pass only numbers through either parser.
-        if !alias.contains(['"', '$', '`', '%', '!', '\\']) {
+        if alias
+            .chars()
+            .all(|c| c.is_alphanumeric() || " ._@:-".contains(c))
+        {
             return Ok(format!("ssh -- \"{alias}\""));
         }
-        let units = alias
+        // Start-Process takes a raw Windows command line. Double backslashes
+        // preceding a quote, including the closing delimiter.
+        let mut args = String::from("-- \"");
+        let mut slashes = 0;
+        for c in alias.chars() {
+            if c == '"' {
+                args.extend(std::iter::repeat_n('\\', slashes + 1));
+            }
+            args.push(c);
+            slashes = if c == '\\' { slashes + 1 } else { 0 };
+        }
+        args.extend(std::iter::repeat_n('\\', slashes));
+        args.push('"');
+        let units = args
             .encode_utf16()
             .map(|u| u.to_string())
             .collect::<Vec<_>>()
             .join(",");
         Ok(format!(
-            r#"powershell -NoProfile -Command "ssh -- (-join [char[]]({units}))""#
+            r#"powershell -NoProfile -Command "Start-Process -Wait -NoNewWindow ssh.exe -ArgumentList (-join [char[]]({units}))""#
         ))
     }
     #[cfg(unix)]
@@ -107,6 +123,18 @@ mod tests {
             clipboard(alias).unwrap()
         );
         #[cfg(windows)]
-        assert!(!clipboard(alias).unwrap().contains("$(echo test)"));
+        {
+            let line = clipboard("a\\\"b\\").unwrap();
+            let units = line
+                .split_once("[char[]](")
+                .unwrap()
+                .1
+                .split(')')
+                .next()
+                .unwrap();
+            let args: Vec<u16> = units.split(',').map(|u| u.parse().unwrap()).collect();
+            assert_eq!(String::from_utf16(&args).unwrap(), r#"-- "a\\\"b\\""#);
+            assert!(!clipboard(alias).unwrap().contains("$(echo test)"));
+        }
     }
 }
