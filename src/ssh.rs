@@ -1,4 +1,5 @@
 mod config;
+pub mod terminal;
 
 use async_io::Timer;
 use async_process::ChildStdout;

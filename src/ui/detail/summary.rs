@@ -72,24 +72,13 @@ fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
             total_mib: host.gpus.iter().map(|gpu| gpu.memory.total_mib).sum(),
         }
     };
-    let mut users = BTreeMap::<&str, u64>::new();
+    let mut users = BTreeMap::<Option<&str>, u64>::new();
     for gpu in &host.gpus {
-        let mut remaining = gpu.memory.used_mib;
-        for owner in gpu.allocations.iter().flatten() {
-            *users.entry(&owner.user).or_default() += owner.mib;
-            remaining = remaining.map(|m| m.saturating_sub(owner.mib));
-        }
-        if let Some(mib) = remaining.filter(|m| *m > 0) {
-            *users.entry("Unknown").or_default() += mib;
+        for (name, mib) in gpu.memory_by_user() {
+            *users.entry(name).or_default() += mib;
         }
     }
-    let tint = |name: &str| {
-        if name == "Unknown" {
-            p.muted
-        } else {
-            color(name, &host.ssh_user, p)
-        }
-    };
+    let tint = |name: &Option<&str>| name.map_or(p.muted, |name| color(name, &host.ssh_user, p));
     panel(p)
         .child(label("GPU MEMORY", p))
         .child(value(memory(&sum)))
@@ -108,9 +97,11 @@ fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
                 .gap(px(6.))
                 .text_size(px(10.5))
                 .children(users.iter().map(|(name, mib)| {
-                    div()
-                        .text_color(rgb(tint(name)))
-                        .child(format!("{name} {}", gb(Some(*mib))))
+                    div().text_color(rgb(tint(name))).child(format!(
+                        "{} {}",
+                        name.unwrap_or("Unknown"),
+                        gb(Some(*mib))
+                    ))
                 })),
         )
 }

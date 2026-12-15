@@ -3,9 +3,10 @@ use std::time::Duration;
 use gpui_kit::{
     assets::IconName,
     component::{
-        Disableable, Icon, Sizable, TitleBar,
+        Icon, Sizable, TitleBar,
         button::{Button, ButtonVariants},
         input::Input,
+        menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::*,
     *,
@@ -17,6 +18,21 @@ use crate::{app::Fleetop, settings::Appearance};
 impl Fleetop {
     pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let hidden: Vec<_> = self
+            .aliases
+            .iter()
+            .filter(|alias| self.layout.hidden.contains(*alias))
+            .map(|alias| {
+                let name = self.layout.display_name(alias);
+                let label = if name == alias {
+                    alias.clone()
+                } else {
+                    format!("{name} · {alias}")
+                };
+                (alias.clone(), label)
+            })
+            .collect();
+        let view = cx.entity().downgrade();
         let brand = row()
             .gap(px(9.))
             .text_size(px(13.5))
@@ -55,13 +71,43 @@ impl Fleetop {
                         .prefix(Icon::new(IconName::Search).small()),
                 ),
             )
-            .child(
-                Button::new("hidden")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::EyeOff))
-                    .disabled(true),
-            )
+            .when(!hidden.is_empty(), |bar| {
+                bar.child(
+                    Button::new("hidden")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::EyeOff))
+                        .label(if width > 600. {
+                            format!("{} hidden", hidden.len())
+                        } else {
+                            hidden.len().to_string()
+                        })
+                        .dropdown_menu(move |mut menu, _, _| {
+                            menu = menu.scrollable(true).label("Restore hidden hosts");
+                            for (alias, label) in &hidden {
+                                let view = view.clone();
+                                let alias = alias.clone();
+                                menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
+                                    move |_, _, cx| {
+                                        let _ = view.update(cx, |app, cx| app.restore(&alias, cx));
+                                    },
+                                ));
+                            }
+                            let view = view.clone();
+                            menu.separator()
+                                .item(PopupMenuItem::new("Unhide all").on_click(move |_, _, cx| {
+                                    let _ = view.update(cx, |app, cx| {
+                                        let aliases = app.aliases.clone();
+                                        app.edit_layout(
+                                            |layout| layout.hidden.retain(|a| !aliases.contains(a)),
+                                            cx,
+                                        );
+                                    });
+                                }))
+                        })
+                        .anchor(Anchor::TopRight),
+                )
+            })
             .child(
                 row()
                     .rounded(px(8.))
