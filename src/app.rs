@@ -89,6 +89,7 @@ impl Fleetop {
     }
 
     fn sync_visibility(&mut self, cx: &mut Context<Self>) {
+        self.motion.retain_visible(&self.layout);
         sync_sessions(
             &self.aliases,
             &mut self.layout,

@@ -9,6 +9,20 @@ pub(super) use host_card::{memory, percent, segment, track};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
 use super::{palette, row};
+use std::{cell::Cell, rc::Rc, time::Instant};
+
+pub(super) struct Fold {
+    group: String,
+    height: Rc<Cell<Pixels>>,
+    started: Instant,
+    from: f32,
+}
+
+impl Fold {
+    pub(super) fn active(&self) -> bool {
+        self.started.elapsed().as_secs_f32() < 0.28
+    }
+}
 use crate::{app::Fleetop, model::Snapshot};
 
 fn matches(host: &Snapshot, query: &str) -> bool {
@@ -95,6 +109,15 @@ impl Fleetop {
             }
             found = true;
             let group = section.name.clone();
+            let fold = self.motion.fold.as_ref().filter(|f| f.group == group);
+            let height = fold.map(|f| f.height.clone()).unwrap_or_default();
+            let measure = height.clone();
+            let fraction = fold.map(|f| {
+                let t = (f.started.elapsed().as_secs_f32() / 0.28).min(1.);
+                let target = if section.collapsed { 0. } else { 1. };
+                target + (f.from - target) * (1. - t).powi(3)
+            });
+            let from = fraction.unwrap_or(if section.collapsed { 0. } else { 1. });
             let chevron = if section.collapsed {
                 IconName::ChevronRight
             } else {
@@ -137,22 +160,43 @@ impl Fleetop {
                 )
                 .child(div().flex_1().h(px(1.)).bg(rgb(p.line)))
                 .on_click(cx.listener(move |app, _, _, cx| {
+                    app.motion.fold = Some(Fold {
+                        group: group.clone(),
+                        height: height.clone(),
+                        started: Instant::now(),
+                        from,
+                    });
                     app.edit_layout(|layout| layout.toggle(&group), cx);
                 }));
             let header = organize::drop_target(header, &section.name, None, cx);
             content = content.child(div().mb(px(14.)).child(header).when(
-                !section.collapsed,
+                !section.collapsed || fold.is_some(),
                 |body| {
+                    // Clip a naturally sized grid so wrapping and card origins stay stable.
+                    let clip = div().when_some(fraction, |d, f| {
+                        d.overflow_hidden().h(measure.get() * f).opacity(f)
+                    });
                     body.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(12.))
-                            .pt(px(8.))
-                            .pb(px(6.))
-                            .children(hosts.into_iter().map(|host| {
-                                host_card::card(host, cards_width, &section.name, self, cx)
-                            })),
+                        clip.child(
+                            div()
+                                .relative()
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| measure.set(bounds.size.height),
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(12.))
+                                .pt(px(8.))
+                                .pb(px(6.))
+                                .children(hosts.into_iter().map(|host| {
+                                    host_card::card(host, cards_width, &section.name, self, cx)
+                                })),
+                        ),
                     )
                 },
             ));

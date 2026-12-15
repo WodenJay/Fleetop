@@ -2,7 +2,10 @@ use crate::model::Snapshot;
 use std::{collections::HashMap, time::Instant};
 
 #[derive(Default)]
-pub(crate) struct Motion(HashMap<String, Transition>);
+pub(crate) struct Motion {
+    hosts: HashMap<String, Transition>,
+    pub(super) fold: Option<super::dashboard::Fold>,
+}
 
 struct Transition {
     from: Snapshot,
@@ -26,25 +29,20 @@ fn metrics(host: &Snapshot) -> Snapshot {
 
 impl Motion {
     pub(super) fn display<'a>(&'a self, host: &'a Snapshot) -> &'a Snapshot {
-        self.0.get(&host.alias).map_or(host, |t| &t.shown)
+        self.hosts.get(&host.alias).map_or(host, |t| &t.shown)
     }
 
-    pub(super) fn retain_visible(&mut self, sections: &[crate::app::Section]) {
-        self.0.retain(|alias, _| {
-            sections
-                .iter()
-                .flat_map(|s| &s.hosts)
-                .any(|h| h.alias == *alias)
-        });
+    pub(crate) fn retain_visible(&mut self, layout: &crate::settings::Layout) {
+        self.hosts.retain(|alias, _| !layout.hidden.contains(alias));
     }
 
     pub(super) fn update(&mut self, host: &Snapshot, now: Instant) -> bool {
         if !host.live() {
-            self.0.remove(&host.alias);
+            self.hosts.remove(&host.alias);
             return false;
         }
-        let Some(t) = self.0.get_mut(&host.alias) else {
-            self.0.insert(
+        let Some(t) = self.hosts.get_mut(&host.alias) else {
+            self.hosts.insert(
                 host.alias.clone(),
                 Transition {
                     from: Snapshot::default(),

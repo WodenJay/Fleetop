@@ -84,7 +84,16 @@ impl Render for Fleetop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let now = std::time::Instant::now();
-        self.motion.retain_visible(&self.sections);
+        if self
+            .motion
+            .fold
+            .as_ref()
+            .is_some_and(dashboard::Fold::active)
+        {
+            window.request_animation_frame();
+        } else {
+            self.motion.fold = None;
+        }
         for host in self.sections.iter().flat_map(|s| &s.hosts) {
             if self.motion.update(host, now) {
                 window.request_animation_frame();
