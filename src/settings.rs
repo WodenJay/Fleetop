@@ -18,6 +18,23 @@ pub enum Appearance {
     System,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scale {
+    #[default]
+    Normal,
+    Large,
+}
+
+impl Scale {
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Normal => 1.,
+            Self::Large => 1.25,
+        }
+    }
+}
+
 pub struct Section {
     pub name: String,
     pub collapsed: bool,
@@ -32,6 +49,7 @@ pub struct Layout {
     #[serde(skip)]
     pub error: Option<String>,
     pub theme: Appearance,
+    pub scale: Scale,
     groups: Vec<Group>,
     pins: Vec<String>,
     names: HashMap<String, String>,
@@ -232,15 +250,19 @@ mod tests {
     }
 
     #[test]
-    fn older_layouts_default_to_dark_and_remember_system_mode() {
+    fn older_layouts_default_to_dark_normal_and_remember_choices() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("layout.json");
         fs::write(&path, "{}").unwrap();
         let mut layout = Layout::open(Some(path.clone()));
         assert_eq!(layout.theme, Appearance::Dark);
+        assert_eq!(layout.scale, Scale::Normal);
         layout.theme = Appearance::System;
+        layout.scale = Scale::Large;
         layout.save();
-        assert_eq!(Layout::open(Some(path)).theme, Appearance::System);
+        let layout = Layout::open(Some(path));
+        assert_eq!(layout.theme, Appearance::System);
+        assert_eq!(layout.scale, Scale::Large);
     }
 
     fn hosts() -> Vec<Snapshot> {

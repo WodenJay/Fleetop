@@ -2,7 +2,9 @@ mod gpu_chart;
 mod process_table;
 mod summary;
 
-use super::{Colors, MONO, chart, dot, metrics::color, palette, row, status, status_dot};
+use super::{
+    Colors, MONO, chart, dot, dp, metrics::color, palette, row, scale, status, status_dot,
+};
 use crate::app::Fleetop;
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -72,35 +74,35 @@ impl Fleetop {
         let content_width = (width - 56.).min(1444.);
         let back = row()
             .id("all-servers")
-            .w(px(128.))
-            .h(px(28.))
-            .gap(px(7.))
-            .mb(px(10.))
+            .w(dp(128.))
+            .h(dp(28.))
+            .gap(dp(7.))
+            .mb(dp(10.))
             .cursor_pointer()
             .text_color(rgb(p.secondary))
             .hover(move |d| d.text_color(rgb(p.text)))
-            .child(Icon::new(IconName::ArrowLeft).size(px(15.)))
+            .child(Icon::new(IconName::ArrowLeft).size(dp(15.)))
             .child("All servers")
             .child(
                 div()
-                    .rounded(px(4.))
+                    .rounded(dp(4.))
                     .border_1()
                     .border_color(rgb(p.line))
-                    .px(px(4.))
-                    .text_size(px(11.))
+                    .px(dp(4.))
+                    .text_size(dp(11.))
                     .child("Esc"),
             )
             .on_click(cx.listener(|app, _, _, cx| app.close_detail(cx)));
         let name = self.layout.display_name(&host.alias);
         let title = row()
             .flex_wrap()
-            .gap(px(10.))
-            .mb(px(18.))
+            .gap(dp(10.))
+            .mb(dp(18.))
             .text_color(rgb(p.secondary))
             .child(status_dot(host, p))
             .child(
                 div()
-                    .text_size(px(21.))
+                    .text_size(dp(21.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(name.to_owned()),
@@ -113,7 +115,7 @@ impl Fleetop {
                     div()
                         .rounded_full()
                         .bg(rgb(p.line))
-                        .px(px(9.))
+                        .px(dp(9.))
                         .child(format!("{}  × {}", gpu.model, host.gpus.len())),
                 )
             })
@@ -133,9 +135,9 @@ impl Fleetop {
             );
         let shown = self.motion.display(host);
         let body = div()
-            .w(px(content_width))
-            .pt(px(18.))
-            .pb(px(100.))
+            .w(dp(content_width))
+            .pt(dp(18.))
+            .pb(dp(100.))
             .child(back)
             .child(title)
             .children(status(host, p))
@@ -171,7 +173,7 @@ impl Fleetop {
                         );
                         window.paint_quad(
                             fill(rect, rgba(p.panel << 8 | (alpha * 255.) as u32))
-                                .corner_radii(px(14. * (1. - progress))),
+                                .corner_radii(px(14. * scale(window) * (1. - progress))),
                         );
                     },
                 )
@@ -191,7 +193,7 @@ impl Fleetop {
                     .size_full()
                     .overflow_y_scroll()
                     .bg(rgb(p.bg))
-                    .px(px((width - content_width) / 2.))
+                    .px(dp((width - content_width) / 2.))
                     .opacity(opacity.clamp(0., 1.))
                     .child(body),
             ),
@@ -204,16 +206,16 @@ fn panel(p: Colors) -> Div {
         .flex()
         .flex_col()
         .min_w_0()
-        .gap(px(7.))
-        .p(px(12.))
-        .rounded(px(12.))
+        .gap(dp(7.))
+        .p(dp(12.))
+        .rounded(dp(12.))
         .bg(rgb(p.panel))
         .border_1()
         .border_color(rgb(p.line))
 }
 fn label(text: &'static str, p: Colors) -> Div {
     div()
-        .text_size(px(10.))
+        .text_size(dp(10.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(p.muted))
         .child(text)
@@ -221,14 +223,14 @@ fn label(text: &'static str, p: Colors) -> Div {
 fn heading(text: &'static str, p: Colors) -> Div {
     row()
         .flex_wrap()
-        .mt(px(24.))
-        .mb(px(10.))
-        .gap(px(12.))
-        .text_size(px(11.5))
+        .mt(dp(24.))
+        .mb(dp(10.))
+        .gap(dp(12.))
+        .text_size(dp(11.5))
         .text_color(rgb(p.muted))
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(dp(13.))
                 .text_color(rgb(p.text))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text),
@@ -237,11 +239,11 @@ fn heading(text: &'static str, p: Colors) -> Div {
 fn user(name: &str, login: &str, p: Colors) -> Div {
     let tint = color(name, login, p);
     row()
-        .gap(px(4.))
+        .gap(dp(4.))
         .min_w_0()
-        .text_size(px(11.))
+        .text_size(dp(11.))
         .rounded_full()
-        .px(px(5.))
+        .px(dp(5.))
         .bg(rgb(p.line))
         .text_color(rgb(tint))
         .when(name == login, |c| c.border_1().border_color(rgb(p.mine)))

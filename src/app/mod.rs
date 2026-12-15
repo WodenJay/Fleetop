@@ -122,10 +122,10 @@ impl Fleetop {
         .detach();
         let path = dirs::config_dir().map(|dir| dir.join("Fleetop/layout.json"));
         let layout = Layout::open(path);
-        layout.theme.apply(window, cx);
+        crate::ui::theme::restyle(&layout, window, cx);
         cx.observe_window_appearance(window, |app, window, cx| {
             if app.layout.theme == crate::settings::Appearance::System {
-                app.layout.theme.apply(window, cx);
+                crate::ui::theme::restyle(&app.layout, window, cx);
             }
         })
         .detach();

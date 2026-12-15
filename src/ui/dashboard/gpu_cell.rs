@@ -1,5 +1,6 @@
 use gpui_kit::{prelude::*, *};
 
+use crate::ui::dp;
 use crate::ui::metrics::{color, memory, memory_segment, percent, segment, track};
 use crate::{
     model::Allocation,
@@ -10,9 +11,9 @@ fn chip(owner: &Allocation, login: &str, p: Colors) -> Div {
     let mine = owner.user == login;
     let tint = color(&owner.user, login, p);
     row()
-        .h(px(18.))
-        .px(px(5.))
-        .gap(px(4.))
+        .h(dp(18.))
+        .px(dp(5.))
+        .gap(dp(4.))
         .rounded_full()
         .max_w_full()
         .when(mine, |c| c.flex_shrink_0())
@@ -34,26 +35,26 @@ pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
     let accent = view.tint(p);
     let usage = row()
         .justify_between()
-        .line_height(px(15.))
+        .line_height(dp(15.))
         .font_family(MONO)
         .font_weight(FontWeight::SEMIBOLD)
         .child(
             div()
-                .text_size(px(10.))
+                .text_size(dp(10.))
                 .text_color(rgb(p.muted))
                 .child(format!("GPU {}", gpu.index)),
         )
         .child(
             div()
-                .text_size(px(15.))
+                .text_size(dp(15.))
                 .when(idle, |t| t.text_color(rgb(p.muted)))
                 .child(percent(gpu.utilization)),
         );
     let chips = row()
         .flex_wrap()
-        .min_h(px(18.))
-        .gap(px(3.))
-        .text_size(px(10.5))
+        .min_h(dp(18.))
+        .gap(dp(3.))
+        .text_size(dp(10.5))
         .font_weight(FontWeight::MEDIUM)
         .when_some(view.fallback, |r, label| {
             r.text_color(rgb(p.muted)).child(label)
@@ -63,9 +64,9 @@ pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(5.))
-        .p(px(7.))
-        .rounded(px(9.))
+        .gap(dp(5.))
+        .p(dp(7.))
+        .rounded(dp(9.))
         .bg(rgb(p.raised))
         .border_1()
         .border_color(rgb(p.line))
@@ -78,8 +79,8 @@ pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
         .child(
             div()
                 .font_family(MONO)
-                .text_size(px(10.5))
-                .line_height(px(11.))
+                .text_size(dp(10.5))
+                .line_height(dp(11.))
                 .text_color(rgb(p.secondary))
                 .whitespace_nowrap()
                 .child(memory(&gpu.memory)),
@@ -97,7 +98,7 @@ pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
         .when(gpu.mig_enabled, |cell| {
             cell.child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(dp(10.))
                     .text_color(rgb(p.secondary))
                     .child("MIG Enabled"),
             )

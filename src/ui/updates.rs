@@ -1,3 +1,4 @@
+use super::dp;
 use crate::update::{self, Release, Verified};
 use gpui_kit::{
     component::{
@@ -166,23 +167,23 @@ impl Render for Updates {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(dp(12.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.))
-                    .child(div().flex_1().flex().flex_col().gap(px(4.)).children(lines))
-                    .child(div().flex().gap(px(8.)).flex_shrink_0().children(actions)),
+                    .gap(dp(12.))
+                    .child(div().flex_1().flex().flex_col().gap(dp(4.)).children(lines))
+                    .child(div().flex().gap(dp(8.)).flex_shrink_0().children(actions)),
             )
             .when_some(notes, |panel, notes| {
                 panel.child(
                     div()
                         .id("release-notes")
-                        .max_h(px(160.))
+                        .max_h(dp(160.))
                         .overflow_y_scroll()
-                        .p(px(10.))
-                        .rounded(px(8.))
+                        .p(dp(10.))
+                        .rounded(dp(8.))
                         .border_1()
                         .border_color(rgb(p.line))
                         .text_color(rgb(p.secondary))

@@ -1,6 +1,6 @@
 use gpui_kit::{component::menu::ContextMenuExt, prelude::*, *};
 
-use super::{gpu_cell::cell, layout::columns, organize};
+use super::{dp, gpu_cell::cell, layout::columns, organize};
 use crate::{
     app::Fleetop,
     model::Snapshot,
@@ -44,11 +44,11 @@ pub(super) fn card(
     let title = open("host-title")
         .flex_1()
         .min_w_0()
-        .line_height(px(17.))
+        .line_height(dp(17.))
         .child(
             row()
-                .gap(px(8.))
-                .text_size(px(13.5))
+                .gap(dp(8.))
+                .text_size(dp(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(status_dot(host, p))
                 .child(div().truncate().child(name.to_owned())),
@@ -56,8 +56,8 @@ pub(super) fn card(
         .when(count > 0 || name != host.alias, |title| {
             title.child(
                 div()
-                    .mt(px(3.))
-                    .text_size(px(11.5))
+                    .mt(dp(3.))
+                    .text_size(dp(11.5))
                     .text_color(rgb(p.muted))
                     .truncate()
                     .child(if count == 0 {
@@ -70,7 +70,7 @@ pub(super) fn card(
             )
         });
     let header = row()
-        .gap(px(6.))
+        .gap(dp(6.))
         .when(group != UNREACHABLE, |r| {
             r.child(organize::grip(&host.alias, p))
         })
@@ -81,18 +81,18 @@ pub(super) fn card(
     let mine = host.gpus_used_by_login();
     let busy = host.gpus_in_use();
     let metrics = row()
-        .gap(px(6.))
-        .h(px(18.))
+        .gap(dp(6.))
+        .h(dp(18.))
         .whitespace_nowrap()
         .overflow_hidden()
-        .text_size(px(11.))
+        .text_size(dp(11.))
         .text_color(rgb(p.muted))
         .child("CPU")
         .child(
             div()
-                .w(px(52.))
-                .min_w(px(8.))
-                .h(px(16.))
+                .w(dp(52.))
+                .min_w(dp(8.))
+                .h(dp(16.))
                 .child(crate::ui::chart::chart(
                     &host.cpu_history,
                     None,
@@ -105,8 +105,8 @@ pub(super) fn card(
                 .text_color(rgb(p.secondary))
                 .child(percent(shown.cpu_percent)),
         )
-        .child(div().ml(px(8.)).child("RAM"))
-        .child(ram_bar(ram, 4., p).w(px(38.)).min_w(px(8.)))
+        .child(div().ml(dp(8.)).child("RAM"))
+        .child(ram_bar(ram, 4., p).w(dp(38.)).min_w(dp(8.)))
         .child(
             div()
                 .font_family(MONO)
@@ -117,14 +117,14 @@ pub(super) fn card(
             r.child(div().flex_1())
                 .child(
                     div()
-                        .ml(px(8.))
+                        .ml(dp(8.))
                         .font_family(MONO)
                         .child(format!("{busy}/{count} in use")),
                 )
                 .when(mine > 0, |r| {
                     r.child(
                         row()
-                            .gap(px(4.))
+                            .gap(dp(4.))
                             .text_color(rgb(p.mine))
                             .child(dot(p.mine))
                             .child(format!("{mine} yours")),
@@ -134,7 +134,7 @@ pub(super) fn card(
     let body = open("host-body")
         .flex()
         .flex_col()
-        .gap(px(10.))
+        .gap(dp(10.))
         .children(status(host, p))
         .when(host.last_seen.is_some(), |body| {
             body.child(metrics.opacity(if host.live() { 1. } else { 0.5 }))
@@ -145,7 +145,7 @@ pub(super) fn card(
                     .opacity(if host.live() { 1. } else { 0.5 })
                     .grid()
                     .grid_cols(cols as u16)
-                    .gap(px(6.))
+                    .gap(dp(6.))
                     .children(app.motion.gpus(host).map(|gpu| cell(gpu, p))),
             )
         });
@@ -160,13 +160,13 @@ pub(super) fn card(
         .flex()
         .flex_col()
         .flex_grow(count as f32)
-        .flex_basis(px(basis))
-        .min_w(px(width.min(272.)))
-        .max_w(px((basis * 1.4).max(272.)))
-        .line_height(px(16.))
-        .gap(px(10.))
-        .p(px(12.))
-        .rounded(px(14.))
+        .flex_basis(dp(basis))
+        .min_w(dp(width.min(272.)))
+        .max_w(dp((basis * 1.4).max(272.)))
+        .line_height(dp(16.))
+        .gap(dp(10.))
+        .p(dp(12.))
+        .rounded(dp(14.))
         .bg(rgb(p.panel))
         .border_1()
         .border_color(rgb(p.line))

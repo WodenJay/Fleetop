@@ -15,7 +15,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{Colors, MONO, dot, palette, row};
+use super::{Colors, MONO, dot, dp, palette, row};
 use crate::app::{Fleetop, Totals};
 
 pub(super) static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
@@ -47,21 +47,21 @@ impl Fleetop {
             .collect();
         let view = cx.entity().downgrade();
         let brand = row()
-            .gap(px(9.))
-            .text_size(px(13.5))
+            .gap(dp(9.))
+            .text_size(dp(13.5))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(img(Arc::clone(&LOGO)).size(px(24.)))
+            .child(img(Arc::clone(&LOGO)).size(dp(24.)))
             .when(width > 550., |bar| bar.child("Fleetop"))
             .when(width > 600., |bar| {
                 bar.child(
                     row()
-                        .gap(px(6.))
+                        .gap(dp(6.))
                         .rounded_full()
                         .bg(rgb(p.raised))
-                        .px(px(8.))
-                        .h(px(19.))
+                        .px(dp(8.))
+                        .h(dp(19.))
                         .text_color(rgb(p.secondary))
-                        .text_size(px(10.))
+                        .text_size(dp(10.))
                         .when(live, |badge| {
                             badge.child(dot(p.online).with_animation(
                                 "pulse",
@@ -95,10 +95,10 @@ impl Fleetop {
         let controls = row()
             // Windows treats unoccluded title bar content as a drag area and swallows clicks.
             .occlude()
-            .gap(px(4.))
+            .gap(dp(4.))
             .when(!settings, |bar| {
                 bar.child(
-                    div().w(px((width - 455.).clamp(70., 280.))).child(
+                    div().w(dp((width - 455.).clamp(70., 280.))).child(
                         Input::new(&self.search)
                             .small()
                             .cleanable(true)
@@ -107,7 +107,7 @@ impl Fleetop {
                                 |input| {
                                     input.suffix(
                                         div()
-                                            .text_size(px(10.))
+                                            .text_size(dp(10.))
                                             .text_color(rgb(p.muted))
                                             .child("Ctrl K"),
                                     )
@@ -156,15 +156,15 @@ impl Fleetop {
             })
             .child(gear);
         let bar = TitleBar::new()
-            .h(px(50.))
+            .h(dp(50.))
             .bg(rgb(p.title))
             .border_b_1()
             .border_color(rgb(p.line))
             .child(
                 row()
                     .flex_1()
-                    .px(px(10.))
-                    .gap(px(if width > 550. { 16. } else { 4. }))
+                    .px(dp(10.))
+                    .gap(dp(if width > 550. { 16. } else { 4. }))
                     .whitespace_nowrap()
                     .child(brand)
                     .when(inline, |bar| bar.child(Self::summary(totals, false, p)))
@@ -175,7 +175,7 @@ impl Fleetop {
             view.child(
                 Self::summary(totals, width <= 600., p)
                     .justify_center()
-                    .h(px(30.)),
+                    .h(dp(30.)),
             )
         })
     }
@@ -191,9 +191,9 @@ impl Fleetop {
         p: Colors,
     ) -> Div {
         row()
-            .text_size(px(12.5))
+            .text_size(dp(12.5))
             .text_color(rgb(p.secondary))
-            .gap(px(8.))
+            .gap(dp(8.))
             .children(
                 [
                     (online, if compact { "online" } else { "hosts online" }),
@@ -205,9 +205,9 @@ impl Fleetop {
                 .enumerate()
                 .map(|(i, (count, label))| {
                     row()
-                        .gap(px(4.))
+                        .gap(dp(4.))
                         .when(i > 0, |r| {
-                            r.child(div().text_color(rgb(p.muted)).mr(px(4.)).child("·"))
+                            r.child(div().text_color(rgb(p.muted)).mr(dp(4.)).child("·"))
                         })
                         .when(i == 2, |r| r.child(dot(p.mine)))
                         .child(

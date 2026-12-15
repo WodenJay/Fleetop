@@ -2,7 +2,7 @@ use crate::{
     app::Fleetop,
     settings::{PINNED, UNREACHABLE},
     ssh::terminal,
-    ui::{Colors, palette},
+    ui::{Colors, dp, palette},
 };
 use gpui_kit::{
     component::{
@@ -34,8 +34,8 @@ pub(super) fn grip(alias: &str, p: Colors) -> impl IntoElement {
         .id("grip")
         .cursor_grab()
         .text_color(rgb(p.muted))
-        .py(px(8.))
-        .child(Icon::new(assets::IconName::GripVertical).size(px(14.)))
+        .py(dp(8.))
+        .child(Icon::new(assets::IconName::GripVertical).size(dp(14.)))
         .on_click(|_, _, cx| cx.stop_propagation())
         .on_drag(DragHost(alias.to_owned()), |host, _, _, cx| {
             cx.new(|_| DragHost(host.0.clone()))
@@ -70,7 +70,7 @@ pub(super) fn actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> impl 
     let action = |label: &'static str, icon: assets::IconName, change: Change| {
         let alias = alias.to_owned();
         let button = Button::new(label)
-            .icon(Icon::new(icon).size(px(14.)))
+            .icon(Icon::new(icon).size(dp(14.)))
             .on_click(cx.listener(move |app, _, window, cx| {
                 cx.stop_propagation();
                 change.apply(app, &alias, window, cx);
@@ -84,7 +84,7 @@ pub(super) fn actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> impl 
     super::row()
         .id("ssh-actions")
         .flex_shrink_0()
-        .gap(px(if labels { 6. } else { 2. }))
+        .gap(dp(if labels { 6. } else { 2. }))
         .on_click(|_, _, cx| cx.stop_propagation())
         .child(action(
             "Copy SSH command",

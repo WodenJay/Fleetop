@@ -1,4 +1,4 @@
-use super::{Colors, row};
+use super::{Colors, dp, row};
 use crate::model::Memory;
 use gpui_kit::{prelude::*, *};
 
@@ -14,7 +14,7 @@ pub(super) fn memory(memory: &Memory) -> String {
 
 pub(super) fn track(height: f32, p: Colors) -> Div {
     row()
-        .h(px(height))
+        .h(dp(height))
         .rounded_full()
         .overflow_hidden()
         .bg(rgb(p.line))

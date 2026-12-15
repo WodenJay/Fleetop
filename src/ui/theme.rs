@@ -1,8 +1,39 @@
-use crate::settings::Appearance;
+use crate::settings::{Appearance, Layout, Scale};
 use gpui_kit::{
-    App, Window, WindowAppearance,
+    App, Rems, Window, WindowAppearance,
     component::{Theme, ThemeMode},
+    px, rems,
 };
+
+/// gpui-component sizes its widgets in rems of `Theme::font_size`, 16px by default.
+const REM: f32 = 16.;
+const MONO: f32 = 13.;
+
+/// A Normal-mode pixel length that grows with the Large setting.
+pub(super) fn dp(value: f32) -> Rems {
+    rems(value / REM)
+}
+
+/// Device-independent pixels per `dp`, for painting outside the layout.
+pub(super) fn scale(window: &Window) -> f32 {
+    f32::from(window.rem_size()) / REM
+}
+
+/// Theme reloads may reset fonts, so the scale is always reapplied after the mode.
+pub(crate) fn restyle(layout: &Layout, window: &mut Window, cx: &mut App) {
+    layout.theme.apply(window, cx);
+    layout.scale.apply(cx);
+}
+
+impl Scale {
+    fn apply(self, cx: &mut App) {
+        let factor = self.factor();
+        Theme::update(cx, |theme| {
+            theme.font_size = px(REM * factor);
+            theme.mono_font_size = px(MONO * factor);
+        });
+    }
+}
 
 impl Appearance {
     fn mode(self, desktop: WindowAppearance) -> ThemeMode {
@@ -13,7 +44,7 @@ impl Appearance {
         }
     }
 
-    pub(crate) fn apply(self, window: &mut Window, cx: &mut App) {
+    fn apply(self, window: &mut Window, cx: &mut App) {
         Theme::change(self.mode(window.appearance()), Some(window), cx);
     }
 }

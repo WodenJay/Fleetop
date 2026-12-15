@@ -1,4 +1,7 @@
-use crate::{model::Sample, ui::palette};
+use crate::{
+    model::Sample,
+    ui::{palette, scale},
+};
 use gpui_kit::{
     Bounds, IntoElement, PathBuilder, Pixels, Styled, Window, canvas, fill, point, px, rgb, rgba,
     size,
@@ -25,6 +28,7 @@ pub(in crate::ui) fn chart(
         |_, _, _| (),
         move |bounds, _, window, cx| {
             let p = palette(cx);
+            let s = scale(window);
             if memory.is_some() {
                 for level in [0.25, 0.5, 0.75] {
                     let origin = bounds.origin + point(px(0.), bounds.size.height * level);
@@ -34,9 +38,9 @@ pub(in crate::ui) fn chart(
                     ));
                 }
             }
-            series(&values, bounds, color, false, window);
+            series(&values, bounds, color, false, s, window);
             if let Some(memory) = memory {
-                series(&memory, bounds, p.secondary, true, window);
+                series(&memory, bounds, p.secondary, true, s, window);
             }
         },
     )
@@ -48,14 +52,18 @@ fn series(
     bounds: Bounds<Pixels>,
     color: u32,
     dashed: bool,
+    s: f32,
     window: &mut Window,
 ) {
-    let base = bounds.bottom() - px(2.);
+    let base = bounds.bottom() - px(2. * s);
     let Some(latest) = samples.last() else { return };
     let at = |sample: &Sample| {
         point(
-            bounds.right() - px(2.) - (bounds.size.width - px(4.)) * age_fraction(sample, latest),
-            base - (bounds.size.height - px(4.)) * (sample.value.unwrap().clamp(0., 100.) / 100.),
+            bounds.right()
+                - px(2. * s)
+                - (bounds.size.width - px(4. * s)) * age_fraction(sample, latest),
+            base - (bounds.size.height - px(4. * s))
+                * (sample.value.unwrap().clamp(0., 100.) / 100.),
         )
     };
     for run in runs(samples) {
@@ -63,15 +71,15 @@ fn series(
         let last = at(&run[run.len() - 1]);
         if run.len() == 1 {
             window.paint_quad(fill(
-                Bounds::new(first - point(px(1.), px(1.)), size(px(2.), px(2.))),
+                Bounds::new(first - point(px(s), px(s)), size(px(2. * s), px(2. * s))),
                 rgb(color),
             ));
             continue;
         }
         let mut line = if dashed {
-            PathBuilder::stroke(px(1.4)).dash_array(&[px(3.), px(3.)])
+            PathBuilder::stroke(px(1.4 * s)).dash_array(&[px(3. * s), px(3. * s)])
         } else {
-            PathBuilder::stroke(px(1.7))
+            PathBuilder::stroke(px(1.7 * s))
         };
         let mut area = PathBuilder::fill();
         area.move_to(point(first.x, base));

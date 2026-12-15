@@ -90,7 +90,7 @@ fn cell(index: usize) -> Div {
     div()
         .min_w_0()
         .when(width == 0., |d| d.flex_1())
-        .when(width > 0., |d| d.w(px(width)).flex_shrink_0())
+        .when(width > 0., |d| d.w(dp(width)).flex_shrink_0())
         .when((1..=5).contains(&index), |d| d.text_right())
         .truncate()
 }
@@ -115,11 +115,11 @@ impl Table {
             );
         }
         let header = row()
-            .h(px(34.))
-            .px(px(14.))
-            .gap(px(10.))
+            .h(dp(34.))
+            .px(dp(14.))
+            .gap(dp(10.))
             .bg(rgb(colors.raised))
-            .text_size(px(10.5))
+            .text_size(dp(10.5))
             .font_weight(FontWeight::SEMIBOLD)
             .children(COLUMNS.iter().enumerate().map(|(i, &(by, label, _))| {
                 let selected = self.column == by;
@@ -146,7 +146,7 @@ impl Table {
         let body = panel(colors)
             .p_0()
             .gap_0()
-            .w(px(width.max(820.)))
+            .w(dp(width.max(820.)))
             .overflow_hidden()
             .child(header)
             .children(
@@ -171,10 +171,10 @@ fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl 
         .collect::<Vec<_>>()
         .join(",");
     let cells = row()
-        .gap(px(10.))
-        .h(px(36.))
+        .gap(dp(10.))
+        .h(dp(36.))
         .font_family(MONO)
-        .text_size(px(12.))
+        .text_size(dp(12.))
         .child(cell(0).flex().child(match &p.user {
             Some(name) => user(name, login, colors),
             None => div().text_color(rgb(colors.muted)).child("—"),
@@ -197,7 +197,7 @@ fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl 
     div()
         .id(("process", p.pid as usize))
         .cursor_pointer()
-        .px(px(14.))
+        .px(dp(14.))
         .border_t_1()
         .border_color(rgb(colors.line))
         .when(p.user.as_deref() == Some(login), |r| {
@@ -210,14 +210,14 @@ fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl 
         .when(open, |r| {
             r.child(
                 div()
-                    .pb(px(12.))
+                    .pb(dp(12.))
                     .font_family(MONO)
-                    .text_size(px(12.))
+                    .text_size(dp(12.))
                     .child(command)
                     .child(
                         row()
-                            .mt(px(5.))
-                            .gap(px(12.))
+                            .mt(dp(5.))
+                            .gap(dp(12.))
                             .flex_wrap()
                             .text_color(rgb(colors.secondary))
                             .children(

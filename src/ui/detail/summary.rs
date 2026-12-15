@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 fn value(text: String) -> Div {
     div()
         .font_family(MONO)
-        .text_size(px(18.))
+        .text_size(dp(18.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
 }
@@ -22,9 +22,9 @@ pub(super) fn summary(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) 
         .child(label("CPU", p))
         .child(
             row()
-                .gap(px(10.))
+                .gap(dp(10.))
                 .child(value(percent(shown.cpu_percent)))
-                .child(div().flex_1().h(px(28.)).child(chart::chart(
+                .child(div().flex_1().h(dp(28.)).child(chart::chart(
                     &host.cpu_history,
                     None,
                     p.secondary,
@@ -32,7 +32,7 @@ pub(super) fn summary(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) 
         )
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(dp(11.5))
                 .text_color(rgb(p.muted))
                 .child(format!("{cores}Load {load}")),
         );
@@ -50,13 +50,13 @@ pub(super) fn summary(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) 
             Some(users) if users.is_empty() => div().text_color(rgb(p.muted)).child("Nobody"),
             Some(users) => row()
                 .flex_wrap()
-                .gap(px(4.))
+                .gap(dp(4.))
                 .children(users.iter().map(|name| user(name, &host.ssh_user, p))),
         });
     div()
         .grid()
         .grid_cols((((width + 10.) / 200.) as u16).min(5))
-        .gap(px(10.))
+        .gap(dp(10.))
         .children([cpu, ram, gpu_memory(shown, p), uptime, logged])
 }
 
@@ -85,7 +85,7 @@ fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
                 }))
             }),
         )
-        .child(row().flex_wrap().gap(px(6.)).text_size(px(10.5)).children(
+        .child(row().flex_wrap().gap(dp(6.)).text_size(dp(10.5)).children(
             users.into_iter().filter_map(|(name, mib)| {
                 let name = name?;
                 Some(

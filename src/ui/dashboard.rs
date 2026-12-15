@@ -5,6 +5,7 @@ mod layout;
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
 use super::{
+    dp,
     metrics::{segment, track},
     organize, palette, row,
 };
@@ -75,23 +76,23 @@ impl Fleetop {
         let p = palette(cx);
         let cards_width = (width - 48.).min(1760.);
         let heading = row()
-            .mb(px(10.))
-            .gap(px(8.))
+            .mb(dp(10.))
+            .gap(dp(8.))
             .text_color(rgb(p.muted))
-            .text_size(px(11.))
+            .text_size(dp(11.))
             .child(
                 div()
                     .text_color(rgb(p.text))
                     .font_weight(FontWeight::BOLD)
-                    .text_size(px(14.))
+                    .text_size(dp(14.))
                     .child("Servers"),
             )
             .child(div().flex_1())
             .child(
                 div()
-                    .w(px(18.))
-                    .h(px(10.))
-                    .rounded(px(3.))
+                    .w(dp(18.))
+                    .h(dp(10.))
+                    .rounded(dp(3.))
                     .border_1()
                     .border_color(rgb(p.mine))
                     .bg(rgb(p.highlight)),
@@ -99,27 +100,27 @@ impl Fleetop {
             .child("Your processes")
             .child(
                 track(10., p)
-                    .ml(px(8.))
-                    .w(px(18.))
+                    .ml(dp(8.))
+                    .w(dp(18.))
                     .child(segment(0.5, p.users[1]))
                     .child(segment(0.5, p.users[0])),
             )
             .child("Others")
             .child(
                 div()
-                    .ml(px(8.))
-                    .w(px(18.))
-                    .h(px(10.))
-                    .rounded(px(3.))
+                    .ml(dp(8.))
+                    .w(dp(18.))
+                    .h(dp(10.))
+                    .rounded(dp(3.))
                     .border_1()
                     .border_dashed()
                     .border_color(rgb(p.muted)),
             )
             .child("Idle");
         let mut content = div()
-            .w(px(cards_width))
-            .pt(px(20.))
-            .pb(px(110.))
+            .w(dp(cards_width))
+            .pt(dp(20.))
+            .pb(dp(110.))
             .child(heading)
             .children(self.layout.error.clone());
         let show_empty_groups =
@@ -157,16 +158,16 @@ impl Fleetop {
                 .sum();
             let header = row()
                 .id(("section", index))
-                .gap(px(8.))
-                .h(px(30.))
-                .text_size(px(12.))
+                .gap(dp(8.))
+                .h(dp(30.))
+                .text_size(dp(12.))
                 .text_color(rgb(p.secondary))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(query.is_empty(), |header| {
                     header
                         .cursor_pointer()
                         .hover(move |h| h.text_color(rgb(p.text)))
-                        .child(Icon::new(chevron).size(px(14.)))
+                        .child(Icon::new(chevron).size(dp(14.)))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.motion.fold = Some(Fold {
                                 group: group.clone(),
@@ -182,15 +183,15 @@ impl Fleetop {
                     div()
                         .rounded_full()
                         .bg(rgb(p.raised))
-                        .px(px(6.))
+                        .px(dp(6.))
                         .text_color(rgb(p.muted))
-                        .text_size(px(10.5))
+                        .text_size(dp(10.5))
                         .child(hosts.len().to_string()),
                 )
                 .child(
                     div()
                         .font_family(super::MONO)
-                        .text_size(px(11.))
+                        .text_size(dp(11.))
                         .text_color(rgb(p.muted))
                         .child(format!(
                             "{devices} GPU{}",
@@ -199,7 +200,7 @@ impl Fleetop {
                 )
                 .child(div().flex_1().h(px(1.)).bg(rgb(p.line)));
             let header = organize::drop_target(header, &section.name, None, cx);
-            content = content.child(div().mb(px(14.)).child(header).when(
+            content = content.child(div().mb(dp(14.)).child(header).when(
                 !collapsed || fold.is_some(),
                 |body| {
                     // Clip a naturally sized grid so wrapping and card origins stay stable.
@@ -220,9 +221,9 @@ impl Fleetop {
                                 )
                                 .flex()
                                 .flex_wrap()
-                                .gap(px(12.))
-                                .pt(px(8.))
-                                .pb(px(6.))
+                                .gap(dp(12.))
+                                .pt(dp(8.))
+                                .pb(dp(6.))
                                 .children(hosts.into_iter().map(|host| {
                                     host_card::card(host, cards_width, &section.name, self, cx)
                                 })),
@@ -236,7 +237,7 @@ impl Fleetop {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(px((width - cards_width) / 2.))
+            .px(dp((width - cards_width) / 2.))
             .child(content.when(!found, |c| {
                 c.child(div().text_color(rgb(p.muted)).child("No matching hosts"))
             }))

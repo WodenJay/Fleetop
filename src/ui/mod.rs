@@ -5,7 +5,7 @@ mod metrics;
 pub(crate) mod motion;
 mod organize;
 mod settings;
-mod theme;
+pub(crate) mod theme;
 mod titlebar;
 pub(crate) mod updates;
 
@@ -15,7 +15,7 @@ use crate::{
 };
 use gpui_kit::{prelude::*, *};
 
-use theme::{Colors, palette};
+use theme::{Colors, dp, palette, scale};
 
 const MONO: &str = if cfg!(target_os = "windows") {
     "Consolas"
@@ -30,7 +30,7 @@ fn row() -> Div {
 }
 fn dot(color: u32) -> Div {
     div()
-        .size(px(6.))
+        .size(dp(6.))
         .flex_shrink_0()
         .rounded_full()
         .bg(rgb(color))
@@ -42,9 +42,9 @@ fn status_dot(host: &Snapshot, p: Colors) -> Div {
 
 fn status(host: &Snapshot, p: Colors) -> Option<Div> {
     let message = div()
-        .text_size(px(11.5))
+        .text_size(dp(11.5))
         .text_color(rgb(p.secondary))
-        .line_height(px(17.));
+        .line_height(dp(17.));
     if let Some(failure) = &host.failure {
         let label = match failure.retry_at {
             None => "Unreachable".to_owned(),
@@ -106,7 +106,8 @@ impl Render for Fleetop {
                 window.request_animation_frame();
             }
         }
-        let width = f32::from(window.viewport_size().width);
+        // Breakpoints and content widths are in dp, so Large reflows like a narrower window.
+        let width = f32::from(window.viewport_size().width) / scale(window);
         let query = self.search.read(cx).value().trim().to_lowercase();
         if let Some(detail) = &self.detail
             && detail.closing
@@ -139,7 +140,7 @@ impl Render for Fleetop {
             .flex_col()
             .bg(rgb(p.bg))
             .text_color(rgb(p.text))
-            .text_size(px(13.))
+            .text_size(dp(13.))
             .child(self.titlebar(width, cx))
             .child(
                 div()
