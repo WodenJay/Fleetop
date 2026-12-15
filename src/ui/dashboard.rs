@@ -134,9 +134,11 @@ impl Fleetop {
                             .gap(px(12.))
                             .pt(px(8.))
                             .pb(px(6.))
-                            .children(hosts.into_iter().map(|host| {
-                                host_card::card(host, cards_width, self.detail.as_ref(), cx)
-                            })),
+                            .children(
+                                hosts
+                                    .into_iter()
+                                    .map(|host| host_card::card(host, cards_width, self, cx)),
+                            ),
                     )
                 },
             ));

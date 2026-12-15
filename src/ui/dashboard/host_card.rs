@@ -2,6 +2,7 @@ use gpui_kit::{prelude::*, *};
 
 use super::{gpu_cell::cell, layout::columns};
 use crate::{
+    app::Fleetop,
     model::{Memory, Snapshot},
     ui::{LINE, MINE, MONO, MUTED, ONLINE, PANEL, SECONDARY, dot, row},
 };
@@ -34,20 +35,32 @@ pub(in crate::ui) fn segment(fraction: f32, color: u32) -> Div {
 pub(super) fn card(
     host: &Snapshot,
     width: f32,
-    detail: Option<&crate::ui::detail::Detail>,
-    cx: &Context<crate::app::Fleetop>,
+    app: &Fleetop,
+    cx: &Context<Fleetop>,
 ) -> impl IntoElement {
     let alias = host.alias.clone();
-    let bounds = detail
+    let bounds = app
+        .detail
+        .as_ref()
         .filter(|d| d.alias == alias)
         .map(|d| d.origin.clone())
         .unwrap_or_default();
-    let measured = bounds.clone();
+    let open = |id: &'static str| {
+        let alias = alias.clone();
+        let bounds = bounds.clone();
+        div().id(id).cursor_pointer().on_click(cx.listener(
+            move |app, event: &ClickEvent, window, cx| {
+                if !event.is_right_click() && !event.is_middle_click() {
+                    app.open_detail(alias.clone(), bounds.clone(), window, cx);
+                }
+            },
+        ))
+    };
     let count = host.gpus.len();
     let cols = columns(count, width);
     let basis = 92. * cols as f32 + 6. * (cols - 1) as f32 + 26.;
     let model = host.gpus.first().map_or("—", |g| g.model.as_str());
-    let header = div()
+    let header = open("host-title")
         .line_height(px(17.))
         .child(
             row()
@@ -114,17 +127,23 @@ pub(super) fn card(
                         )
                     })
             });
-    div()
-        .id(SharedString::from(alias.clone()))
-        .relative()
-        .cursor_pointer()
-        .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
-            if !event.is_right_click() && !event.is_middle_click() {
-                app.open_detail(alias.clone(), bounds.clone(), window, cx);
-            }
-        }))
+    let body = open("host-body")
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(metrics)
         .child(
-            canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+            div()
+                .grid()
+                .grid_cols(cols as u16)
+                .gap(px(6.))
+                .children(host.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user))),
+        );
+    div()
+        .id(SharedString::from(alias))
+        .relative()
+        .child(
+            canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
                 .absolute()
                 .inset_0(),
         )
@@ -143,12 +162,5 @@ pub(super) fn card(
         .border_color(rgb(LINE))
         .hover(|card| card.border_color(rgb(0x454851)))
         .child(header)
-        .child(metrics)
-        .child(
-            div()
-                .grid()
-                .grid_cols(cols as u16)
-                .gap(px(6.))
-                .children(host.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user))),
-        )
+        .child(body)
 }
