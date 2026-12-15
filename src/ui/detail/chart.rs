@@ -18,7 +18,7 @@ fn runs(samples: &[Option<f32>]) -> impl Iterator<Item = std::ops::Range<usize>>
     })
 }
 
-pub(super) fn chart(
+pub(in crate::ui) fn chart(
     values: &[Option<f32>],
     memory: Option<&[Option<f32>]>,
     color: u32,

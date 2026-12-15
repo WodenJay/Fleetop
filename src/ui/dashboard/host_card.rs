@@ -113,12 +113,19 @@ pub(super) fn card(
             .child("CPU")
             .child(
                 div()
+                    .w(px(52.))
+                    .min_w(px(8.))
+                    .h(px(16.))
+                    .child(crate::ui::detail::chart(&host.cpu_history, None, SECONDARY)),
+            )
+            .child(
+                div()
                     .font_family(MONO)
                     .text_color(rgb(SECONDARY))
                     .child(percent(host.cpu_percent)),
             )
             .child(div().ml(px(8.)).child("RAM"))
-            .child(track(4.).w(px(38.)).flex_shrink_0().when_some(
+            .child(track(4.).w(px(38.)).min_w(px(8.)).when_some(
                 ram.used_mib.zip(ram.total_mib),
                 |bar, (used, total)| {
                     bar.child(segment(used as f32 / total.max(1) as f32, SECONDARY))

@@ -1,3 +1,5 @@
+mod history;
+
 use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 
@@ -31,6 +33,7 @@ pub struct Snapshot {
     pub ssh_user: String,
     pub cpu_percent: Option<u8>,
     pub cpu_history: Vec<Option<f32>>,
+    pub absent_charts: Vec<history::AbsentChart>,
     pub cores: Option<u32>,
     pub load: Option<f32>,
     pub uptime_secs: Option<u64>,

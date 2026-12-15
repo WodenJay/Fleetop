@@ -274,7 +274,7 @@ fn apply(
     {
         let moved = host.failure.is_some() != update.is_err();
         match update {
-            Ok(reading) => *host = reading,
+            Ok(reading) => host.observe(reading),
             Err(failure) => host.failure = Some(failure),
         }
         if moved {
@@ -428,7 +428,67 @@ fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
     let recovered = &sections[1].hosts[0];
     assert!(recovered.live());
     assert_eq!(recovered.cpu_percent, Some(28));
+    assert_eq!(recovered.cpu_history, [Some(42.), None, Some(28.)]);
     assert_eq!(sections.len(), 2);
+}
+
+#[test]
+fn charts_retain_sixty_intervals_by_device_across_missing_readings() {
+    use crate::model::{Gpu, Memory};
+    let mut layout = Layout::default();
+    let mut sections = layout.regroup(
+        vec![Snapshot {
+            alias: "lab".into(),
+            ..Default::default()
+        }],
+        |_| false,
+    );
+    for t in (0..=62).chain([65]) {
+        let mut gpus = vec![Gpu {
+            index: 1,
+            utilization: Some(90),
+            ..Default::default()
+        }];
+        if t != 61 {
+            gpus.push(Gpu {
+                index: 2,
+                utilization: Some(t),
+                memory: Memory {
+                    used_mib: (t != 62).then_some(500),
+                    total_mib: Some(2000),
+                },
+                ..Default::default()
+            });
+        }
+        if t == 65 {
+            gpus.reverse();
+        }
+        apply(
+            &mut sections,
+            &mut layout,
+            "lab",
+            Ok(Snapshot {
+                alias: "lab".into(),
+                last_seen: Some(time::OffsetDateTime::from_unix_timestamp(t.into()).unwrap()),
+                cpu_percent: Some(t),
+                gpus,
+                ..Default::default()
+            }),
+        );
+    }
+    let host = sections.iter().flat_map(|s| &s.hosts).next().unwrap();
+    assert_eq!(host.cpu_history.len(), 60);
+    assert_eq!(host.cpu_history[0], Some(6.));
+    let device = &host.gpus[0];
+    assert_eq!(
+        &device.utilization_history[54..],
+        &[Some(60.), None, Some(62.), None, None, Some(65.)]
+    );
+    assert_eq!(
+        &device.memory_history[54..],
+        &[Some(25.), None, None, None, None, Some(25.)]
+    );
+    assert_eq!(host.gpus[1].utilization_history[55], Some(90.));
 }
 
 #[test]
