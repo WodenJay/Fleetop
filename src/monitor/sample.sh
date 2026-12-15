@@ -43,7 +43,20 @@ while :; do
         status=$?
     fi
     printf '@fleetop:gpu-status %s\n' "$status"
-    if [ "$status" = 0 ]; then processes; fi
+    if [ "$status" = 0 ]; then
+        processes
+        printf '%s\n' '@fleetop:conditions'
+        nvidia-smi --query-gpu=index,temperature.gpu,power.draw,power.limit,fan.speed,clocks.current.sm,clocks.current.memory --format=csv,noheader,nounits
+    fi
+    printf '%s\n' '@fleetop:system'
+    read -r cpu < /proc/stat && printf '%s\n' "$cpu"
+    cores=$(getconf _NPROCESSORS_ONLN) && printf 'cores %s\n' "$cores"
+    read -r load < /proc/loadavg && printf 'load %s\n' "$load"
+    read -r uptime < /proc/uptime && printf 'uptime %s\n' "$uptime"
+    grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
+    if [ -r /var/run/utmp ] && sessions=$(users /var/run/utmp); then
+        printf 'users %s\n' "$sessions"
+    fi
     printf '%s\n' '@fleetop:end' || exit
     sleep 1
 done
