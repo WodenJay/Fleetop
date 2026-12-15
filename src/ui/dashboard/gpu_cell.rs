@@ -1,11 +1,9 @@
 use gpui_kit::{prelude::*, *};
 
-use crate::ui::metrics::{
-    color, memory, memory_segment, owner_fallback, owner_tint, percent, segment, track,
-};
+use crate::ui::metrics::{color, memory, memory_segment, percent, segment, track};
 use crate::{
-    model::{Allocation, Gpu, Snapshot},
-    ui::{Colors, MONO, dot, row},
+    model::Allocation,
+    ui::{Colors, MONO, dot, motion::GpuDisplay, row},
 };
 
 fn chip(owner: &Allocation, login: &str, p: Colors) -> Div {
@@ -28,12 +26,12 @@ fn chip(owner: &Allocation, login: &str, p: Colors) -> Div {
         }))
 }
 
-pub(super) fn cell(gpu: &Gpu, host: &Snapshot, p: Colors) -> Div {
-    let login = &host.ssh_user;
-    let owners = gpu.allocations.as_deref().unwrap_or_default();
-    let mine = gpu.used_by(login);
-    let idle = gpu.idle();
-    let accent = owner_tint(gpu, login, p);
+pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
+    let gpu = view.frame;
+    let login = view.login;
+    let mine = view.mine;
+    let idle = view.idle;
+    let accent = view.tint(p);
     let usage = row()
         .justify_between()
         .line_height(px(15.))
@@ -57,10 +55,10 @@ pub(super) fn cell(gpu: &Gpu, host: &Snapshot, p: Colors) -> Div {
         .gap(px(3.))
         .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
-        .when_some(owner_fallback(host, gpu), |r, label| {
+        .when_some(view.fallback, |r, label| {
             r.text_color(rgb(p.muted)).child(label)
         })
-        .children(owners.iter().map(|owner| chip(owner, login, p)));
+        .children(view.owners.iter().map(|owner| chip(owner, login, p)));
     div()
         .min_w_0()
         .flex()

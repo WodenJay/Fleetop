@@ -4,10 +4,10 @@ mod app;
 mod instance;
 mod model;
 mod monitor;
-#[cfg(test)]
-mod samples;
 mod settings;
 mod ssh;
+#[cfg(test)]
+mod test_support;
 mod ui;
 mod update;
 

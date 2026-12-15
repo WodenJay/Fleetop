@@ -19,11 +19,9 @@ enum Section {
 }
 
 pub async fn run(alias: String, updates: Sender<Snapshot>) -> io::Result<()> {
-    ssh::run(
-        &alias,
-        include_str!("monitor/sample.sh"),
-        async |user, output| stream(&alias, &user, output, updates).await,
-    )
+    ssh::run(&alias, include_str!("sample.sh"), async |user, output| {
+        stream(&alias, &user, output, updates).await
+    })
     .await
 }
 
@@ -183,7 +181,7 @@ esac
             .env("JOB_PID", pid.to_string())
             .args([
                 "-c",
-                concat!("sleep() { exit; }\n", include_str!("monitor/sample.sh")),
+                concat!("sleep() { exit; }\n", include_str!("sample.sh")),
             ])
             .output()
             .unwrap();

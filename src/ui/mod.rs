@@ -100,7 +100,7 @@ impl Render for Fleetop {
         } else {
             self.motion.fold = None;
         }
-        for host in self.sections.iter().flat_map(|s| &s.hosts) {
+        for host in self.sessions.sections().iter().flat_map(|s| &s.hosts) {
             if self.motion.update(host, now) {
                 window.request_animation_frame();
             }
@@ -109,7 +109,12 @@ impl Render for Fleetop {
         let query = self.search.read(cx).value().trim().to_lowercase();
         if let Some(detail) = &self.detail
             && detail.closing
-            && !dashboard::card_visible(&self.sections, &self.layout, &query, &detail.alias)
+            && !dashboard::card_visible(
+                self.sessions.sections(),
+                &self.layout,
+                &query,
+                &detail.alias,
+            )
         {
             self.detail = None;
         }

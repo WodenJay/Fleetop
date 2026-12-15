@@ -126,7 +126,7 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verifi
     let mut sig = Vec::new();
     get("SHA256SUMS")?.take(16384).read_to_end(&mut sums)?;
     get("SHA256SUMS.sig")?.take(65).read_to_end(&mut sig)?;
-    let expected = authenticate(include_bytes!("update/public.key"), &sums, &sig, &name)?;
+    let expected = authenticate(include_bytes!("public.key"), &sums, &sig, &name)?;
     let mut response = get(&name)?;
     let total = response.content_length();
     let mut package = Vec::new();

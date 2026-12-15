@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn conflicting_process_totals_do_not_overstate_used_memory() {
-        let mut host = crate::samples::training();
+        let mut host = crate::test_support::training();
         let gpu = &mut host.gpus[0];
         gpu.memory.used_mib = Some(80);
         assert_eq!(gpu.memory_by_user().collect::<Vec<_>>(), [(None, 80)]);

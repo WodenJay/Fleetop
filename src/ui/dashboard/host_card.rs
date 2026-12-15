@@ -146,7 +146,7 @@ pub(super) fn card(
                     .grid()
                     .grid_cols(cols as u16)
                     .gap(px(6.))
-                    .children(shown.gpus.iter().map(|gpu| cell(gpu, host, p))),
+                    .children(app.motion.gpus(host).map(|gpu| cell(gpu, p))),
             )
         });
     let card = div()

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub const PINNED: &str = "Pinned";
@@ -27,6 +27,10 @@ pub struct Section {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
+    #[serde(skip)]
+    path: Option<PathBuf>,
+    #[serde(skip)]
+    pub error: Option<String>,
     pub theme: Appearance,
     groups: Vec<Group>,
     pins: Vec<String>,
@@ -42,7 +46,25 @@ struct Group {
 }
 
 impl Layout {
-    pub fn load(path: &Path) -> io::Result<Self> {
+    pub fn open(path: Option<PathBuf>) -> Self {
+        let error = match path {
+            Some(path) => match Self::load(&path) {
+                Ok(mut layout) => {
+                    layout.path = Some(path);
+                    return layout;
+                }
+                Err(e) => format!("Cannot load layout: {e}"),
+            },
+            None => "No settings directory".into(),
+        };
+        // Keep edits in memory without overwriting a file we couldn't read.
+        Self {
+            error: Some(error),
+            ..Self::default()
+        }
+    }
+
+    fn load(path: &Path) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
@@ -50,7 +72,16 @@ impl Layout {
         }
     }
 
-    pub fn save(&self, path: &Path) -> io::Result<()> {
+    pub fn save(&mut self) {
+        if let Some(path) = &self.path {
+            self.error = self
+                .write(path)
+                .err()
+                .map(|e| format!("Cannot save layout: {e}"));
+        }
+    }
+
+    fn write(&self, path: &Path) -> io::Result<()> {
         let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         fs::create_dir_all(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
@@ -170,15 +201,46 @@ mod tests {
     use crate::model::Snapshot;
 
     #[test]
+    fn edits_never_overwrite_an_unreadable_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        fs::write(&path, b"{broken").unwrap();
+        let mut layout = Layout::open(Some(path.clone()));
+        let error = layout.error.clone().unwrap();
+        layout.rename("lab", "Training");
+        layout.save();
+        assert_eq!(layout.display_name("lab"), "Training");
+        assert_eq!(layout.error, Some(error));
+        assert_eq!(fs::read(path).unwrap(), b"{broken");
+    }
+
+    #[test]
+    fn save_retries_after_a_temporary_write_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        let mut layout = Layout::open(Some(path.clone()));
+        fs::create_dir(&path).unwrap();
+        layout.rename("lab", "Training");
+        layout.save();
+        assert!(layout.error.is_some());
+        fs::remove_dir(&path).unwrap();
+        layout.save();
+        assert!(layout.error.is_none());
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(json.get("path").is_none() && json.get("error").is_none());
+        assert_eq!(Layout::open(Some(path)).display_name("lab"), "Training");
+    }
+
+    #[test]
     fn older_layouts_default_to_dark_and_remember_system_mode() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("layout.json");
         fs::write(&path, "{}").unwrap();
-        let mut layout = Layout::load(&path).unwrap();
+        let mut layout = Layout::open(Some(path.clone()));
         assert_eq!(layout.theme, Appearance::Dark);
         layout.theme = Appearance::System;
-        layout.save(&path).unwrap();
-        assert_eq!(Layout::load(&path).unwrap().theme, Appearance::System);
+        layout.save();
+        assert_eq!(Layout::open(Some(path)).theme, Appearance::System);
     }
 
     fn hosts() -> Vec<Snapshot> {
@@ -226,15 +288,15 @@ mod tests {
     fn restart_and_unpin_restore_group_order_and_alias() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("layout.json");
-        let mut layout = Layout::load(&path).unwrap();
+        let mut layout = Layout::open(Some(path.clone()));
         layout.regroup(hosts());
         layout.rename("beta", "Team GPU");
         layout.place("alpha", "Team", None);
         layout.place("beta", "Team", Some("alpha"));
         layout.place("beta", PINNED, None);
-        layout.save(&path).unwrap();
+        layout.save();
 
-        let mut layout = Layout::load(&path).unwrap();
+        let mut layout = Layout::open(Some(path));
         let sections = layout.regroup(hosts());
         assert_eq!(sections[0].name, PINNED);
         assert_eq!(sections[0].hosts[0].alias, "beta");

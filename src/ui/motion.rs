@@ -1,5 +1,14 @@
-use crate::model::Snapshot;
+use crate::model::{Allocation, Gpu, Snapshot};
 use std::{collections::HashMap, time::Instant};
+
+pub(super) struct GpuDisplay<'a> {
+    pub frame: &'a Gpu,
+    pub owners: &'a [Allocation],
+    pub login: &'a str,
+    pub mine: bool,
+    pub idle: bool,
+    pub fallback: Option<&'static str>,
+}
 
 #[derive(Default)]
 pub(crate) struct Motion {
@@ -32,6 +41,34 @@ impl Motion {
         self.hosts.get(&host.alias).map_or(host, |t| &t.shown)
     }
 
+    pub(super) fn gpus<'a>(&'a self, host: &'a Snapshot) -> impl Iterator<Item = GpuDisplay<'a>> {
+        let shown = self.display(host);
+        // Each transition starts in the latest observation's device order. Only
+        // numeric readings interpolate; the frame has no process information.
+        host.gpus.iter().zip(&shown.gpus).map(move |(gpu, frame)| {
+            debug_assert_eq!(gpu.index, frame.index);
+            let owners = gpu.allocations.as_deref().unwrap_or_default();
+            let idle = gpu.idle();
+            let fallback = owners.is_empty().then(|| {
+                if idle {
+                    "Idle"
+                } else if host.gpu_in_use(gpu) {
+                    "Unknown"
+                } else {
+                    "—"
+                }
+            });
+            GpuDisplay {
+                frame,
+                owners,
+                login: &host.ssh_user,
+                mine: gpu.used_by(&host.ssh_user),
+                idle,
+                fallback,
+            }
+        })
+    }
+
     pub(crate) fn retain_visible(&mut self, layout: &crate::settings::Layout) {
         self.hosts.retain(|alias, _| !layout.hidden.contains(alias));
     }
@@ -52,7 +89,14 @@ impl Motion {
             );
             return false;
         };
-        if host.last_seen != t.shown.last_seen {
+        // A timestamp alone cannot distinguish two device lists after a clock reset.
+        if host.last_seen != t.shown.last_seen
+            || host.gpus.iter().map(|g| (g.index, &g.model)).ne(t
+                .shown
+                .gpus
+                .iter()
+                .map(|g| (g.index, &g.model)))
+        {
             t.from = std::mem::replace(&mut t.shown, metrics(host));
             t.started = now;
         }
@@ -115,8 +159,67 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn extra_device_memory_does_not_add_an_owner() {
+        let mut host = crate::test_support::training();
+        host.gpus[0].memory.used_mib = Some(101);
+        let motion = Motion::default();
+        let view = motion.gpus(&host).next().unwrap();
+        assert_eq!(view.fallback, None);
+        assert_eq!(view.owners.len(), 1);
+    }
+
+    #[test]
+    fn ownership_follows_observations_while_readings_animate() {
+        let mut host = crate::test_support::training();
+        let now = Instant::now();
+        let mut motion = Motion::default();
+        host.gpus[0].memory.used_mib = Some(101);
+        motion.update(&host, now);
+        assert_eq!(motion.gpus(&host).next().unwrap().fallback, None);
+
+        host.last_seen = host.last_seen.map(|t| t + Duration::from_secs(1));
+        host.gpus[0].utilization = Some(0);
+        host.gpus[0].allocations = None;
+        host.processes.as_mut().unwrap()[0].user = None;
+        host.gpus.reverse();
+        motion.update(&host, now);
+        motion.update(&host, now + Duration::from_millis(350));
+        let view = motion.gpus(&host).nth(1).unwrap();
+        assert_eq!(view.frame.index, 0);
+        assert_eq!(view.frame.utilization, Some(10));
+        assert!(view.owners.is_empty());
+        assert_eq!(view.fallback, Some("Unknown"));
+        assert_eq!(
+            view.frame.memory_by_user().collect::<Vec<_>>(),
+            [(None, 101)]
+        );
+
+        host.processes = None;
+        assert_eq!(motion.gpus(&host).nth(1).unwrap().fallback, Some("—"));
+        host.gpus[1].allocations = Some(vec![]);
+        assert_eq!(motion.gpus(&host).nth(1).unwrap().fallback, Some("Idle"));
+        host.gpus[1].utilization = Some(80);
+        assert_eq!(motion.gpus(&host).nth(1).unwrap().fallback, Some("Unknown"));
+    }
+
+    #[test]
+    fn device_order_can_change_at_the_same_timestamp() {
+        let mut host = crate::test_support::training();
+        let now = Instant::now();
+        let mut motion = Motion::default();
+        motion.update(&host, now);
+        host.gpus.reverse();
+        host.gpus[0].allocations.as_mut().unwrap()[0].user = "sam".into();
+        motion.update(&host, now);
+        let first = motion.gpus(&host).next().unwrap();
+        assert_eq!(first.frame.index, 1);
+        assert_eq!(first.owners[0].user, "sam");
+        assert_eq!(first.frame.utilization, Some(40));
+    }
+
+    #[test]
     fn interpolate_used_memory_without_losing_unknown_usage() {
-        let mut host = crate::samples::training();
+        let mut host = crate::test_support::training();
         let now = Instant::now();
         let mut motion = Motion::default();
         let gpu = &mut host.gpus[0];
@@ -135,7 +238,7 @@ mod tests {
 
     #[test]
     fn interpolate_by_device_without_inventing_missing_or_stale_readings() {
-        let mut host = crate::samples::training();
+        let mut host = crate::test_support::training();
         host.cpu_percent = Some(0);
         host.gpus[0].utilization = Some(80);
         let now = Instant::now();

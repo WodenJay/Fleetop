@@ -1,10 +1,13 @@
 use super::*;
 use crate::{
-    model::{Gpu, Snapshot},
-    ui::metrics::{memory, owner_fallback, owner_tint, percent},
+    model::Snapshot,
+    ui::{
+        metrics::{memory, percent},
+        motion::{GpuDisplay, Motion},
+    },
 };
 
-pub(super) fn devices(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) -> Div {
+pub(super) fn devices(host: &Snapshot, motion: &Motion, width: f32, p: Colors) -> Div {
     div()
         .child(
             heading("GPUs", p)
@@ -26,15 +29,15 @@ pub(super) fn devices(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) 
                 .grid()
                 .grid_cols(((width + 10.) / 300.) as u16)
                 .gap(px(10.))
-                .children(shown.gpus.iter().map(|g| device(g, host, p))),
+                .children(motion.gpus(host).map(|g| device(g, p))),
         )
 }
 
-fn device(gpu: &Gpu, host: &Snapshot, p: Colors) -> Div {
-    let login = &host.ssh_user;
-    let owners = gpu.allocations.as_deref().unwrap_or_default();
-    let mine = gpu.used_by(login);
-    let tint = owner_tint(gpu, login, p);
+fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
+    let gpu = view.frame;
+    let login = view.login;
+    let mine = view.mine;
+    let tint = view.tint(p);
     let title = row()
         .gap(px(6.))
         .min_h(px(20.))
@@ -46,10 +49,10 @@ fn device(gpu: &Gpu, host: &Snapshot, p: Colors) -> Div {
                 .min_w_0()
                 .flex_wrap()
                 .gap(px(4.))
-                .when_some(owner_fallback(host, gpu), |r, label| {
+                .when_some(view.fallback, |r, label| {
                     r.text_color(rgb(p.muted)).child(label)
                 })
-                .children(owners.iter().map(|a| user(&a.user, login, p))),
+                .children(view.owners.iter().map(|a| user(&a.user, login, p))),
         )
         .child(
             div()

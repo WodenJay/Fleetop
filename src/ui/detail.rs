@@ -58,7 +58,7 @@ impl Fleetop {
         let detail = self.detail.as_ref()?;
         let elapsed = detail.started.elapsed().as_secs_f32();
         let closing = detail.closing;
-        let current = self.sections.iter().find_map(|section| {
+        let current = self.sessions.sections().iter().find_map(|section| {
             section
                 .hosts
                 .iter()
@@ -144,7 +144,7 @@ impl Fleetop {
                     div()
                         .opacity(if host.live() { 1. } else { 0.5 })
                         .child(summary::summary(host, shown, content_width, p))
-                        .child(gpu_chart::devices(host, shown, content_width, p))
+                        .child(gpu_chart::devices(host, &self.motion, content_width, p))
                         .child(detail.table.render(host, content_width, cx)),
                 )
             });

@@ -31,7 +31,7 @@ static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
 impl Fleetop {
     pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let totals = crate::app::totals(&self.sections);
+        let totals = crate::app::totals(self.sessions.sections());
         let live = totals.online > 0;
         let inline = width > 1220.;
         let hidden: Vec<_> = self

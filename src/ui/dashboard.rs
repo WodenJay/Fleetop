@@ -121,11 +121,11 @@ impl Fleetop {
             .pt(px(20.))
             .pb(px(110.))
             .child(heading)
-            .children(self.layout_error.clone());
+            .children(self.layout.error.clone());
         let show_empty_groups =
-            query.is_empty() && self.sections.iter().any(|s| !s.hosts.is_empty());
+            query.is_empty() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
         let mut found = false;
-        for (index, section) in self.sections.iter().enumerate() {
+        for (index, section) in self.sessions.sections().iter().enumerate() {
             let (collapsed, hosts) = filtered(section, &self.layout, query);
             if hosts.is_empty() && (!show_empty_groups || section.name == PINNED) {
                 continue;
@@ -252,11 +252,11 @@ mod tests {
         let mut layout = crate::settings::Layout::default();
         layout.toggle("Lab");
         layout.place("titan", "Lab", None);
-        let mut host = crate::samples::section().hosts.pop().unwrap();
+        let mut host = crate::test_support::section().hosts.pop().unwrap();
         host.fail("offline".into());
         let sections = layout.regroup(vec![host]);
         assert!(super::card_visible(&sections, &layout, "", "titan"));
-        let mut sections = layout.regroup(crate::samples::section().hosts);
+        let mut sections = layout.regroup(crate::test_support::section().hosts);
         assert!(!super::card_visible(&sections, &layout, "", "titan"));
         assert!(super::card_visible(&sections, &layout, "--output", "titan"));
         sections[1].hosts[0].processes = None;
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn filtering_reveals_jobs_without_changing_order_or_collapse() {
-        let mut section = crate::samples::section();
+        let mut section = crate::test_support::section();
         section.collapsed = true;
         let mut layout = crate::settings::Layout::default();
         layout.rename("titan", "Studio");
