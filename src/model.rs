@@ -3,8 +3,37 @@ pub struct Snapshot {
     pub alias: String,
     pub ssh_user: String,
     pub cpu_percent: Option<u8>,
+    pub cpu_history: Vec<Option<f32>>,
+    pub cores: Option<u32>,
+    pub load: Option<f32>,
+    pub uptime_secs: Option<u64>,
+    pub logged_in: Option<Vec<String>>,
     pub ram: Memory,
     pub gpus: Vec<Gpu>,
+    /// None means the process list is unavailable, not empty.
+    pub processes: Option<Vec<Process>>,
+}
+
+#[derive(Default)]
+pub struct Process {
+    pub pid: u32,
+    pub start_ticks: Option<u64>,
+    pub user: Option<String>,
+    pub cpu_percent: Option<f32>,
+    pub runtime_secs: Option<u64>,
+    pub command: Option<String>,
+    pub devices: Vec<DeviceUsage>,
+}
+
+pub struct DeviceUsage {
+    pub index: u32,
+    pub mib: Option<u64>,
+}
+
+impl Process {
+    pub fn memory_mib(&self) -> Option<u64> {
+        self.devices.iter().map(|device| device.mib).sum()
+    }
 }
 
 #[derive(Default)]
@@ -19,6 +48,15 @@ pub struct Gpu {
     pub model: String,
     pub utilization: Option<u8>,
     pub memory: Memory,
+    /// Chronological percentages. Missing intervals remain None.
+    pub utilization_history: Vec<Option<f32>>,
+    pub memory_history: Vec<Option<f32>>,
+    pub temperature_c: Option<i32>,
+    pub power_w: Option<f32>,
+    pub power_limit_w: Option<f32>,
+    pub fan_percent: Option<u8>,
+    pub sm_clock_mhz: Option<u32>,
+    pub memory_clock_mhz: Option<u32>,
     /// Per-user totals. None means process visibility is incomplete.
     pub allocations: Option<Vec<Allocation>>,
 }

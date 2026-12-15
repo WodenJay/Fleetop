@@ -13,6 +13,7 @@ pub struct Section {
 pub struct Fleetop {
     pub sections: Vec<Section>,
     pub search: Entity<InputState>,
+    pub detail: Option<crate::ui::detail::Detail>,
 }
 
 impl Fleetop {
@@ -20,7 +21,7 @@ impl Fleetop {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         cx.spawn(async move |this, cx| {
-            for tick in 1.. {
+            for tick in 61.. {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
                     .update(cx, |app, cx| {
@@ -37,6 +38,7 @@ impl Fleetop {
         Self {
             sections: samples::fleet(),
             search,
+            detail: None,
         }
     }
 }

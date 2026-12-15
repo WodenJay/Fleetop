@@ -6,7 +6,7 @@ use crate::{
     ui::{LINE, MINE, MONO, MUTED, PANEL, SECONDARY, dot, row},
 };
 
-fn color(user: &str, login: &str) -> u32 {
+pub(in crate::ui) fn color(user: &str, login: &str) -> u32 {
     if user == login {
         return MINE;
     }

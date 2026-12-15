@@ -6,17 +6,17 @@ use crate::{
     ui::{LINE, MINE, MONO, MUTED, ONLINE, PANEL, SECONDARY, dot, row},
 };
 
-pub(super) fn percent(value: Option<u8>) -> String {
+pub(in crate::ui) fn percent(value: Option<u8>) -> String {
     value.map_or_else(|| "—".into(), |n| format!("{n}%"))
 }
 
-pub(super) fn memory(memory: &Memory) -> String {
+pub(in crate::ui) fn memory(memory: &Memory) -> String {
     let gb =
         |mib: Option<u64>| mib.map_or_else(|| "—".into(), |n| format!("{:.0}", n as f64 / 1024.));
     format!("{}/{} GB", gb(memory.used_mib), gb(memory.total_mib))
 }
 
-pub(super) fn track(height: f32) -> Div {
+pub(in crate::ui) fn track(height: f32) -> Div {
     row()
         .h(px(height))
         .rounded_full()
@@ -24,14 +24,25 @@ pub(super) fn track(height: f32) -> Div {
         .bg(rgb(LINE))
 }
 
-pub(super) fn segment(fraction: f32, color: u32) -> Div {
+pub(in crate::ui) fn segment(fraction: f32, color: u32) -> Div {
     div()
         .h_full()
         .w(relative(fraction.clamp(0., 1.)))
         .bg(rgb(color))
 }
 
-pub(super) fn card(host: &Snapshot, width: f32) -> Div {
+pub(super) fn card(
+    host: &Snapshot,
+    width: f32,
+    detail: Option<&crate::ui::detail::Detail>,
+    cx: &Context<crate::app::Fleetop>,
+) -> impl IntoElement {
+    let alias = host.alias.clone();
+    let bounds = detail
+        .filter(|d| d.alias == alias)
+        .map(|d| d.origin.clone())
+        .unwrap_or_default();
+    let measured = bounds.clone();
     let count = host.gpus.len();
     let cols = columns(count, width);
     let basis = 92. * cols as f32 + 6. * (cols - 1) as f32 + 26.;
@@ -104,6 +115,19 @@ pub(super) fn card(host: &Snapshot, width: f32) -> Div {
                     })
             });
     div()
+        .id(SharedString::from(alias.clone()))
+        .relative()
+        .cursor_pointer()
+        .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
+            if !event.is_right_click() && !event.is_middle_click() {
+                app.open_detail(alias.clone(), bounds.clone(), window, cx);
+            }
+        }))
+        .child(
+            canvas(move |bounds, _, _| measured.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
         .flex()
         .flex_col()
         .flex_grow(count as f32)

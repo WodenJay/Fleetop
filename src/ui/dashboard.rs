@@ -2,6 +2,9 @@ mod gpu_cell;
 mod host_card;
 mod layout;
 
+pub(super) use gpu_cell::color;
+pub(super) use host_card::{memory, percent, segment, track};
+
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
 use super::{LINE, MINE, MUTED, SECONDARY, TEXT, row};
@@ -131,11 +134,9 @@ impl Fleetop {
                             .gap(px(12.))
                             .pt(px(8.))
                             .pb(px(6.))
-                            .children(
-                                hosts
-                                    .into_iter()
-                                    .map(|host| host_card::card(host, cards_width)),
-                            ),
+                            .children(hosts.into_iter().map(|host| {
+                                host_card::card(host, cards_width, self.detail.as_ref(), cx)
+                            })),
                     )
                 },
             ));
