@@ -2,7 +2,10 @@
 
 mod app;
 mod model;
+mod monitor;
+#[cfg(test)]
 mod samples;
+mod ssh;
 mod ui;
 
 use gpui_kit::{

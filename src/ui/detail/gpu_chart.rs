@@ -42,6 +42,7 @@ fn device(gpu: &Gpu, login: &str) -> Div {
         .gap(px(6.))
         .h(px(20.))
         .child(div().font_family(MONO).child(format!("GPU {}", gpu.index)))
+        .when(gpu.mig_enabled, |row| row.child(label("MIG Enabled")))
         .child(
             row()
                 .flex_1()

@@ -107,4 +107,12 @@ pub(super) fn cell(gpu: &Gpu, login: &str) -> Div {
             }),
         )
         .child(chips)
+        .when(gpu.mig_enabled, |cell| {
+            cell.child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(SECONDARY))
+                    .child("MIG Enabled"),
+            )
+        })
 }
