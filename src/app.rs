@@ -4,7 +4,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{AppContext, Context, Entity, Task, Window, component::input::InputState};
+use gpui_kit::{
+    AppContext, Context, Entity, Focusable, Keystroke, Modifiers, Subscription, Task, Window,
+    component::{
+        WindowExt,
+        input::{InputEvent, InputState},
+    },
+};
 
 use crate::{
     model::{Failure, Snapshot},
@@ -18,7 +24,37 @@ pub struct Section {
     pub hosts: Vec<Snapshot>,
 }
 
+pub fn totals(sections: &[Section]) -> [usize; 4] {
+    let mut online = 0;
+    let mut devices = 0;
+    let mut mine = 0;
+    let mut unreachable = 0;
+    for host in sections.iter().flat_map(|s| &s.hosts) {
+        if host.live() {
+            online += 1;
+            devices += host.gpus.len();
+            mine += host.mine();
+        } else if host.failure.is_some() {
+            unreachable += 1;
+        }
+    }
+    [online, devices, mine, unreachable]
+}
+
+fn search_shortcut(stroke: &Keystroke, editing: bool) -> bool {
+    !editing
+        && match stroke.key.as_str() {
+            "/" => stroke.modifiers == Modifiers::none(),
+            "k" => {
+                stroke.modifiers == Modifiers::control()
+                    || (cfg!(target_os = "macos") && stroke.modifiers == Modifiers::command())
+            }
+            _ => false,
+        }
+}
+
 pub struct Fleetop {
+    _shortcut: Subscription,
     pub sections: Vec<Section>,
     pub search: Entity<InputState>,
     pub detail: Option<crate::ui::detail::Detail>,
@@ -32,8 +68,38 @@ pub struct Fleetop {
 
 impl Fleetop {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
-        cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .clean_on_escape()
+                .placeholder("Filter hosts, users, commands…")
+        });
+        cx.subscribe(&search, |app, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                app.detail = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        // No dashboard focus path is guaranteed after dismissing a menu or detail.
+        let handle = window.window_handle();
+        let input = search.clone();
+        let shortcut = cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != handle
+                || window.has_active_dialog(cx)
+                || !search_shortcut(
+                    &event.keystroke,
+                    input.focus_handle(cx).is_focused(window) || window.has_focused_input(cx),
+                )
+            {
+                return;
+            }
+            input.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.select_all(window, cx);
+            });
+            window.prevent_default();
+            cx.stop_propagation();
+        });
         cx.spawn(async move |this, cx| {
             let aliases = cx.background_spawn(async { monitor::discover() }).await;
             let _ = this.update(cx, |app, cx| {
@@ -68,6 +134,7 @@ impl Fleetop {
         .detach();
         Self {
             sections: Vec::new(),
+            _shortcut: shortcut,
             search,
             detail: None,
             motion: Default::default(),
@@ -268,6 +335,57 @@ fn hidden_sessions_stop_and_stay_stopped_until_restored() {
     assert_eq!(events.try_recv().unwrap().0, "train");
     assert_eq!(sections[0].hosts[0].alias, "train");
     assert_eq!(layout.display_name("train"), "Lab GPU");
+}
+
+#[test]
+fn search_keys_leave_editors_and_modified_slash_alone() {
+    for key in ["/", "ctrl-k"] {
+        let stroke = gpui_kit::Keystroke::parse(key).unwrap();
+        assert!(search_shortcut(&stroke, false));
+        assert!(!search_shortcut(&stroke, true));
+    }
+    for key in ["shift-/", "ctrl-/", "k", "ctrl-shift-k"] {
+        assert!(!search_shortcut(
+            &gpui_kit::Keystroke::parse(key).unwrap(),
+            false
+        ));
+    }
+}
+
+#[test]
+fn totals_follow_shared_devices_outages_and_visibility() {
+    let mut layout = Layout::default();
+    let aliases = ["lab-a100-01".into(), "titan".into()];
+    let mut sections = vec![];
+    let mut sessions = HashMap::new();
+    sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, |_| ());
+    let frame = || crate::samples::fleet().remove(0).hosts.remove(0);
+    let mut shared = frame();
+    shared.gpus[0].mig_enabled = true;
+    for user in ["lee", "sam"] {
+        shared.gpus[0]
+            .allocations
+            .as_mut()
+            .unwrap()
+            .push(crate::model::Allocation {
+                user: user.into(),
+                mib: 1,
+            });
+    }
+    apply(&mut sections, &mut layout, &aliases[0], Ok(shared));
+    assert_eq!(totals(&sections), [1, 8, 4, 0]);
+    apply(
+        &mut sections,
+        &mut layout,
+        &aliases[0],
+        Err(Failure::new("offline".into())),
+    );
+    assert_eq!(totals(&sections), [0, 0, 0, 1]);
+    apply(&mut sections, &mut layout, &aliases[0], Ok(frame()));
+    assert_eq!(totals(&sections), [1, 8, 4, 0]);
+    layout.hidden.insert(aliases[0].clone());
+    sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, |_| ());
+    assert_eq!(totals(&sections), [0; 4]);
 }
 
 #[test]

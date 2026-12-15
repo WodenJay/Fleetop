@@ -18,6 +18,9 @@ use crate::{app::Fleetop, settings::Appearance};
 impl Fleetop {
     pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let totals = crate::app::totals(&self.sections);
+        let live = totals[0] > 0;
+        let inline = width > 1180.;
         let hidden: Vec<_> = self
             .aliases
             .iter()
@@ -53,12 +56,15 @@ impl Fleetop {
                         .h(px(19.))
                         .text_color(rgb(p.secondary))
                         .text_size(px(10.))
-                        .child(dot(p.online).with_animation(
-                            "pulse",
-                            Animation::new(Duration::from_secs(1)).repeat(),
-                            |dot, t| dot.opacity(1. - 0.55 * t),
-                        ))
-                        .child("LIVE"),
+                        .when(live, |badge| {
+                            badge.child(dot(p.online).with_animation(
+                                "pulse",
+                                Animation::new(Duration::from_secs(1)).repeat(),
+                                |dot, t| dot.opacity(1. - 0.55 * t),
+                            ))
+                        })
+                        .when(!live, |badge| badge.child(dot(p.muted)))
+                        .child(if live { "LIVE" } else { "OFFLINE" }),
                 )
             });
         let controls = row()
@@ -68,6 +74,17 @@ impl Fleetop {
                     Input::new(&self.search)
                         .small()
                         .cleanable(true)
+                        .when(
+                            width >= 700. && self.search.read(cx).value().is_empty(),
+                            |input| {
+                                input.suffix(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(rgb(p.muted))
+                                        .child("Ctrl K"),
+                                )
+                            },
+                        )
                         .prefix(Icon::new(IconName::Search).small()),
                 ),
             )
@@ -136,7 +153,7 @@ impl Fleetop {
                         }),
                     ),
             );
-        TitleBar::new()
+        let bar = TitleBar::new()
             .h(px(50.))
             .bg(rgb(p.title))
             .border_b_1()
@@ -148,28 +165,29 @@ impl Fleetop {
                     .gap(px(16.))
                     .whitespace_nowrap()
                     .child(brand)
-                    .when(width > 1000., |bar| bar.child(self.summary(p)))
+                    .when(inline, |bar| bar.child(Self::summary(totals, false, p)))
                     .child(div().flex_1())
                     .child(controls),
+            );
+        div().flex_shrink_0().child(bar).when(!inline, |view| {
+            view.child(
+                Self::summary(totals, width <= 600., p)
+                    .justify_center()
+                    .h(px(30.)),
             )
+        })
     }
 
-    fn summary(&self, p: Colors) -> Div {
-        let hosts = self.sections.iter().flat_map(|s| &s.hosts);
-        let unreachable = hosts.clone().filter(|h| h.failure.is_some()).count();
-        let hosts = hosts.filter(|h| h.live());
-        let online = hosts.clone().count();
-        let devices: usize = hosts.clone().map(|h| h.gpus.len()).sum();
-        let mine: usize = hosts.map(|h| h.mine()).sum();
+    fn summary([online, devices, mine, unreachable]: [usize; 4], compact: bool, p: Colors) -> Div {
         row()
             .text_size(px(12.5))
             .text_color(rgb(p.secondary))
             .gap(px(8.))
             .children(
                 [
-                    (online, "hosts online"),
+                    (online, if compact { "online" } else { "hosts online" }),
                     (devices, "GPUs"),
-                    (mine, "in use by you"),
+                    (mine, if compact { "yours" } else { "in use by you" }),
                     (unreachable, "unreachable"),
                 ]
                 .into_iter()

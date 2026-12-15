@@ -9,6 +9,11 @@ pub(super) use host_card::{memory, percent, segment, track};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
 use super::{palette, row};
+use crate::{
+    app::{Fleetop, Section},
+    model::Snapshot,
+    settings::Layout,
+};
 use std::{cell::Cell, rc::Rc, time::Instant};
 
 pub(super) struct Fold {
@@ -23,16 +28,32 @@ impl Fold {
         self.started.elapsed().as_secs_f32() < 0.28
     }
 }
-use crate::{app::Fleetop, model::Snapshot};
 
-fn matches(host: &Snapshot, query: &str) -> bool {
-    query.is_empty()
-        || host.alias.to_lowercase().contains(query)
-        || host
-            .gpus
-            .iter()
-            .flat_map(|gpu| gpu.allocations.iter().flatten())
-            .any(|a| a.user.to_lowercase().contains(query))
+fn filtered<'a>(section: &'a Section, layout: &Layout, query: &str) -> (bool, Vec<&'a Snapshot>) {
+    if query.is_empty() {
+        return (section.collapsed, section.hosts.iter().collect());
+    }
+    let contains = |value: &str| value.to_lowercase().contains(query);
+    let hosts = section
+        .hosts
+        .iter()
+        .filter(|host| {
+            contains(&host.alias)
+                || contains(layout.display_name(&host.alias))
+                || contains(&host.ssh_user)
+                || host.logged_in.iter().flatten().any(|user| contains(user))
+                || host.processes.iter().flatten().any(|job| {
+                    job.user.as_deref().is_some_and(contains)
+                        || job.command.as_deref().is_some_and(contains)
+                })
+                || host.gpus.iter().any(|gpu| {
+                    contains(&gpu.model)
+                        || gpu.allocations.iter().flatten().any(|a| contains(&a.user))
+                })
+                || (query == "you" && host.mine() > 0)
+        })
+        .collect();
+    (false, hosts)
 }
 
 impl Fleetop {
@@ -92,33 +113,26 @@ impl Fleetop {
             query.is_empty() && self.sections.iter().any(|s| !s.hosts.is_empty());
         let mut found = false;
         for (index, section) in self.sections.iter().enumerate() {
-            let hosts = section
-                .hosts
-                .iter()
-                .filter(|h| {
-                    matches(h, &query)
-                        || self
-                            .layout
-                            .display_name(&h.alias)
-                            .to_lowercase()
-                            .contains(&query)
-                })
-                .collect::<Vec<_>>();
+            let (collapsed, hosts) = filtered(section, &self.layout, &query);
             if hosts.is_empty() && !show_empty_groups {
                 continue;
             }
             found = true;
             let group = section.name.clone();
-            let fold = self.motion.fold.as_ref().filter(|f| f.group == group);
+            let fold = self
+                .motion
+                .fold
+                .as_ref()
+                .filter(|f| query.is_empty() && f.group == group);
             let height = fold.map(|f| f.height.clone()).unwrap_or_default();
             let measure = height.clone();
             let fraction = fold.map(|f| {
                 let t = (f.started.elapsed().as_secs_f32() / 0.28).min(1.);
-                let target = if section.collapsed { 0. } else { 1. };
+                let target = if collapsed { 0. } else { 1. };
                 target + (f.from - target) * (1. - t).powi(3)
             });
-            let from = fraction.unwrap_or(if section.collapsed { 0. } else { 1. });
-            let chevron = if section.collapsed {
+            let from = fraction.unwrap_or(if collapsed { 0. } else { 1. });
+            let chevron = if collapsed {
                 IconName::ChevronRight
             } else {
                 IconName::ChevronDown
@@ -132,12 +146,24 @@ impl Fleetop {
                 .id(("section", index))
                 .gap(px(8.))
                 .h(px(30.))
-                .cursor_pointer()
                 .text_size(px(12.))
                 .text_color(rgb(p.secondary))
                 .font_weight(FontWeight::SEMIBOLD)
-                .hover(move |h| h.text_color(rgb(p.text)))
-                .child(Icon::new(chevron).size(px(14.)))
+                .when(query.is_empty(), |header| {
+                    header
+                        .cursor_pointer()
+                        .hover(move |h| h.text_color(rgb(p.text)))
+                        .child(Icon::new(chevron).size(px(14.)))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.motion.fold = Some(Fold {
+                                group: group.clone(),
+                                height: height.clone(),
+                                started: Instant::now(),
+                                from,
+                            });
+                            app.edit_layout(|layout| layout.toggle(&group), cx);
+                        }))
+                })
                 .child(div().truncate().child(section.name.clone()))
                 .child(
                     div()
@@ -158,19 +184,10 @@ impl Fleetop {
                             if devices == 1 { "" } else { "s" }
                         )),
                 )
-                .child(div().flex_1().h(px(1.)).bg(rgb(p.line)))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.motion.fold = Some(Fold {
-                        group: group.clone(),
-                        height: height.clone(),
-                        started: Instant::now(),
-                        from,
-                    });
-                    app.edit_layout(|layout| layout.toggle(&group), cx);
-                }));
+                .child(div().flex_1().h(px(1.)).bg(rgb(p.line)));
             let header = organize::drop_target(header, &section.name, None, cx);
             content = content.child(div().mb(px(14.)).child(header).when(
-                !section.collapsed || fold.is_some(),
+                !collapsed || fold.is_some(),
                 |body| {
                     // Clip a naturally sized grid so wrapping and card origins stay stable.
                     let clip = div().when_some(fraction, |d, f| {
@@ -210,5 +227,34 @@ impl Fleetop {
             .child(content.when(!found, |c| {
                 c.child(div().text_color(rgb(p.muted)).child("No matching hosts"))
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filtered;
+
+    #[test]
+    fn filtering_reveals_jobs_without_changing_order_or_collapse() {
+        let mut section = crate::samples::fleet().remove(0);
+        section.collapsed = true;
+        let mut layout = crate::settings::Layout::default();
+        layout.rename("titan", "Studio");
+        for query in ["titan", "studio", "ehansen", "--output /home/ehansen"] {
+            let (collapsed, hosts) = filtered(&section, &layout, query);
+            assert!(!collapsed);
+            assert_eq!(hosts.len(), 1);
+            assert_eq!(hosts[0].alias, "titan");
+        }
+        section.hosts[1].processes = None;
+        assert!(
+            filtered(&section, &layout, "--output /home/ehansen")
+                .1
+                .is_empty()
+        );
+        let (collapsed, hosts) = filtered(&section, &layout, "");
+        assert!(collapsed);
+        assert_eq!(hosts[0].alias, "lab-a100-01");
+        assert_eq!(hosts[1].alias, "titan");
     }
 }
