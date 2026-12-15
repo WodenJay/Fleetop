@@ -1,8 +1,10 @@
-use gpui_kit::{prelude::*, *};
+use gpui_kit::{component::menu::ContextMenuExt, prelude::*, *};
 
-use super::{gpu_cell::cell, layout::columns};
+use super::{gpu_cell::cell, layout::columns, organize};
 use crate::{
+    app::Fleetop,
     model::{Memory, Snapshot},
+    settings::UNREACHABLE,
     ui::{LINE, MINE, MONO, MUTED, ONLINE, PANEL, SECONDARY, dot, row},
 };
 
@@ -31,12 +33,22 @@ pub(super) fn segment(fraction: f32, color: u32) -> Div {
         .bg(rgb(color))
 }
 
-pub(super) fn card(host: &Snapshot, width: f32) -> Div {
+pub(super) fn card(
+    host: &Snapshot,
+    width: f32,
+    group: &str,
+    app: &Fleetop,
+    cx: &Context<Fleetop>,
+) -> impl IntoElement {
+    let name = app.layout.display_name(&host.alias);
+    let menu = organize::menu(&host.alias, cx);
     let count = host.gpus.len();
     let cols = columns(count, width);
     let basis = 92. * cols as f32 + 6. * (cols - 1) as f32 + 26.;
     let model = host.gpus.first().map_or("—", |g| g.model.as_str());
-    let header = div()
+    let title = div()
+        .flex_1()
+        .min_w_0()
         .line_height(px(17.))
         .child(
             row()
@@ -44,7 +56,7 @@ pub(super) fn card(host: &Snapshot, width: f32) -> Div {
                 .text_size(px(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(dot(ONLINE))
-                .child(div().truncate().child(host.alias.clone())),
+                .child(div().truncate().child(name.to_owned())),
         )
         .child(
             div()
@@ -52,8 +64,19 @@ pub(super) fn card(host: &Snapshot, width: f32) -> Div {
                 .text_size(px(11.5))
                 .text_color(rgb(MUTED))
                 .truncate()
-                .child(format!("{model}  ×{count}")),
+                .child(if name == host.alias {
+                    format!("{model}  ×{count}")
+                } else {
+                    format!("{} · {model}  ×{count}", host.alias)
+                }),
         );
+    let header = row()
+        .gap(px(6.))
+        .when(group != UNREACHABLE, |r| {
+            r.child(organize::grip(&host.alias))
+        })
+        .child(title)
+        .child(organize::overflow(&host.alias, cx));
     let ram = &host.ram;
     let mine = host.mine();
     let busy = host.gpus.iter().filter(|g| !g.idle()).count();
@@ -103,7 +126,8 @@ pub(super) fn card(host: &Snapshot, width: f32) -> Div {
                         )
                     })
             });
-    div()
+    let card = div()
+        .id(SharedString::from(host.alias.clone()))
         .flex()
         .flex_col()
         .flex_grow(count as f32)
@@ -126,5 +150,6 @@ pub(super) fn card(host: &Snapshot, width: f32) -> Div {
                 .grid_cols(cols as u16)
                 .gap(px(6.))
                 .children(host.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user))),
-        )
+        );
+    organize::drop_target(card, group, Some(host.alias.clone()), cx).context_menu(menu)
 }
