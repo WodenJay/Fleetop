@@ -77,6 +77,7 @@ fn host(alias: &str, model: &str, gb: u64, users: &[&str]) -> Snapshot {
                     })
                     .collect(),
             ),
+            ..Default::default()
         })
         .collect();
     Snapshot {

@@ -17,6 +17,7 @@ pub struct Memory {
 pub struct Gpu {
     pub index: u32,
     pub model: String,
+    pub mig_enabled: bool,
     pub utilization: Option<u8>,
     pub memory: Memory,
     /// Per-user totals. None means process visibility is incomplete.

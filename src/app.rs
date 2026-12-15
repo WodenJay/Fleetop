@@ -1,8 +1,8 @@
-use std::time::Duration;
+use std::collections::HashMap;
 
-use gpui_kit::{AppContext, Context, Entity, Window, component::input::InputState};
+use gpui_kit::{AppContext, Context, Entity, Task, Window, component::input::InputState};
 
-use crate::{model::Snapshot, samples};
+use crate::{model::Snapshot, monitor};
 
 pub struct Section {
     pub name: String,
@@ -13,6 +13,7 @@ pub struct Section {
 pub struct Fleetop {
     pub sections: Vec<Section>,
     pub search: Entity<InputState>,
+    monitors: HashMap<String, Task<()>>,
 }
 
 impl Fleetop {
@@ -20,23 +21,104 @@ impl Fleetop {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter…"));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         cx.spawn(async move |this, cx| {
-            for tick in 1.. {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+            let aliases = cx.background_spawn(async { monitor::discover() }).await;
+            let _ = this.update(cx, |app, cx| {
+                let mut hosts = Vec::new();
+                for alias in aliases {
+                    app.start(&alias, cx);
+                    hosts.push(Snapshot {
+                        alias,
+                        ..Default::default()
+                    });
+                }
+                app.sections.push(Section {
+                    name: "Hosts".into(),
+                    collapsed: false,
+                    hosts,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        Self {
+            sections: Vec::new(),
+            search,
+            monitors: HashMap::new(),
+        }
+    }
+
+    pub fn start(&mut self, alias: &str, cx: &mut Context<Self>) {
+        if self.monitors.contains_key(alias) {
+            return;
+        }
+        let name = alias.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            let (tx, rx) = async_channel::bounded(1);
+            let worker = cx.background_spawn(monitor::run(name.clone(), tx));
+            while let Ok(reading) = rx.recv().await {
                 if this
                     .update(cx, |app, cx| {
-                        samples::refresh(&mut app.sections, tick);
+                        apply(&mut app.sections, reading);
                         cx.notify();
                     })
                     .is_err()
                 {
-                    break;
+                    return;
                 }
             }
-        })
-        .detach();
-        Self {
-            sections: samples::fleet(),
-            search,
-        }
+            if let Err(error) = worker.await {
+                eprintln!("{name}: {error}");
+            }
+            let _ = this.update(cx, |app, _| app.stop(&name));
+        });
+        self.monitors.insert(alias.to_owned(), task);
     }
+
+    // Dropping this task cancels its background worker and kills only its SSH child.
+    pub fn stop(&mut self, alias: &str) {
+        self.monitors.remove(alias);
+    }
+}
+
+fn apply(sections: &mut [Section], reading: Snapshot) {
+    if let Some(host) = sections
+        .iter_mut()
+        .flat_map(|s| &mut s.hosts)
+        .find(|h| h.alias == reading.alias)
+    {
+        *host = reading;
+    }
+}
+
+#[test]
+fn readings_follow_alias_across_reordering_without_restoring_hidden_hosts() {
+    let mut sections = crate::samples::fleet();
+    sections.reverse();
+    sections[0].collapsed = true;
+    let alias = sections[0].hosts[1].alias.clone();
+    let count = sections[0].hosts.len();
+    apply(
+        &mut sections,
+        Snapshot {
+            alias,
+            ssh_user: "new-login".into(),
+            ..Default::default()
+        },
+    );
+    apply(
+        &mut sections,
+        Snapshot {
+            alias: "hidden".into(),
+            ..Default::default()
+        },
+    );
+    assert!(sections[0].collapsed);
+    assert_eq!(sections[0].hosts[1].ssh_user, "new-login");
+    assert_eq!(sections[0].hosts.len(), count);
+    assert!(
+        !sections
+            .iter()
+            .flat_map(|s| &s.hosts)
+            .any(|h| h.alias == "hidden")
+    );
 }
