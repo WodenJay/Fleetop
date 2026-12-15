@@ -5,6 +5,7 @@ mod model;
 mod monitor;
 #[cfg(test)]
 mod samples;
+mod settings;
 mod ssh;
 mod ui;
 

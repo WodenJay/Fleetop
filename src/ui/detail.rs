@@ -91,6 +91,7 @@ impl Fleetop {
                     .child("Esc"),
             )
             .on_click(cx.listener(|app, _, _, cx| app.close_detail(cx)));
+        let name = self.layout.display_name(&host.alias);
         let title = row()
             .flex_wrap()
             .gap(px(10.))
@@ -102,8 +103,11 @@ impl Fleetop {
                     .text_size(px(21.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT))
-                    .child(host.alias.clone()),
+                    .child(name.to_owned()),
             )
+            .when(name != host.alias, |r| {
+                r.child(div().font_family(MONO).child(host.alias.clone()))
+            })
             .when_some(host.gpus.first(), |r, gpu| {
                 r.child(div().rounded_full().bg(rgb(LINE)).px(px(9.)).child(format!(
                     "{}  × {}",

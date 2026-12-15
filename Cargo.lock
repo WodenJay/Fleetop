@@ -1584,9 +1584,12 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "async-process",
+ "dirs 6.0.0",
  "futures-lite",
  "glob",
  "gpui-kit",
+ "serde",
+ "serde_json",
  "shlex",
  "tempfile",
 ]

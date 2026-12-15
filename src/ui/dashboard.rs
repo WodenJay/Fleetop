@@ -1,6 +1,7 @@
 mod gpu_cell;
 mod host_card;
 mod layout;
+mod organize;
 
 pub(super) use gpu_cell::color;
 pub(super) use host_card::{memory, percent, segment, track};
@@ -70,18 +71,29 @@ impl Fleetop {
             .w(px(cards_width))
             .pt(px(20.))
             .pb(px(110.))
-            .child(heading);
+            .child(heading)
+            .children(self.layout_error.clone());
+        let show_empty_groups =
+            query.is_empty() && self.sections.iter().any(|s| !s.hosts.is_empty());
         let mut found = false;
         for (index, section) in self.sections.iter().enumerate() {
             let hosts = section
                 .hosts
                 .iter()
-                .filter(|h| matches(h, &query))
+                .filter(|h| {
+                    matches(h, &query)
+                        || self
+                            .layout
+                            .display_name(&h.alias)
+                            .to_lowercase()
+                            .contains(&query)
+                })
                 .collect::<Vec<_>>();
-            if hosts.is_empty() {
+            if hosts.is_empty() && !show_empty_groups {
                 continue;
             }
             found = true;
+            let group = section.name.clone();
             let chevron = if section.collapsed {
                 IconName::ChevronRight
             } else {
@@ -98,7 +110,7 @@ impl Fleetop {
                 .font_weight(FontWeight::SEMIBOLD)
                 .hover(|h| h.text_color(rgb(TEXT)))
                 .child(Icon::new(chevron).size(px(14.)))
-                .child(section.name.clone())
+                .child(div().truncate().child(section.name.clone()))
                 .child(
                     div()
                         .rounded_full()
@@ -120,10 +132,9 @@ impl Fleetop {
                 )
                 .child(div().flex_1().h(px(1.)).bg(rgb(LINE)))
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    let section = &mut app.sections[index];
-                    section.collapsed = !section.collapsed;
-                    cx.notify();
+                    app.edit_layout(|layout| layout.toggle(&group), cx);
                 }));
+            let header = organize::drop_target(header, &section.name, None, cx);
             content = content.child(div().mb(px(14.)).child(header).when(
                 !section.collapsed,
                 |body| {
@@ -134,11 +145,9 @@ impl Fleetop {
                             .gap(px(12.))
                             .pt(px(8.))
                             .pb(px(6.))
-                            .children(
-                                hosts
-                                    .into_iter()
-                                    .map(|host| host_card::card(host, cards_width, self, cx)),
-                            ),
+                            .children(hosts.into_iter().map(|host| {
+                                host_card::card(host, cards_width, &section.name, self, cx)
+                            })),
                     )
                 },
             ));

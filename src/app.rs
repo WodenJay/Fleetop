@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 use gpui_kit::{AppContext, Context, Entity, Task, Window, component::input::InputState};
 
-use crate::{model::Snapshot, monitor};
+use crate::{model::Snapshot, monitor, settings::Layout};
 
 pub struct Section {
     pub name: String,
@@ -15,6 +15,9 @@ pub struct Fleetop {
     pub search: Entity<InputState>,
     pub detail: Option<crate::ui::detail::Detail>,
     monitors: HashMap<String, Task<()>>,
+    pub layout: Layout,
+    layout_path: Option<PathBuf>,
+    pub layout_error: Option<String>,
 }
 
 impl Fleetop {
@@ -37,15 +40,35 @@ impl Fleetop {
                     collapsed: false,
                     hosts,
                 });
+                app.regroup();
                 cx.notify();
             });
         })
         .detach();
+        let path = dirs::config_dir().map(|dir| dir.join("Fleetop/layout.json"));
+        let (layout, layout_path, layout_error) = match path {
+            Some(path) => match Layout::load(&path) {
+                Ok(layout) => (layout, Some(path), None),
+                Err(e) => (
+                    Layout::default(),
+                    None,
+                    Some(format!("Cannot load layout: {e}")),
+                ),
+            },
+            None => (
+                Layout::default(),
+                None,
+                Some("No settings directory".into()),
+            ),
+        };
         Self {
             sections: Vec::new(),
             search,
             detail: None,
             monitors: HashMap::new(),
+            layout,
+            layout_path,
+            layout_error,
         }
     }
 
@@ -79,6 +102,24 @@ impl Fleetop {
     // Dropping this task cancels its background worker and kills only its SSH child.
     pub fn stop(&mut self, alias: &str) {
         self.monitors.remove(alias);
+    }
+
+    pub fn regroup(&mut self) {
+        let hosts = self.sections.drain(..).flat_map(|s| s.hosts).collect();
+        self.sections = self.layout.regroup(hosts, |_| false);
+    }
+
+    pub fn edit_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
+        edit(&mut self.layout);
+        self.regroup();
+        if let Some(path) = &self.layout_path {
+            self.layout_error = self
+                .layout
+                .save(path)
+                .err()
+                .map(|e| format!("Cannot save layout: {e}"));
+        }
+        cx.notify();
     }
 }
 
