@@ -4,7 +4,7 @@ use super::Verified;
 #[cfg(any(not(windows), test))]
 use anyhow::ensure;
 use anyhow::{Context, Result, bail};
-pub use handoff::window_opened;
+pub use handoff::{restart_dir, window_opened};
 use std::{
     fs,
     path::{Path, PathBuf},

@@ -1,5 +1,5 @@
 mod install;
-pub use install::{restart, window_opened};
+pub use install::{restart, restart_dir, window_opened};
 
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, blocking::Client};

@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
+mod instance;
 mod model;
 mod monitor;
 #[cfg(test)]
@@ -22,9 +23,18 @@ fn main() {
         println!("fleetop {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    let handoff = update::restart_dir();
+    let dir = dirs::data_local_dir()
+        .expect("locate local data directory")
+        .join("Fleetop");
+    let Some(_instance) =
+        instance::acquire(&dir, handoff.is_some()).expect("lock Fleetop instance")
+    else {
+        return;
+    };
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let options = WindowOptions {
@@ -50,7 +60,9 @@ fn main() {
             });
             cx.spawn(async move |_| {
                 opening.await?;
-                update::window_opened();
+                if let Some(work) = handoff {
+                    update::window_opened(work);
+                }
                 anyhow::Ok(())
             })
             .detach_and_log_err(cx);

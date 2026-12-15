@@ -1,27 +1,26 @@
 use std::{
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
 
 const HANDOFF: &str = "FLEETOP_RESTART_DIR";
 
-pub fn window_opened() {
-    let Ok(name) = std::env::var(HANDOFF) else {
-        return;
-    };
+pub fn restart_dir() -> Option<PathBuf> {
+    let name = std::env::var(HANDOFF).ok()?;
     if !name.starts_with(".fleetop-")
         || !name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-')
     {
-        return;
+        return None;
     }
-    let Ok(target) = super::destination() else {
-        return;
-    };
-    let work = target.with_file_name(name);
+    let work = super::destination().ok()?.with_file_name(name);
+    work.is_dir().then_some(work)
+}
+
+pub fn window_opened(work: PathBuf) {
     let Ok(_) = fs::File::create_new(work.join("ready")) else {
         return;
     };
