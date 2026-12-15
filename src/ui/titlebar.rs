@@ -16,12 +16,9 @@ use gpui_kit::{
 };
 
 use super::{Colors, MONO, dot, palette, row};
-use crate::{
-    app::{Fleetop, Totals},
-    settings::Appearance,
-};
+use crate::app::{Fleetop, Totals};
 
-static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
+pub(super) static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
         ImageFormat::Png,
         include_bytes!("../../docs/assets/icon-72.png").to_vec(),
@@ -76,18 +73,21 @@ impl Fleetop {
                         .child(if live { "LIVE" } else { "OFFLINE" }),
                 )
             });
-        let updates = div()
+        let settings = self.settings.is_some();
+        let gear = div()
             .relative()
             .child(
-                Button::new("updates")
+                Button::new("settings")
                     .ghost()
                     .small()
-                    .icon(Icon::new(IconName::Download))
-                    .tooltip("Check for updates")
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        app.updates
-                            .update(cx, |updates, cx| updates.open(window, cx));
-                    })),
+                    .icon(Icon::new(IconName::Settings))
+                    .tooltip(if cfg!(target_os = "macos") {
+                        "Settings (Cmd ,)"
+                    } else {
+                        "Settings (Ctrl ,)"
+                    })
+                    .when(settings, |button| button.bg(rgb(p.line)))
+                    .on_click(cx.listener(|app, _, window, cx| app.toggle_settings(window, cx))),
             )
             .when(self.updates.read(cx).available(), |button| {
                 button.child(dot(p.online).absolute().top_0().right_0())
@@ -96,27 +96,28 @@ impl Fleetop {
             // Windows treats unoccluded title bar content as a drag area and swallows clicks.
             .occlude()
             .gap(px(4.))
-            .child(updates)
-            .child(
-                div().w(px((width - 455.).clamp(70., 280.))).child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .when(
-                            width >= 700. && self.search.read(cx).value().is_empty(),
-                            |input| {
-                                input.suffix(
-                                    div()
-                                        .text_size(px(10.))
-                                        .text_color(rgb(p.muted))
-                                        .child("Ctrl K"),
-                                )
-                            },
-                        )
-                        .prefix(Icon::new(IconName::Search).small()),
-                ),
-            )
-            .when(!hidden.is_empty(), |bar| {
+            .when(!settings, |bar| {
+                bar.child(
+                    div().w(px((width - 455.).clamp(70., 280.))).child(
+                        Input::new(&self.search)
+                            .small()
+                            .cleanable(true)
+                            .when(
+                                width >= 700. && self.search.read(cx).value().is_empty(),
+                                |input| {
+                                    input.suffix(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(rgb(p.muted))
+                                            .child("Ctrl K"),
+                                    )
+                                },
+                            )
+                            .prefix(Icon::new(IconName::Search).small()),
+                    ),
+                )
+            })
+            .when(!settings && !hidden.is_empty(), |bar| {
                 bar.child(
                     Button::new("hidden")
                         .ghost()
@@ -153,34 +154,7 @@ impl Fleetop {
                         .anchor(Anchor::TopRight),
                 )
             })
-            .child(
-                row()
-                    .rounded(px(8.))
-                    .bg(rgb(p.panel))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .children(
-                        [
-                            (Appearance::Light, IconName::Sun, "Light"),
-                            (Appearance::Dark, IconName::Moon, "Dark"),
-                            (Appearance::System, IconName::Monitor, "System"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (mode, name, label))| {
-                            Button::new(("theme", i))
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(name))
-                                .tooltip(label)
-                                .when(self.layout.theme == mode, |button| button.bg(rgb(p.line)))
-                                .on_click(cx.listener(move |app, _, window, cx| {
-                                    app.edit_layout(|layout| layout.theme = mode, cx);
-                                    mode.apply(window, cx);
-                                }))
-                        }),
-                    ),
-            );
+            .child(gear);
         let bar = TitleBar::new()
             .h(px(50.))
             .bg(rgb(p.title))

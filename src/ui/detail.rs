@@ -11,7 +11,7 @@ pub(super) type Origin = Rc<Cell<Bounds<Pixels>>>;
 pub(crate) struct Detail {
     pub(super) alias: String,
     pub(super) origin: Origin,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     started: Instant,
     pub(super) closing: bool,
     table: process_table::Table,

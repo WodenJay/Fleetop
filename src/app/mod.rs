@@ -3,7 +3,8 @@ mod sessions;
 use sessions::Sessions;
 
 use gpui_kit::{
-    AppContext, Context, Entity, Focusable, Keystroke, Modifiers, Subscription, Task, Window,
+    AppContext, Context, Entity, FocusHandle, Focusable, Keystroke, Modifiers, Subscription, Task,
+    Window,
     component::{
         WindowExt,
         input::{InputEvent, InputState},
@@ -37,16 +38,22 @@ pub fn totals(sections: &[Section]) -> Totals {
     counts
 }
 
+fn primary(stroke: &Keystroke) -> bool {
+    stroke.modifiers == Modifiers::control()
+        || (cfg!(target_os = "macos") && stroke.modifiers == Modifiers::command())
+}
+
 fn search_shortcut(stroke: &Keystroke, editing: bool) -> bool {
     !editing
         && match stroke.key.as_str() {
             "/" => stroke.modifiers == Modifiers::none(),
-            "k" => {
-                stroke.modifiers == Modifiers::control()
-                    || (cfg!(target_os = "macos") && stroke.modifiers == Modifiers::command())
-            }
+            "k" => primary(stroke),
             _ => false,
         }
+}
+
+fn settings_shortcut(stroke: &Keystroke) -> bool {
+    stroke.key == "," && primary(stroke)
 }
 
 pub struct Fleetop {
@@ -54,6 +61,7 @@ pub struct Fleetop {
     pub sessions: Sessions<Task<()>>,
     pub search: Entity<InputState>,
     pub updates: Entity<crate::ui::updates::Updates>,
+    pub settings: Option<FocusHandle>,
     pub detail: Option<crate::ui::detail::Detail>,
     pub motion: crate::ui::motion::Motion,
     pub aliases: Vec<String>,
@@ -79,20 +87,27 @@ impl Fleetop {
         // No dashboard focus path is guaranteed after dismissing a menu or detail.
         let handle = window.window_handle();
         let input = search.clone();
+        let view = cx.weak_entity();
         let shortcut = cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle() != handle
-                || window.has_active_dialog(cx)
-                || !search_shortcut(
+            if window.window_handle() != handle || window.has_active_dialog(cx) {
+                return;
+            }
+            let Some(app) = view.upgrade() else { return };
+            if settings_shortcut(&event.keystroke) {
+                app.update(cx, |app, cx| app.toggle_settings(window, cx));
+            } else if app.read(cx).settings.is_none()
+                && search_shortcut(
                     &event.keystroke,
                     input.focus_handle(cx).is_focused(window) || window.has_focused_input(cx),
                 )
             {
+                input.update(cx, |state, cx| {
+                    state.focus(window, cx);
+                    state.select_all(window, cx);
+                });
+            } else {
                 return;
             }
-            input.update(cx, |state, cx| {
-                state.focus(window, cx);
-                state.select_all(window, cx);
-            });
             window.prevent_default();
             cx.stop_propagation();
         });
@@ -118,6 +133,7 @@ impl Fleetop {
             sessions: Sessions::default(),
             _shortcut: shortcut,
             updates,
+            settings: None,
             search,
             detail: None,
             motion: Default::default(),
@@ -169,5 +185,14 @@ fn search_keys_leave_editors_and_modified_slash_alone() {
             &gpui_kit::Keystroke::parse(key).unwrap(),
             false
         ));
+    }
+}
+
+#[test]
+fn settings_key_needs_the_primary_modifier() {
+    let parse = |key| gpui_kit::Keystroke::parse(key).unwrap();
+    assert!(settings_shortcut(&parse("ctrl-,")));
+    for key in [",", "ctrl-shift-,", "alt-,"] {
+        assert!(!settings_shortcut(&parse(key)));
     }
 }

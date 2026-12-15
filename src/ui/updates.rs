@@ -1,7 +1,7 @@
 use crate::update::{self, Release, Verified};
 use gpui_kit::{
     component::{
-        WindowExt,
+        Sizable,
         button::{Button, ButtonVariants},
     },
     prelude::*,
@@ -25,19 +25,6 @@ impl Updates {
 
     pub fn available(&self) -> bool {
         self.release.is_some()
-    }
-
-    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.available() && self.busy.is_none() {
-            self.check(true, cx);
-        }
-        let panel = cx.entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Fleetop updates")
-                .width(px(400.))
-                .child(panel.clone())
-        });
     }
 
     fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
@@ -120,67 +107,87 @@ impl Updates {
 
 impl Render for Updates {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut panel = div().flex().flex_col().gap_3();
+        let p = super::palette(cx);
+        let mut lines: Vec<SharedString> = Vec::new();
+        let mut actions = Vec::new();
+        let action = Button::new("update-action").small().primary();
         if let Some(release) = &self.release {
-            panel = panel
-                .child(format!("Fleetop {} is available", release.tag_name))
-                .child(
-                    div()
-                        .id("release-notes")
-                        .max_h(px(130.))
-                        .overflow_y_scroll()
-                        .child(release.body.clone().unwrap_or_default()),
-                );
+            lines.push(format!("Fleetop {} is available", release.tag_name).into());
         }
         if let Some(busy) = &self.busy {
-            return panel.child(busy.clone());
-        }
-        if let Some(error) = &self.error {
-            panel = panel.child(error.clone());
-        }
-        let action = Button::new("update-action").primary();
-        if !self.available() {
-            return if self.error.is_some() {
-                panel.child(
+            lines.push(busy.clone().into());
+        } else {
+            if let Some(error) = &self.error {
+                lines.push(error.clone().into());
+            }
+            if !self.available() {
+                if self.error.is_none() {
+                    lines.push(
+                        concat!("Fleetop ", env!("CARGO_PKG_VERSION"), " is up to date.").into(),
+                    );
+                }
+                actions.push(
                     action
-                        .label("Retry")
+                        .label(if self.error.is_some() {
+                            "Retry"
+                        } else {
+                            "Check for updates"
+                        })
                         .on_click(cx.listener(|state, _, _, cx| state.check(true, cx))),
-                )
-            } else {
-                panel.child(concat!(
-                    "Fleetop ",
-                    env!("CARGO_PKG_VERSION"),
-                    " is up to date."
-                ))
-            };
-        }
-        if !update::DISTRIBUTION {
-            const INSTALL: &str = "cargo install fleetop --locked --force";
-            return panel
-                .child(INSTALL)
-                .child(action.label("Copy command").on_click(|_, _, cx| {
+                );
+            } else if !update::DISTRIBUTION {
+                const INSTALL: &str = "cargo install fleetop --locked --force";
+                lines.push(INSTALL.into());
+                actions.push(action.label("Copy command").on_click(|_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(INSTALL.into()))
                 }));
-        }
-        if self.package.is_some() {
-            panel.child(
-                action
-                    .label("Restart to Update")
-                    .on_click(cx.listener(|state, _, _, cx| state.restart(cx))),
-            )
-        } else {
-            panel
-                .child(
+            } else if self.package.is_some() {
+                actions.push(
                     action
-                        .label("Update")
-                        .on_click(cx.listener(|state, _, _, cx| state.download(cx))),
-                )
-                .child(
+                        .label("Restart to Update")
+                        .on_click(cx.listener(|state, _, _, cx| state.restart(cx))),
+                );
+            } else {
+                actions.push(
                     Button::new("manual-download")
+                        .small()
                         .ghost()
                         .label("Download manually")
                         .on_click(|_, _, cx| cx.open_url(update::RELEASES)),
-                )
+                );
+                actions.push(
+                    action
+                        .label("Update")
+                        .on_click(cx.listener(|state, _, _, cx| state.download(cx))),
+                );
+            }
         }
+        let notes = self.release.as_ref().and_then(|r| r.body.clone());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(div().flex_1().flex().flex_col().gap(px(4.)).children(lines))
+                    .child(div().flex().gap(px(8.)).flex_shrink_0().children(actions)),
+            )
+            .when_some(notes, |panel, notes| {
+                panel.child(
+                    div()
+                        .id("release-notes")
+                        .max_h(px(160.))
+                        .overflow_y_scroll()
+                        .p(px(10.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .text_color(rgb(p.secondary))
+                        .child(notes),
+                )
+            })
     }
 }

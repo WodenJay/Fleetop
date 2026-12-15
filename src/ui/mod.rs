@@ -4,6 +4,7 @@ pub(crate) mod detail;
 mod metrics;
 pub(crate) mod motion;
 mod organize;
+mod settings;
 mod theme;
 mod titlebar;
 pub(crate) mod updates;
@@ -120,11 +121,18 @@ impl Render for Fleetop {
         }
         let layer = self.detail_layer(width, window, cx);
         div()
-            .capture_key_down(cx.listener(|app, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && app.detail.is_some() {
-                    app.close_detail(cx);
-                    cx.stop_propagation();
+            .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key != "escape" {
+                    return;
                 }
+                if app.settings.is_some() {
+                    app.toggle_settings(window, cx);
+                } else if app.detail.is_some() {
+                    app.close_detail(cx);
+                } else {
+                    return;
+                }
+                cx.stop_propagation();
             }))
             .size_full()
             .flex()
@@ -142,7 +150,8 @@ impl Render for Fleetop {
                     .min_h_0()
                     .overflow_hidden()
                     .child(self.dashboard(width, &query, cx))
-                    .children(layer),
+                    .children(layer)
+                    .children(self.settings_layer(cx)),
             )
     }
 }
