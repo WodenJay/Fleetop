@@ -2,8 +2,16 @@
 name = "fleetop"
 version = "0.1.0"
 edition = "2024"
+description = "Desktop dashboard for monitoring remote Linux hosts and GPUs over SSH"
+license = "MIT"
+repository = "https://github.com/WodenJay/Fleetop"
+include = ["src/**", "docs/assets/**", "build.rs", "README.md", "LICENSE", "Cargo.lock"]
 
 [dependencies]
+anyhow = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+ring = "0.17"
+semver = "1"
 async-channel = "2"
 async-io = "2"
 async-process = "2"
@@ -16,6 +24,15 @@ serde_json = "1"
 shlex = "2"
 tempfile = "3"
 time = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+zip = { version = "4", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+winresource = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

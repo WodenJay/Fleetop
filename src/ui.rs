@@ -6,6 +6,7 @@ pub(crate) mod motion;
 mod organize;
 mod theme;
 mod titlebar;
+pub(crate) mod updates;
 
 use crate::{
     app::Fleetop,

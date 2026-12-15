@@ -8,12 +8,20 @@ mod samples;
 mod settings;
 mod ssh;
 mod ui;
+mod update;
 
 use gpui_kit::{
     AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, component::TitleBar, px, size,
 };
 
 fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("fleetop {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
@@ -26,6 +34,14 @@ fn main() {
                     cx,
                 ))),
                 window_min_size: Some(size(px(440.), px(320.))),
+                app_id: Some("fleetop".into()),
+                #[cfg(target_os = "linux")]
+                icon: Some(
+                    image::load_from_memory(include_bytes!("../docs/assets/icon.png"))
+                        .expect("decode Fleetop window icon")
+                        .into_rgba8()
+                        .into(),
+                ),
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {

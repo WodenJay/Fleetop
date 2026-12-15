@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Fleetop
+Exec=fleetop
+Icon=fleetop
+Terminal=false
+Categories=System;Monitor;
+StartupWMClass=fleetop

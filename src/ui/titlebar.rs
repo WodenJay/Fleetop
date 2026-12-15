@@ -1,4 +1,7 @@
-use std::time::Duration;
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use gpui_kit::{
     assets::IconName,
@@ -18,12 +21,19 @@ use crate::{
     settings::Appearance,
 };
 
+static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../../docs/assets/icon-72.png").to_vec(),
+    ))
+});
+
 impl Fleetop {
     pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let totals = crate::app::totals(&self.sections);
         let live = totals.online > 0;
-        let inline = width > 1180.;
+        let inline = width > 1220.;
         let hidden: Vec<_> = self
             .aliases
             .iter()
@@ -43,12 +53,8 @@ impl Fleetop {
             .gap(px(9.))
             .text_size(px(13.5))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(
-                Icon::new(IconName::LayoutGrid)
-                    .text_color(rgb(p.mine))
-                    .size(px(18.)),
-            )
-            .child("Fleetop")
+            .child(img(Arc::clone(&LOGO)).size(px(24.)))
+            .when(width > 550., |bar| bar.child("Fleetop"))
             .when(width > 600., |bar| {
                 bar.child(
                     row()
@@ -70,10 +76,27 @@ impl Fleetop {
                         .child(if live { "LIVE" } else { "OFFLINE" }),
                 )
             });
-        let controls = row()
-            .gap(px(6.))
+        let updates = div()
+            .relative()
             .child(
-                div().w(px((width - 420.).clamp(90., 280.))).child(
+                Button::new("updates")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Download))
+                    .tooltip("Check for updates")
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.updates
+                            .update(cx, |updates, cx| updates.open(window, cx));
+                    })),
+            )
+            .when(self.updates.read(cx).available(), |button| {
+                button.child(dot(p.online).absolute().top_0().right_0())
+            });
+        let controls = row()
+            .gap(px(4.))
+            .child(updates)
+            .child(
+                div().w(px((width - 455.).clamp(70., 280.))).child(
                     Input::new(&self.search)
                         .small()
                         .cleanable(true)
@@ -165,7 +188,7 @@ impl Fleetop {
                 row()
                     .flex_1()
                     .px(px(10.))
-                    .gap(px(16.))
+                    .gap(px(if width > 550. { 16. } else { 4. }))
                     .whitespace_nowrap()
                     .child(brand)
                     .when(inline, |bar| bar.child(Self::summary(totals, false, p)))

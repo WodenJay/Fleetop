@@ -57,6 +57,7 @@ pub struct Fleetop {
     _shortcut: Subscription,
     pub sections: Vec<Section>,
     pub search: Entity<InputState>,
+    pub updates: Entity<crate::ui::updates::Updates>,
     pub detail: Option<crate::ui::detail::Detail>,
     pub motion: crate::ui::motion::Motion,
     pub aliases: Vec<String>,
@@ -68,6 +69,8 @@ pub struct Fleetop {
 
 impl Fleetop {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let updates = cx.new(crate::ui::updates::Updates::new);
+        cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| {
             InputState::new(window, cx)
                 .clean_on_escape()
@@ -135,6 +138,7 @@ impl Fleetop {
         Self {
             sections: Vec::new(),
             _shortcut: shortcut,
+            updates,
             search,
             detail: None,
             motion: Default::default(),
