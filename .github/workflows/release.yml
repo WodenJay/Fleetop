@@ -150,7 +150,10 @@ jobs:
           if gh release view "$TAG" --json isDraft > "$RUNNER_TEMP/state"; then
             jq -e '.isDraft' "$RUNNER_TEMP/state"
           else
-            gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-from-tag
+            tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_sha" --jq '.message' > "$RUNNER_TEMP/notes.md"
+            grep -qx '## CHANGELOG' "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
           fi
           gh release upload "$TAG" ./* --clobber
           cd ../..
