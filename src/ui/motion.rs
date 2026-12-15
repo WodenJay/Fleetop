@@ -152,7 +152,7 @@ mod tests {
         assert_eq!(frame.cpu_percent, Some(70));
         assert_eq!(frame.gpus[1].utilization, Some(10));
         assert_eq!(frame.gpus[0].utilization, None);
-        host.failure = Some(crate::model::Failure::new("offline".into()));
+        host.fail("offline".into());
         motion.update(&host, now + Duration::from_millis(400));
         assert_eq!(motion.display(&host).cpu_percent, Some(80));
     }

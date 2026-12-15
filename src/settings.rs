@@ -210,7 +210,7 @@ mod tests {
         layout.place("beta", PINNED, Some("alpha"));
         layout.toggle(PINNED);
         let mut offline = hosts();
-        offline[1].failure = Some(crate::model::Failure::new("offline".into()));
+        offline[1].fail("offline".into());
         let sections = layout.regroup(offline);
         let last = sections.last().unwrap();
         assert_eq!(last.name, UNREACHABLE);

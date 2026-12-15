@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    model::{Failure, Snapshot},
+    model::Snapshot,
     monitor,
     settings::{Layout, Section},
     ssh,
@@ -193,17 +193,18 @@ impl Fleetop {
                     }
                 }
                 let Err(error) = worker.await else { return };
-                let failure = Failure::new(error.to_string());
-                let retry_at = failure.retry_at;
-                if this
-                    .update(cx, |app, cx| {
-                        apply_host_update(&mut app.sections, &mut app.layout, &name, Err(failure));
-                        cx.notify();
-                    })
-                    .is_err()
-                {
+                let Ok(Some(retry_at)) = this.update(cx, |app, cx| {
+                    let retry_at = apply_host_update(
+                        &mut app.sections,
+                        &mut app.layout,
+                        &name,
+                        Err(error.to_string()),
+                    );
+                    cx.notify();
+                    retry_at
+                }) else {
                     return;
-                }
+                };
                 while Instant::now() < retry_at {
                     cx.background_executor()
                         .timer(
@@ -227,9 +228,9 @@ impl Fleetop {
             .flat_map(|s| &mut s.hosts)
             .find(|host| host.alias == alias)
             .and_then(|host| host.failure.as_mut())
-            && failure.retry_at > Instant::now()
+            && failure.can_retry_now()
         {
-            failure.retry_at = Instant::now();
+            failure.retry_now();
             self.monitors.insert(alias.into(), Self::start(alias, cx));
             cx.notify();
         }
@@ -279,23 +280,25 @@ fn apply_host_update(
     sections: &mut Vec<Section>,
     layout: &mut Layout,
     alias: &str,
-    update: Result<Snapshot, Failure>,
-) {
-    if let Some(host) = sections
+    update: Result<Snapshot, String>,
+) -> Option<Instant> {
+    let host = sections
         .iter_mut()
         .flat_map(|s| &mut s.hosts)
-        .find(|h| h.alias == alias)
-    {
-        let moved = host.failure.is_some() != update.is_err();
-        match update {
-            Ok(reading) => host.observe(reading),
-            Err(failure) => host.failure = Some(failure),
+        .find(|h| h.alias == alias)?;
+    let moved = host.failure.is_some() != update.is_err();
+    let retry_at = match update {
+        Ok(reading) => {
+            host.observe(reading);
+            None
         }
-        if moved {
-            let hosts = sections.drain(..).flat_map(|s| s.hosts).collect();
-            *sections = layout.regroup(hosts);
-        }
+        Err(error) => host.fail(error),
+    };
+    if moved {
+        let hosts = sections.drain(..).flat_map(|s| s.hosts).collect();
+        *sections = layout.regroup(hosts);
     }
+    retry_at
 }
 
 #[test]
@@ -317,12 +320,7 @@ fn hidden_sessions_stop_and_stay_stopped_until_restored() {
     sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, start);
     let (_, train) = events.try_recv().unwrap();
     let (_, eval) = events.try_recv().unwrap();
-    apply_host_update(
-        &mut sections,
-        &mut layout,
-        "train",
-        Err(Failure::new("offline".into())),
-    );
+    apply_host_update(&mut sections, &mut layout, "train", Err("offline".into()));
     layout.hidden.insert("train".into());
     sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, start);
     assert!(train.is_closed());
@@ -387,7 +385,7 @@ fn totals_follow_shared_devices_outages_and_visibility() {
         &mut sections,
         &mut layout,
         &aliases[0],
-        Err(Failure::new("offline".into())),
+        Err("offline".into()),
     );
     assert_eq!(
         totals(&sections),
@@ -416,6 +414,29 @@ fn totals_follow_shared_devices_outages_and_visibility() {
 }
 
 #[test]
+fn only_two_retries_are_scheduled_per_outage() {
+    let mut layout = Layout::default();
+    let host = crate::samples::training();
+    let alias = host.alias.clone();
+    let mut sections = layout.regroup(vec![host]);
+    let failure = || Err("offline".into());
+    for _ in 0..2 {
+        let now = Instant::now();
+        let retry = apply_host_update(&mut sections, &mut layout, &alias, failure()).unwrap();
+        assert!(retry >= now + Duration::from_secs(30));
+        assert!(retry <= Instant::now() + Duration::from_secs(30));
+    }
+    assert!(apply_host_update(&mut sections, &mut layout, &alias, failure()).is_none());
+    apply_host_update(
+        &mut sections,
+        &mut layout,
+        &alias,
+        Ok(crate::samples::training()),
+    );
+    assert!(apply_host_update(&mut sections, &mut layout, &alias, failure()).is_some());
+}
+
+#[test]
 fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
     let mut layout = Layout::default();
     let mut sections = layout.regroup(vec![
@@ -428,7 +449,7 @@ fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
             ..Default::default()
         },
     ]);
-    let failure = || Err(Failure::new("Permission denied".into()));
+    let failure = || Err("Permission denied".into());
     let sample = |alias: &str, percent| {
         Ok(Snapshot {
             alias: alias.into(),

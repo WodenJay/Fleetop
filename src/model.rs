@@ -3,18 +3,40 @@ mod history;
 use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 
+const MAX_RETRIES: u8 = 2;
+
 pub struct Failure {
     pub error: String,
-    pub retry_at: Instant,
+    pub retry_at: Option<Instant>,
+    retries_left: u8,
 }
 
 impl Failure {
-    pub fn new(error: String) -> Self {
-        Self {
-            error,
-            retry_at: Instant::now() + Duration::from_secs(30),
-        }
+    pub fn can_retry_now(&self) -> bool {
+        self.retry_at.is_none_or(|at| at > Instant::now())
     }
+
+    pub fn retry_now(&mut self) {
+        self.retry_at = Some(Instant::now());
+        self.retries_left = MAX_RETRIES;
+    }
+}
+
+#[test]
+fn exhausted_host_stays_stopped_until_manual_retry() {
+    let mut host = Snapshot::default();
+    for _ in 0..3 {
+        host.fail("offline".into());
+    }
+    assert!(host.fail("still offline".into()).is_none());
+    let failure = host.failure.as_mut().unwrap();
+    assert_eq!(failure.error, "still offline");
+    assert!(failure.can_retry_now());
+    failure.retry_now();
+    assert!(!failure.can_retry_now());
+    assert!(host.fail("offline".into()).is_some());
+    assert!(host.fail("offline".into()).is_some());
+    assert!(host.fail("offline".into()).is_none());
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -99,6 +121,20 @@ pub struct Allocation {
 }
 
 impl Snapshot {
+    pub fn fail(&mut self, error: String) -> Option<Instant> {
+        let remaining = self
+            .failure
+            .as_ref()
+            .map_or(MAX_RETRIES, |f| f.retries_left);
+        let retry_at = (remaining > 0).then(|| Instant::now() + Duration::from_secs(30));
+        self.failure = Some(Failure {
+            error,
+            retry_at,
+            retries_left: remaining.saturating_sub(1),
+        });
+        retry_at
+    }
+
     pub fn live(&self) -> bool {
         self.last_seen.is_some() && self.failure.is_none()
     }

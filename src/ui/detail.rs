@@ -121,9 +121,7 @@ impl Fleetop {
             .child(div().flex_1())
             .child(super::organize::actions(&host.alias, true, cx))
             .when(
-                host.failure
-                    .as_ref()
-                    .is_some_and(|f| f.retry_at > Instant::now()),
+                host.failure.as_ref().is_some_and(|f| f.can_retry_now()),
                 |title| {
                     let alias = host.alias.clone();
                     title.child(

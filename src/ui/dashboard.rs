@@ -253,7 +253,7 @@ mod tests {
         layout.toggle("Lab");
         layout.place("titan", "Lab", None);
         let mut host = crate::samples::section().hosts.pop().unwrap();
-        host.failure = Some(crate::model::Failure::new("offline".into()));
+        host.fail("offline".into());
         let sections = layout.regroup(vec![host]);
         assert!(super::card_visible(&sections, &layout, "", "titan"));
         let mut sections = layout.regroup(crate::samples::section().hosts);
