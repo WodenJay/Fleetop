@@ -1583,12 +1583,14 @@ name = "fleetop"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "async-io",
  "async-process",
  "futures-lite",
  "glob",
  "gpui-kit",
  "shlex",
  "tempfile",
+ "time",
 ]
 
 [[package]]
