@@ -22,7 +22,9 @@ while :; do
     read -r load < /proc/loadavg && printf 'load %s\n' "$load"
     read -r uptime < /proc/uptime && printf 'uptime %s\n' "$uptime"
     grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
-    sessions=$(users /var/run/utmp) && printf 'users %s\n' "$sessions"
+    if [ -r /var/run/utmp ] && sessions=$(users /var/run/utmp); then
+        printf 'users %s\n' "$sessions"
+    fi
     printf '%s\n' '@fleetop:end' || exit
     sleep 1
 done
