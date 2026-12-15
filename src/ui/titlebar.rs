@@ -12,10 +12,10 @@ use gpui_kit::{
 };
 
 use super::{LINE, MINE, MONO, MUTED, ONLINE, PANEL, SECONDARY, TEXT, dot, row};
-use crate::app::Fleetop;
+use crate::{app::Fleetop, settings::Appearance};
 
 impl Fleetop {
-    pub(super) fn titlebar(&self, width: f32) -> impl IntoElement {
+    pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let brand = row()
             .gap(px(9.))
             .text_size(px(13.5))
@@ -68,17 +68,25 @@ impl Fleetop {
                     .border_1()
                     .border_color(rgb(LINE))
                     .children(
-                        [IconName::Sun, IconName::Moon, IconName::Monitor]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, name)| {
-                                Button::new(("theme", i))
-                                    .ghost()
-                                    .small()
-                                    .icon(Icon::new(name))
-                                    .disabled(true)
-                                    .when(i == 1, |button| button.bg(rgb(LINE)))
-                            }),
+                        [
+                            (Appearance::Light, IconName::Sun, "Light"),
+                            (Appearance::Dark, IconName::Moon, "Dark"),
+                            (Appearance::System, IconName::Monitor, "System"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (mode, name, label))| {
+                            Button::new(("theme", i))
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(name))
+                                .tooltip(label)
+                                .when(self.layout.theme == mode, |button| button.bg(rgb(LINE)))
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.edit_layout(|layout| layout.theme = mode, cx);
+                                    mode.apply(window, cx);
+                                }))
+                        }),
                     ),
             );
         TitleBar::new()

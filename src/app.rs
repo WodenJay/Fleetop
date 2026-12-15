@@ -61,6 +61,13 @@ impl Fleetop {
                 Some("No settings directory".into()),
             ),
         };
+        layout.theme.apply(window, cx);
+        cx.observe_window_appearance(window, |app, window, cx| {
+            if app.layout.theme == crate::settings::Appearance::System {
+                app.layout.theme.apply(window, cx);
+            }
+        })
+        .detach();
         Self {
             sections: Vec::new(),
             search,

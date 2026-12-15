@@ -9,9 +9,19 @@ use std::{
 pub const PINNED: &str = "Pinned";
 pub const UNREACHABLE: &str = "Unreachable";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    Light,
+    #[default]
+    Dark,
+    System,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
+    pub theme: Appearance,
     groups: Vec<Group>,
     pins: Vec<String>,
     names: HashMap<String, String>,
@@ -155,6 +165,18 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::model::Snapshot;
+
+    #[test]
+    fn older_layouts_default_to_dark_and_remember_system_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        fs::write(&path, "{}").unwrap();
+        let mut layout = Layout::load(&path).unwrap();
+        assert_eq!(layout.theme, Appearance::Dark);
+        layout.theme = Appearance::System;
+        layout.save(&path).unwrap();
+        assert_eq!(Layout::load(&path).unwrap().theme, Appearance::System);
+    }
 
     fn hosts() -> Vec<Snapshot> {
         ["alpha", "beta", "gamma"]

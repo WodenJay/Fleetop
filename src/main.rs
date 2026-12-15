@@ -10,9 +10,7 @@ mod ssh;
 mod ui;
 
 use gpui_kit::{
-    AppContext, Bounds, TaskExt, WindowBounds, WindowOptions,
-    component::{Theme, ThemeMode, TitleBar},
-    px, size,
+    AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, component::TitleBar, px, size,
 };
 
 fn main() {
@@ -20,7 +18,6 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
