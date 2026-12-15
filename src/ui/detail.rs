@@ -3,7 +3,9 @@ mod gpu_chart;
 mod process_table;
 mod summary;
 
-use super::{LINE, MINE, MONO, MUTED, ONLINE, PANEL, SECONDARY, TEXT, dashboard::color, dot, row};
+use super::{
+    LINE, MINE, MONO, MUTED, PANEL, SECONDARY, TEXT, dashboard::color, dot, row, status, status_dot,
+};
 use crate::app::Fleetop;
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -97,7 +99,7 @@ impl Fleetop {
             .gap(px(10.))
             .mb(px(18.))
             .text_color(rgb(SECONDARY))
-            .child(dot(ONLINE))
+            .child(status_dot(host))
             .child(
                 div()
                     .text_size(px(21.))
@@ -115,16 +117,36 @@ impl Fleetop {
                     host.gpus.len()
                 )))
             })
-            .child(section.name.clone());
+            .child(section.name.clone())
+            .when(
+                host.failure
+                    .as_ref()
+                    .is_some_and(|f| f.retry_at > Instant::now()),
+                |title| {
+                    let alias = host.alias.clone();
+                    title.child(
+                        gpui_kit::component::button::Button::new("retry")
+                            .label("Retry now")
+                            .on_click(cx.listener(move |app, _, _, cx| app.retry(&alias, cx))),
+                    )
+                },
+            );
         let body = div()
             .w(px(content_width))
             .pt(px(18.))
             .pb(px(100.))
             .child(back)
             .child(title)
-            .child(summary::summary(host, content_width))
-            .child(gpu_chart::devices(host, content_width))
-            .child(detail.table.render(host, content_width, cx));
+            .children(status(host))
+            .when(host.last_seen.is_some(), |body| {
+                body.child(
+                    div()
+                        .opacity(if host.live() { 1. } else { 0.5 })
+                        .child(summary::summary(host, content_width))
+                        .child(gpu_chart::devices(host, content_width))
+                        .child(detail.table.render(host, content_width, cx)),
+                )
+            });
         let mut layer = div()
             .absolute()
             .inset_0()
