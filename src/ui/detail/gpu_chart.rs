@@ -40,17 +40,25 @@ fn device(gpu: &Gpu, login: &str, p: Colors) -> Div {
     };
     let title = row()
         .gap(px(6.))
-        .h(px(20.))
+        .min_h(px(20.))
         .child(div().font_family(MONO).child(format!("GPU {}", gpu.index)))
         .when(gpu.mig_enabled, |row| row.child(label("MIG Enabled", p)))
         .child(
             row()
                 .flex_1()
                 .min_w_0()
-                .overflow_hidden()
+                .flex_wrap()
                 .gap(px(4.))
                 .when(gpu.idle(), |d| d.text_color(rgb(p.muted)).child("Idle"))
-                .children(owners.iter().map(|a| user(&a.user, login, p))),
+                .children(owners.iter().map(|a| user(&a.user, login, p)))
+                .when(gpu.memory_by_user().any(|(name, _)| name.is_none()), |r| {
+                    r.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(p.muted))
+                            .child("Unknown"),
+                    )
+                }),
         )
         .child(
             div()

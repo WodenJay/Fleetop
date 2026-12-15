@@ -16,6 +16,22 @@ pub(in crate::ui) fn color(user: &str, login: &str, p: Colors) -> u32 {
     p.users[hash as usize % p.users.len()]
 }
 
+pub(in crate::ui) fn memory_segment(
+    fraction: f32,
+    name: Option<&str>,
+    login: &str,
+    p: Colors,
+) -> Div {
+    let tint = name.map_or(p.muted, |name| color(name, login, p));
+    segment(fraction, tint).when(name == Some(login), |bar| {
+        bar.child(
+            div()
+                .size_full()
+                .bg(pattern_slash(rgba(p.panel << 8 | 0x70), 2.5, 5.)),
+        )
+    })
+}
+
 fn chip(owner: &Allocation, login: &str, p: Colors) -> Div {
     let mine = owner.user == login;
     let tint = color(&owner.user, login, p);
@@ -24,7 +40,8 @@ fn chip(owner: &Allocation, login: &str, p: Colors) -> Div {
         .px(px(5.))
         .gap(px(4.))
         .rounded_full()
-        .min_w_0()
+        .max_w_full()
+        .when(mine, |c| c.flex_shrink_0())
         .bg(rgb(if mine { p.mine } else { p.line }))
         .text_color(rgb(if mine { p.ink } else { tint }))
         .when(!mine, |c| c.child(dot(tint)))
@@ -63,7 +80,8 @@ pub(super) fn cell(gpu: &Gpu, login: &str, p: Colors) -> Div {
                 .child(percent(gpu.utilization)),
         );
     let chips = row()
-        .h(px(18.))
+        .flex_wrap()
+        .min_h(px(18.))
         .gap(px(3.))
         .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
@@ -75,8 +93,7 @@ pub(super) fn cell(gpu: &Gpu, login: &str, p: Colors) -> Div {
         .when(unknown, |r| {
             r.child(
                 div()
-                    .min_w_0()
-                    .truncate()
+                    .flex_shrink_0()
                     .text_color(rgb(p.muted))
                     .child("Unknown"),
             )
@@ -108,12 +125,11 @@ pub(super) fn cell(gpu: &Gpu, login: &str, p: Colors) -> Div {
         )
         .child(
             track(6., p).when_some(gpu.memory.total_mib.filter(|t| *t > 0), |bar, total| {
-                bar.children(gpu.memory_by_user().map(|(name, mib)| {
-                    segment(
-                        mib as f32 / total as f32,
-                        name.map_or(p.muted, |name| color(name, login, p)),
-                    )
-                }))
+                bar.children(
+                    gpu.memory_by_user().map(|(name, mib)| {
+                        memory_segment(mib as f32 / total as f32, name, login, p)
+                    }),
+                )
             }),
         )
         .child(chips)

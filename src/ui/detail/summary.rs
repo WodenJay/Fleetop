@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     model::{Memory, Snapshot},
-    ui::dashboard::{memory, percent, segment, track},
+    ui::dashboard::{memory, memory_segment, percent, segment, track},
 };
 use std::collections::BTreeMap;
 
@@ -84,11 +84,9 @@ fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
         .child(value(memory(&sum)))
         .child(
             track(6., p).when_some(sum.total_mib.filter(|t| *t > 0), |bar, total| {
-                bar.children(
-                    users
-                        .iter()
-                        .map(|(name, mib)| segment(*mib as f32 / total as f32, tint(name))),
-                )
+                bar.children(users.iter().map(|(name, mib)| {
+                    memory_segment(*mib as f32 / total as f32, *name, &host.ssh_user, p)
+                }))
             }),
         )
         .child(
