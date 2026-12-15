@@ -22,9 +22,9 @@ pub fn window_opened() {
         return;
     };
     let work = target.with_file_name(name);
-    if fs::File::create_new(work.join("ready")).is_err() {
+    let Ok(_) = fs::File::create_new(work.join("ready")) else {
         return;
-    }
+    };
     // Only the new process can clean up the running Windows executable.
     #[cfg(windows)]
     thread::spawn(move || {
