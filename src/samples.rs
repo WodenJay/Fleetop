@@ -97,6 +97,7 @@ pub fn refresh(sections: &mut [Section], tick: u64) {
         host.cores = Some(32);
         host.logged_in = Some(vec!["lee".into(), "admin".into()]);
         host.uptime_secs = Some(194721 + tick);
+        host.last_seen = Some(time::OffsetDateTime::now_utc());
         host.cpu_percent = Some((45. + 36. * phase.sin()) as u8);
         record(&mut host.cpu_history, host.cpu_percent.map(f32::from));
         let ram = 65536 * host.gpus.len() as u64;

@@ -99,7 +99,11 @@ impl Fleetop {
             } else {
                 IconName::ChevronDown
             };
-            let devices: usize = hosts.iter().map(|host| host.gpus.len()).sum();
+            let devices: usize = hosts
+                .iter()
+                .filter(|host| host.live())
+                .map(|host| host.gpus.len())
+                .sum();
             let header = row()
                 .id(("section", index))
                 .gap(px(8.))

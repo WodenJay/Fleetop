@@ -1,8 +1,16 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{AppContext, Context, Entity, Task, Window, component::input::InputState};
 
-use crate::{model::Snapshot, monitor, settings::Layout};
+use crate::{
+    model::{Failure, Snapshot},
+    monitor,
+    settings::Layout,
+};
 
 pub struct Section {
     pub name: String,
@@ -85,25 +93,63 @@ impl Fleetop {
         }
         let name = alias.to_owned();
         let task = cx.spawn(async move |this, cx| {
-            let (tx, rx) = async_channel::bounded(1);
-            let worker = cx.background_spawn(monitor::run(name.clone(), tx));
-            while let Ok(reading) = rx.recv().await {
+            loop {
+                let (tx, rx) = async_channel::bounded(1);
+                let worker = cx.background_spawn(monitor::run(name.clone(), tx));
+                while let Ok(reading) = rx.recv().await {
+                    if this
+                        .update(cx, |app, cx| {
+                            apply(&mut app.sections, &mut app.layout, &name, Ok(reading));
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                let Err(error) = worker.await else { return };
+                let failure = Failure::new(error.to_string());
+                let retry_at = failure.retry_at;
                 if this
                     .update(cx, |app, cx| {
-                        apply(&mut app.sections, reading);
+                        apply(&mut app.sections, &mut app.layout, &name, Err(failure));
                         cx.notify();
                     })
                     .is_err()
                 {
                     return;
                 }
+                while Instant::now() < retry_at {
+                    cx.background_executor()
+                        .timer(
+                            retry_at
+                                .saturating_duration_since(Instant::now())
+                                .min(Duration::from_secs(1)),
+                        )
+                        .await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
             }
-            if let Err(error) = worker.await {
-                eprintln!("{name}: {error}");
-            }
-            let _ = this.update(cx, |app, _| app.stop(&name));
         });
         self.monitors.insert(alias.to_owned(), task);
+    }
+
+    pub fn retry(&mut self, alias: &str, cx: &mut Context<Self>) {
+        if let Some(failure) = self
+            .sections
+            .iter_mut()
+            .flat_map(|s| &mut s.hosts)
+            .find(|host| host.alias == alias)
+            .and_then(|host| host.failure.as_mut())
+            && failure.retry_at > Instant::now()
+        {
+            failure.retry_at = Instant::now();
+            self.stop(alias);
+            self.start(alias, cx);
+            cx.notify();
+        }
     }
 
     // Dropping this task cancels its background worker and kills only its SSH child.
@@ -112,8 +158,7 @@ impl Fleetop {
     }
 
     pub fn regroup(&mut self) {
-        let hosts = self.sections.drain(..).flat_map(|s| s.hosts).collect();
-        self.sections = self.layout.regroup(hosts, |_| false);
+        regroup(&mut self.sections, &mut self.layout);
     }
 
     pub fn edit_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
@@ -130,14 +175,84 @@ impl Fleetop {
     }
 }
 
-fn apply(sections: &mut [Section], reading: Snapshot) {
+fn regroup(sections: &mut Vec<Section>, layout: &mut Layout) {
+    let hosts = sections.drain(..).flat_map(|s| s.hosts).collect();
+    *sections = layout.regroup(hosts, |host| host.failure.is_some());
+}
+
+fn apply(
+    sections: &mut Vec<Section>,
+    layout: &mut Layout,
+    alias: &str,
+    update: Result<Snapshot, Failure>,
+) {
     if let Some(host) = sections
         .iter_mut()
         .flat_map(|s| &mut s.hosts)
-        .find(|h| h.alias == reading.alias)
+        .find(|h| h.alias == alias)
     {
-        *host = reading;
+        let moved = host.failure.is_some() != update.is_err();
+        match update {
+            Ok(reading) => *host = reading,
+            Err(failure) => host.failure = Some(failure),
+        }
+        if moved {
+            regroup(sections, layout);
+        }
     }
+}
+
+#[test]
+fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
+    let mut layout = Layout::default();
+    let mut sections = layout.regroup(
+        vec![
+            Snapshot {
+                alias: "a".into(),
+                ..Default::default()
+            },
+            Snapshot {
+                alias: "b".into(),
+                ..Default::default()
+            },
+        ],
+        |_| false,
+    );
+    let failure = || Err(Failure::new("Permission denied".into()));
+    let sample = |alias: &str, percent| {
+        Ok(Snapshot {
+            alias: alias.into(),
+            last_seen: Some(time::OffsetDateTime::UNIX_EPOCH),
+            cpu_percent: Some(percent),
+            ..Default::default()
+        })
+    };
+    apply(&mut sections, &mut layout, "a", failure());
+    let initial = &sections.last().unwrap().hosts[0];
+    assert_eq!(initial.failure.as_ref().unwrap().error, "Permission denied");
+    assert!(initial.last_seen.is_none());
+    apply(&mut sections, &mut layout, "a", sample("a", 42));
+    apply(&mut sections, &mut layout, "a", failure());
+    apply(&mut sections, &mut layout, "b", sample("b", 60));
+    let offline = sections.last().unwrap();
+    assert_eq!(offline.name, crate::settings::UNREACHABLE);
+    assert_eq!(offline.hosts[0].cpu_percent, Some(42));
+    assert_eq!(
+        offline.hosts[0].last_seen,
+        Some(time::OffsetDateTime::UNIX_EPOCH)
+    );
+    let live: Vec<_> = sections
+        .iter()
+        .flat_map(|s| &s.hosts)
+        .filter(|h| h.live())
+        .map(|h| h.cpu_percent)
+        .collect();
+    assert_eq!(live, [Some(60)]);
+    apply(&mut sections, &mut layout, "a", sample("a", 28));
+    let recovered = &sections[1].hosts[0];
+    assert!(recovered.live());
+    assert_eq!(recovered.cpu_percent, Some(28));
+    assert_eq!(sections.len(), 2);
 }
 
 #[test]
@@ -147,21 +262,19 @@ fn readings_follow_alias_across_reordering_without_restoring_hidden_hosts() {
     sections[0].collapsed = true;
     let alias = sections[0].hosts[1].alias.clone();
     let count = sections[0].hosts.len();
-    apply(
-        &mut sections,
-        Snapshot {
-            alias,
-            ssh_user: "new-login".into(),
-            ..Default::default()
-        },
-    );
-    apply(
-        &mut sections,
-        Snapshot {
-            alias: "hidden".into(),
-            ..Default::default()
-        },
-    );
+    let mut layout = Layout::default();
+    for name in [alias.as_str(), "hidden"] {
+        apply(
+            &mut sections,
+            &mut layout,
+            name,
+            Ok(Snapshot {
+                alias: name.to_owned(),
+                ssh_user: "new-login".into(),
+                ..Default::default()
+            }),
+        );
+    }
     assert!(sections[0].collapsed);
     assert_eq!(sections[0].hosts[1].ssh_user, "new-login");
     assert_eq!(sections[0].hosts.len(), count);
