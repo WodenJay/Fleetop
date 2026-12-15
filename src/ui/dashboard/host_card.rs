@@ -5,7 +5,7 @@ use crate::{
     app::Fleetop,
     model::{Memory, Snapshot},
     settings::UNREACHABLE,
-    ui::{LINE, MINE, MONO, MUTED, PANEL, SECONDARY, dot, row, status, status_dot},
+    ui::{Colors, MONO, dot, palette, row, status, status_dot},
 };
 
 pub(in crate::ui) fn percent(value: Option<u8>) -> String {
@@ -18,12 +18,12 @@ pub(in crate::ui) fn memory(memory: &Memory) -> String {
     format!("{}/{} GB", gb(memory.used_mib), gb(memory.total_mib))
 }
 
-pub(in crate::ui) fn track(height: f32) -> Div {
+pub(in crate::ui) fn track(height: f32, p: Colors) -> Div {
     row()
         .h(px(height))
         .rounded_full()
         .overflow_hidden()
-        .bg(rgb(LINE))
+        .bg(rgb(p.line))
 }
 
 pub(in crate::ui) fn segment(fraction: f32, color: u32) -> Div {
@@ -40,6 +40,7 @@ pub(super) fn card(
     app: &Fleetop,
     cx: &Context<Fleetop>,
 ) -> impl IntoElement {
+    let p = palette(cx);
     let alias = host.alias.clone();
     let bounds = app
         .detail
@@ -73,7 +74,7 @@ pub(super) fn card(
                 .gap(px(8.))
                 .text_size(px(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(status_dot(host))
+                .child(status_dot(host, p))
                 .child(div().truncate().child(name.to_owned())),
         )
         .when(count > 0 || name != host.alias, |title| {
@@ -81,7 +82,7 @@ pub(super) fn card(
                 div()
                     .mt(px(3.))
                     .text_size(px(11.5))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(p.muted))
                     .truncate()
                     .child(if count == 0 {
                         host.alias.clone()
@@ -95,7 +96,7 @@ pub(super) fn card(
     let header = row()
         .gap(px(6.))
         .when(group != UNREACHABLE, |r| {
-            r.child(organize::grip(&host.alias))
+            r.child(organize::grip(&host.alias, p))
         })
         .child(title)
         .child(organize::overflow(&host.alias, cx));
@@ -109,25 +110,25 @@ pub(super) fn card(
             .whitespace_nowrap()
             .overflow_hidden()
             .text_size(px(11.))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(p.muted))
             .child("CPU")
             .child(
                 div()
                     .font_family(MONO)
-                    .text_color(rgb(SECONDARY))
+                    .text_color(rgb(p.secondary))
                     .child(percent(host.cpu_percent)),
             )
             .child(div().ml(px(8.)).child("RAM"))
-            .child(track(4.).w(px(38.)).flex_shrink_0().when_some(
+            .child(track(4., p).w(px(38.)).flex_shrink_0().when_some(
                 ram.used_mib.zip(ram.total_mib),
                 |bar, (used, total)| {
-                    bar.child(segment(used as f32 / total.max(1) as f32, SECONDARY))
+                    bar.child(segment(used as f32 / total.max(1) as f32, p.secondary))
                 },
             ))
             .child(
                 div()
                     .font_family(MONO)
-                    .text_color(rgb(SECONDARY))
+                    .text_color(rgb(p.secondary))
                     .child(memory(ram)),
             )
             .when(cols >= 4, |r| {
@@ -142,8 +143,8 @@ pub(super) fn card(
                         r.child(
                             row()
                                 .gap(px(4.))
-                                .text_color(rgb(MINE))
-                                .child(dot(MINE))
+                                .text_color(rgb(p.mine))
+                                .child(dot(p.mine))
                                 .child(format!("{mine} yours")),
                         )
                     })
@@ -152,7 +153,7 @@ pub(super) fn card(
         .flex()
         .flex_col()
         .gap(px(10.))
-        .children(status(host))
+        .children(status(host, p))
         .when(host.last_seen.is_some(), |body| {
             body.child(metrics.opacity(if host.live() { 1. } else { 0.5 }))
         })
@@ -163,7 +164,7 @@ pub(super) fn card(
                     .grid()
                     .grid_cols(cols as u16)
                     .gap(px(6.))
-                    .children(host.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user))),
+                    .children(host.gpus.iter().map(|gpu| cell(gpu, &host.ssh_user, p))),
             )
         });
     let card = div()
@@ -184,10 +185,10 @@ pub(super) fn card(
         .gap(px(10.))
         .p(px(12.))
         .rounded(px(14.))
-        .bg(rgb(PANEL))
+        .bg(rgb(p.panel))
         .border_1()
-        .border_color(rgb(LINE))
-        .hover(|card| card.border_color(rgb(0x454851)))
+        .border_color(rgb(p.line))
+        .hover(move |card| card.border_color(rgb(p.hover)))
         .child(header)
         .child(body);
     organize::drop_target(card, group, Some(host.alias.clone()), cx).context_menu(menu)

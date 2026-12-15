@@ -3,9 +3,7 @@ mod gpu_chart;
 mod process_table;
 mod summary;
 
-use super::{
-    LINE, MINE, MONO, MUTED, PANEL, SECONDARY, TEXT, dashboard::color, dot, row, status, status_dot,
-};
+use super::{Colors, MONO, dashboard::color, dot, palette, row, status, status_dot};
 use crate::app::Fleetop;
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -57,6 +55,7 @@ impl Fleetop {
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
+        let p = palette(cx);
         let detail = self.detail.as_ref()?;
         let elapsed = detail.started.elapsed().as_secs_f32();
         let closing = detail.closing;
@@ -79,15 +78,15 @@ impl Fleetop {
             .gap(px(7.))
             .mb(px(10.))
             .cursor_pointer()
-            .text_color(rgb(SECONDARY))
-            .hover(|d| d.text_color(rgb(TEXT)))
+            .text_color(rgb(p.secondary))
+            .hover(move |d| d.text_color(rgb(p.text)))
             .child(Icon::new(IconName::ArrowLeft).size(px(15.)))
             .child("All servers")
             .child(
                 div()
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(rgb(LINE))
+                    .border_color(rgb(p.line))
                     .px(px(4.))
                     .text_size(px(11.))
                     .child("Esc"),
@@ -98,24 +97,26 @@ impl Fleetop {
             .flex_wrap()
             .gap(px(10.))
             .mb(px(18.))
-            .text_color(rgb(SECONDARY))
-            .child(status_dot(host))
+            .text_color(rgb(p.secondary))
+            .child(status_dot(host, p))
             .child(
                 div()
                     .text_size(px(21.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(p.text))
                     .child(name.to_owned()),
             )
             .when(name != host.alias, |r| {
                 r.child(div().font_family(MONO).child(host.alias.clone()))
             })
             .when_some(host.gpus.first(), |r, gpu| {
-                r.child(div().rounded_full().bg(rgb(LINE)).px(px(9.)).child(format!(
-                    "{}  × {}",
-                    gpu.model,
-                    host.gpus.len()
-                )))
+                r.child(
+                    div()
+                        .rounded_full()
+                        .bg(rgb(p.line))
+                        .px(px(9.))
+                        .child(format!("{}  × {}", gpu.model, host.gpus.len())),
+                )
             })
             .child(section.name.clone())
             .when(
@@ -137,13 +138,13 @@ impl Fleetop {
             .pb(px(100.))
             .child(back)
             .child(title)
-            .children(status(host))
+            .children(status(host, p))
             .when(host.last_seen.is_some(), |body| {
                 body.child(
                     div()
                         .opacity(if host.live() { 1. } else { 0.5 })
-                        .child(summary::summary(host, content_width))
-                        .child(gpu_chart::devices(host, content_width))
+                        .child(summary::summary(host, content_width, p))
+                        .child(gpu_chart::devices(host, content_width, p))
                         .child(detail.table.render(host, content_width, cx)),
                 )
             });
@@ -169,7 +170,7 @@ impl Fleetop {
                             start.size + (bounds.size - start.size).map(|n| n * progress),
                         );
                         window.paint_quad(
-                            fill(rect, rgba(PANEL << 8 | (alpha * 255.) as u32))
+                            fill(rect, rgba(p.panel << 8 | (alpha * 255.) as u32))
                                 .corner_radii(px(14. * (1. - progress))),
                         );
                     },
@@ -189,7 +190,7 @@ impl Fleetop {
                     .id("host-detail")
                     .size_full()
                     .overflow_y_scroll()
-                    .bg(rgb(0x0b0c0e))
+                    .bg(rgb(p.bg))
                     .px(px((width - content_width) / 2.))
                     .opacity(opacity.clamp(0., 1.))
                     .child(body),
@@ -198,7 +199,7 @@ impl Fleetop {
     }
 }
 
-fn panel() -> Div {
+fn panel(p: Colors) -> Div {
     div()
         .flex()
         .flex_col()
@@ -206,44 +207,44 @@ fn panel() -> Div {
         .gap(px(7.))
         .p(px(12.))
         .rounded(px(12.))
-        .bg(rgb(PANEL))
+        .bg(rgb(p.panel))
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(p.line))
 }
-fn label(text: &'static str) -> Div {
+fn label(text: &'static str, p: Colors) -> Div {
     div()
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(p.muted))
         .child(text)
 }
-fn heading(text: &'static str) -> Div {
+fn heading(text: &'static str, p: Colors) -> Div {
     row()
         .flex_wrap()
         .mt(px(24.))
         .mb(px(10.))
         .gap(px(12.))
         .text_size(px(11.5))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(p.muted))
         .child(
             div()
                 .text_size(px(13.))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(p.text))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text),
         )
 }
-fn user(name: &str, login: &str) -> Div {
-    let tint = color(name, login);
+fn user(name: &str, login: &str, p: Colors) -> Div {
+    let tint = color(name, login, p);
     row()
         .gap(px(4.))
         .min_w_0()
         .text_size(px(11.))
         .rounded_full()
         .px(px(5.))
-        .bg(rgb(LINE))
+        .bg(rgb(p.line))
         .text_color(rgb(tint))
-        .when(name == login, |c| c.border_1().border_color(rgb(MINE)))
+        .when(name == login, |c| c.border_1().border_color(rgb(p.mine)))
         .child(dot(tint))
         .child(div().truncate().child(if name == login {
             format!("{name} · You")

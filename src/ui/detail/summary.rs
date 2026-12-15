@@ -13,13 +13,13 @@ fn value(text: String) -> Div {
         .child(text)
 }
 
-pub(super) fn summary(host: &Snapshot, width: f32) -> Div {
+pub(super) fn summary(host: &Snapshot, width: f32, p: Colors) -> Div {
     let load = host.load.map_or_else(|| "—".into(), |n| format!("{n:.2}"));
     let cores = host
         .cores
         .map_or_else(String::new, |n| format!("{n} cores · "));
-    let cpu = panel()
-        .child(label("CPU"))
+    let cpu = panel(p)
+        .child(label("CPU", p))
         .child(
             row()
                 .gap(px(10.))
@@ -27,43 +27,43 @@ pub(super) fn summary(host: &Snapshot, width: f32) -> Div {
                 .child(div().flex_1().h(px(28.)).child(chart::chart(
                     &host.cpu_history,
                     None,
-                    SECONDARY,
+                    p.secondary,
                 ))),
         )
         .child(
             div()
                 .text_size(px(11.5))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(p.muted))
                 .child(format!("{cores}Load {load}")),
         );
-    let ram = panel()
-        .child(label("RAM"))
+    let ram = panel(p)
+        .child(label("RAM", p))
         .child(value(memory(&host.ram)))
-        .child(track(6.).when_some(
+        .child(track(6., p).when_some(
             host.ram.used_mib.zip(host.ram.total_mib),
-            |bar, (used, total)| bar.child(segment(used as f32 / total.max(1) as f32, SECONDARY)),
+            |bar, (used, total)| bar.child(segment(used as f32 / total.max(1) as f32, p.secondary)),
         ));
-    let uptime = panel()
-        .child(label("UPTIME"))
+    let uptime = panel(p)
+        .child(label("UPTIME", p))
         .child(value(host.uptime_secs.map_or_else(|| "—".into(), duration)));
-    let logged = panel()
-        .child(label("LOGGED IN"))
+    let logged = panel(p)
+        .child(label("LOGGED IN", p))
         .child(match &host.logged_in {
             None => div().child("—"),
-            Some(users) if users.is_empty() => div().text_color(rgb(MUTED)).child("Nobody"),
+            Some(users) if users.is_empty() => div().text_color(rgb(p.muted)).child("Nobody"),
             Some(users) => row()
                 .flex_wrap()
                 .gap(px(4.))
-                .children(users.iter().map(|name| user(name, &host.ssh_user))),
+                .children(users.iter().map(|name| user(name, &host.ssh_user, p))),
         });
     div()
         .grid()
         .grid_cols((((width + 10.) / 200.) as u16).min(5))
         .gap(px(10.))
-        .children([cpu, ram, gpu_memory(host), uptime, logged])
+        .children([cpu, ram, gpu_memory(host, p), uptime, logged])
 }
 
-fn gpu_memory(host: &Snapshot) -> Div {
+fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
     let sum = if host.gpus.is_empty() {
         Memory::default()
     } else {
@@ -85,16 +85,16 @@ fn gpu_memory(host: &Snapshot) -> Div {
     }
     let tint = |name: &str| {
         if name == "Unknown" {
-            MUTED
+            p.muted
         } else {
-            color(name, &host.ssh_user)
+            color(name, &host.ssh_user, p)
         }
     };
-    panel()
-        .child(label("GPU MEMORY"))
+    panel(p)
+        .child(label("GPU MEMORY", p))
         .child(value(memory(&sum)))
         .child(
-            track(6.).when_some(sum.total_mib.filter(|t| *t > 0), |bar, total| {
+            track(6., p).when_some(sum.total_mib.filter(|t| *t > 0), |bar, total| {
                 bar.children(
                     users
                         .iter()

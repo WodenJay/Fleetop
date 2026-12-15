@@ -9,13 +9,8 @@ use crate::{
 };
 use gpui_kit::{prelude::*, *};
 
-const TEXT: u32 = 0xededef;
-const SECONDARY: u32 = 0xa0a3aa;
-const MUTED: u32 = 0x898c95;
-const PANEL: u32 = 0x131418;
-const LINE: u32 = 0x292b31;
-const MINE: u32 = 0x9da5ff;
-const ONLINE: u32 = 0x56d6a0;
+use theme::{Colors, palette};
+
 const MONO: &str = if cfg!(target_os = "windows") {
     "Consolas"
 } else if cfg!(target_os = "macos") {
@@ -35,14 +30,14 @@ fn dot(color: u32) -> Div {
         .bg(rgb(color))
 }
 
-fn status_dot(host: &Snapshot) -> Div {
-    dot(if host.live() { ONLINE } else { MUTED })
+fn status_dot(host: &Snapshot, p: Colors) -> Div {
+    dot(if host.live() { p.online } else { p.muted })
 }
 
-fn status(host: &Snapshot) -> Option<Div> {
+fn status(host: &Snapshot, p: Colors) -> Option<Div> {
     let message = div()
         .text_size(px(11.5))
-        .text_color(rgb(SECONDARY))
+        .text_color(rgb(p.secondary))
         .line_height(px(17.));
     if let Some(failure) = &host.failure {
         let remaining = failure
@@ -57,7 +52,7 @@ fn status(host: &Snapshot) -> Option<Div> {
             message
                 .child(
                     div()
-                        .text_color(rgb(0xf29b91))
+                        .text_color(rgb(p.error))
                         .child(format!("Unreachable · {retry}")),
                 )
                 .child(
@@ -86,6 +81,7 @@ fn status(host: &Snapshot) -> Option<Div> {
 
 impl Render for Fleetop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         let width = f32::from(window.viewport_size().width);
         let layer = self.detail_layer(width, window, cx);
         div()
@@ -98,8 +94,8 @@ impl Render for Fleetop {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x0b0c0e))
-            .text_color(rgb(TEXT))
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.text))
             .text_size(px(13.))
             .child(self.titlebar(width, cx))
             .child(

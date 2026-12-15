@@ -1,7 +1,7 @@
 use crate::{
     app::Fleetop,
     settings::{PINNED, UNREACHABLE},
-    ui::{MINE, MUTED, PANEL, TEXT},
+    ui::{Colors, palette},
 };
 use gpui_kit::{
     component::{
@@ -17,21 +17,21 @@ use gpui_kit::{
 struct DragHost(String);
 
 impl Render for DragHost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .rounded_md()
             .p_2()
-            .bg(rgb(PANEL))
-            .text_color(rgb(TEXT))
+            .bg(rgb(palette(cx).panel))
+            .text_color(rgb(palette(cx).text))
             .child(self.0.clone())
     }
 }
 
-pub(super) fn grip(alias: &str) -> impl IntoElement {
+pub(super) fn grip(alias: &str, p: Colors) -> impl IntoElement {
     div()
         .id("grip")
         .cursor_grab()
-        .text_color(rgb(MUTED))
+        .text_color(rgb(p.muted))
         .py(px(8.))
         .child(Icon::new(assets::IconName::GripVertical).size(px(14.)))
         .on_click(|_, _, cx| cx.stop_propagation())
@@ -51,7 +51,11 @@ pub(super) fn drop_target<E: InteractiveElement>(
     }
     let group = group.to_owned();
     element
-        .drag_over::<DragHost>(|style, _, _, _| style.bg(rgb(0x232537)).border_color(rgb(MINE)))
+        .drag_over::<DragHost>(|style, _, _, cx| {
+            style
+                .bg(rgb(palette(cx).highlight))
+                .border_color(rgb(palette(cx).mine))
+        })
         .on_drop(cx.listener(move |app, host: &DragHost, _, cx| {
             app.edit_layout(
                 |layout| layout.place(&host.0, &group, target.as_deref()),

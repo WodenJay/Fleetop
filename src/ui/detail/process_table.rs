@@ -97,19 +97,20 @@ fn cell(index: usize) -> Div {
 
 impl Table {
     pub(super) fn render(&self, host: &Snapshot, width: f32, cx: &Context<Fleetop>) -> Div {
-        let mut title = heading("Processes");
+        let colors = palette(cx);
+        let mut title = heading("Processes", colors);
         let Some(jobs) = host.processes.as_deref() else {
             return div().child(title).child(
-                panel()
-                    .text_color(rgb(MUTED))
+                panel(colors)
+                    .text_color(rgb(colors.muted))
                     .child("GPU process data unavailable."),
             );
         };
         title = title.child(format!("{} running", jobs.len()));
         if jobs.is_empty() {
             return div().child(title).child(
-                panel()
-                    .text_color(rgb(MUTED))
+                panel(colors)
+                    .text_color(rgb(colors.muted))
                     .child("No GPU processes on this host."),
             );
         }
@@ -117,7 +118,7 @@ impl Table {
             .h(px(34.))
             .px(px(14.))
             .gap(px(10.))
-            .bg(rgb(0x191b20))
+            .bg(rgb(colors.raised))
             .text_size(px(10.5))
             .font_weight(FontWeight::SEMIBOLD)
             .children(COLUMNS.iter().enumerate().map(|(i, &(by, label, _))| {
@@ -132,8 +133,8 @@ impl Table {
                 cell(i)
                     .id(("sort", i))
                     .cursor_pointer()
-                    .text_color(rgb(if selected { TEXT } else { MUTED }))
-                    .hover(|d| d.text_color(rgb(TEXT)))
+                    .text_color(rgb(if selected { colors.text } else { colors.muted }))
+                    .hover(move |d| d.text_color(rgb(colors.text)))
                     .child(format!("{label}{suffix}"))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         if let Some(detail) = &mut app.detail {
@@ -142,7 +143,7 @@ impl Table {
                         }
                     }))
             }));
-        let body = panel()
+        let body = panel(colors)
             .p_0()
             .gap_0()
             .w(px(width.max(820.)))
@@ -160,6 +161,7 @@ impl Table {
 }
 
 fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl IntoElement {
+    let colors = palette(cx);
     let id = p.identity();
     let command = p.command.clone().unwrap_or_else(|| "—".into());
     let devices = p
@@ -174,10 +176,14 @@ fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl 
         .font_family(MONO)
         .text_size(px(12.))
         .child(cell(0).flex().child(match &p.user {
-            Some(name) => user(name, login),
-            None => div().text_color(rgb(MUTED)).child("Unknown"),
+            Some(name) => user(name, login, colors),
+            None => div().text_color(rgb(colors.muted)).child("Unknown"),
         }))
-        .child(cell(1).text_color(rgb(SECONDARY)).child(p.pid.to_string()))
+        .child(
+            cell(1)
+                .text_color(rgb(colors.secondary))
+                .child(p.pid.to_string()),
+        )
         .child(cell(2).child(devices))
         .child(cell(3).child(gb(p.memory_mib())))
         .child(
@@ -193,11 +199,13 @@ fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl 
         .cursor_pointer()
         .px(px(14.))
         .border_t_1()
-        .border_color(rgb(LINE))
+        .border_color(rgb(colors.line))
         .when(p.user.as_deref() == Some(login), |r| {
-            r.bg(rgb(0x191b29)).border_l_2().border_color(rgb(MINE))
+            r.bg(rgb(colors.highlight))
+                .border_l_2()
+                .border_color(rgb(colors.mine))
         })
-        .hover(|d| d.bg(rgb(LINE)))
+        .hover(move |d| d.bg(rgb(colors.line)))
         .child(cells)
         .when(open, |r| {
             r.child(
@@ -211,7 +219,7 @@ fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl 
                             .mt(px(5.))
                             .gap(px(12.))
                             .flex_wrap()
-                            .text_color(rgb(SECONDARY))
+                            .text_color(rgb(colors.secondary))
                             .children(
                                 p.devices
                                     .iter()

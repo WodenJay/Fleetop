@@ -4,53 +4,53 @@ use crate::{
     ui::dashboard::{memory, percent},
 };
 
-pub(super) fn devices(host: &Snapshot, width: f32) -> Div {
+pub(super) fn devices(host: &Snapshot, width: f32, p: Colors) -> Div {
     div()
         .child(
-            heading("GPUs")
-                .child(div().w(px(14.)).h(px(2.)).bg(rgb(MINE)))
+            heading("GPUs", p)
+                .child(div().w(px(14.)).h(px(2.)).bg(rgb(p.mine)))
                 .child("Utilization")
                 .child(
                     row()
                         .gap(px(2.))
-                        .children((0..3).map(|_| div().w(px(3.)).h(px(2.)).bg(rgb(SECONDARY)))),
+                        .children((0..3).map(|_| div().w(px(3.)).h(px(2.)).bg(rgb(p.secondary)))),
                 )
                 .child("Memory")
                 .child("Last 60 s"),
         )
         .when(host.gpus.is_empty(), |d| {
-            d.text_color(rgb(MUTED)).child("No GPU data")
+            d.text_color(rgb(p.muted)).child("No GPU data")
         })
         .child(
             div()
                 .grid()
                 .grid_cols(((width + 10.) / 300.) as u16)
                 .gap(px(10.))
-                .children(host.gpus.iter().map(|g| device(g, &host.ssh_user))),
+                .children(host.gpus.iter().map(|g| device(g, &host.ssh_user, p))),
         )
 }
 
-fn device(gpu: &Gpu, login: &str) -> Div {
+fn device(gpu: &Gpu, login: &str, p: Colors) -> Div {
     let owners = gpu.allocations.as_deref().unwrap_or_default();
     let mine = gpu.used_by(login);
     let tint = if mine {
-        MINE
+        p.mine
     } else {
-        owners.first().map_or(MUTED, |a| color(&a.user, login))
+        owners.first().map_or(p.muted, |a| color(&a.user, login, p))
     };
     let title = row()
         .gap(px(6.))
         .h(px(20.))
         .child(div().font_family(MONO).child(format!("GPU {}", gpu.index)))
-        .when(gpu.mig_enabled, |row| row.child(label("MIG Enabled")))
+        .when(gpu.mig_enabled, |row| row.child(label("MIG Enabled", p)))
         .child(
             row()
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .gap(px(4.))
-                .when(gpu.idle(), |d| d.text_color(rgb(MUTED)).child("Idle"))
-                .children(owners.iter().map(|a| user(&a.user, login))),
+                .when(gpu.idle(), |d| d.text_color(rgb(p.muted)).child("Idle"))
+                .children(owners.iter().map(|a| user(&a.user, login, p))),
         )
         .child(
             div()
@@ -74,8 +74,8 @@ fn device(gpu: &Gpu, login: &str) -> Div {
             gpu.memory_clock_mhz.map(|n| format!("{n} MHz")),
         ),
     ];
-    panel()
-        .when(mine, |d| d.border_color(rgb(0x626897)).bg(rgb(0x191b29)))
+    panel(p)
+        .when(mine, |d| d.border_color(rgb(p.mine)).bg(rgb(p.highlight)))
         .child(title)
         .child(div().h(px(76.)).child(chart::chart(
             &gpu.utilization_history,
@@ -89,9 +89,9 @@ fn device(gpu: &Gpu, login: &str) -> Div {
                 .gap(px(6.))
                 .pt(px(7.))
                 .border_t_1()
-                .border_color(rgb(LINE))
+                .border_color(rgb(p.line))
                 .children(readings.into_iter().map(|(name, value)| {
-                    div().line_height(px(15.)).child(label(name)).child(
+                    div().line_height(px(15.)).child(label(name, p)).child(
                         div()
                             .font_family(MONO)
                             .text_size(px(11.5))

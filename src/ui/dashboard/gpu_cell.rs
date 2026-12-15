@@ -3,33 +3,30 @@ use gpui_kit::{prelude::*, *};
 use super::host_card::{memory, percent, segment, track};
 use crate::{
     model::{Allocation, Gpu},
-    ui::{LINE, MINE, MONO, MUTED, PANEL, SECONDARY, dot, row},
+    ui::{Colors, MONO, dot, row},
 };
 
-pub(in crate::ui) fn color(user: &str, login: &str) -> u32 {
+pub(in crate::ui) fn color(user: &str, login: &str, p: Colors) -> u32 {
     if user == login {
-        return MINE;
+        return p.mine;
     }
-    const PALETTE: [u32; 7] = [
-        0x61c6b3, 0xf2ae78, 0xe497c4, 0xc0cc73, 0x75bceb, 0xcd98ed, 0xf39490,
-    ];
     let hash = user
         .bytes()
         .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
-    PALETTE[hash as usize % PALETTE.len()]
+    p.users[hash as usize % p.users.len()]
 }
 
-fn chip(owner: &Allocation, login: &str) -> Div {
+fn chip(owner: &Allocation, login: &str, p: Colors) -> Div {
     let mine = owner.user == login;
-    let tint = color(&owner.user, login);
+    let tint = color(&owner.user, login, p);
     row()
         .h(px(18.))
         .px(px(5.))
         .gap(px(4.))
         .rounded_full()
         .min_w_0()
-        .bg(rgb(if mine { MINE } else { LINE }))
-        .text_color(rgb(if mine { 0x0d0e1a } else { tint }))
+        .bg(rgb(if mine { p.mine } else { p.line }))
+        .text_color(rgb(if mine { p.ink } else { tint }))
         .when(!mine, |c| c.child(dot(tint)))
         .child(div().truncate().child(if mine {
             "You".into()
@@ -38,14 +35,14 @@ fn chip(owner: &Allocation, login: &str) -> Div {
         }))
 }
 
-pub(super) fn cell(gpu: &Gpu, login: &str) -> Div {
+pub(super) fn cell(gpu: &Gpu, login: &str, p: Colors) -> Div {
     let owners = gpu.allocations.as_deref().unwrap_or_default();
     let mine = gpu.used_by(login);
     let idle = gpu.idle();
     let accent = if mine {
-        MINE
+        p.mine
     } else {
-        owners.first().map_or(MUTED, |a| color(&a.user, login))
+        owners.first().map_or(p.muted, |a| color(&a.user, login, p))
     };
     let usage = row()
         .justify_between()
@@ -55,13 +52,13 @@ pub(super) fn cell(gpu: &Gpu, login: &str) -> Div {
         .child(
             div()
                 .text_size(px(10.))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(p.muted))
                 .child(format!("GPU {}", gpu.index)),
         )
         .child(
             div()
                 .text_size(px(15.))
-                .when(idle, |t| t.text_color(rgb(MUTED)))
+                .when(idle, |t| t.text_color(rgb(p.muted)))
                 .child(percent(gpu.utilization)),
         );
     let chips = row()
@@ -70,10 +67,10 @@ pub(super) fn cell(gpu: &Gpu, login: &str) -> Div {
         .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
         .when(owners.is_empty(), |r| {
-            r.text_color(rgb(MUTED))
+            r.text_color(rgb(p.muted))
                 .child(if idle { "Idle" } else { "—" })
         })
-        .children(owners.iter().map(|owner| chip(owner, login)));
+        .children(owners.iter().map(|owner| chip(owner, login, p)));
     div()
         .min_w_0()
         .flex()
@@ -81,13 +78,13 @@ pub(super) fn cell(gpu: &Gpu, login: &str) -> Div {
         .gap(px(5.))
         .p(px(7.))
         .rounded(px(9.))
-        .bg(rgb(0x181a1f))
+        .bg(rgb(p.raised))
         .border_1()
-        .border_color(rgb(LINE))
-        .when(idle, |c| c.border_dashed().bg(rgb(PANEL)))
-        .when(mine, |c| c.bg(rgb(0x232537)).border_color(rgb(0x626897)))
+        .border_color(rgb(p.line))
+        .when(idle, |c| c.border_dashed().bg(rgb(p.panel)))
+        .when(mine, |c| c.bg(rgb(p.highlight)).border_color(rgb(p.mine)))
         .child(usage)
-        .child(track(4.).when_some(gpu.utilization, |bar, value| {
+        .child(track(4., p).when_some(gpu.utilization, |bar, value| {
             bar.child(segment(value as f32 / 100., accent))
         }))
         .child(
@@ -95,14 +92,17 @@ pub(super) fn cell(gpu: &Gpu, login: &str) -> Div {
                 .font_family(MONO)
                 .text_size(px(10.5))
                 .line_height(px(11.))
-                .text_color(rgb(SECONDARY))
+                .text_color(rgb(p.secondary))
                 .whitespace_nowrap()
                 .child(memory(&gpu.memory)),
         )
         .child(
-            track(6.).when_some(gpu.memory.total_mib.filter(|t| *t > 0), |bar, total| {
+            track(6., p).when_some(gpu.memory.total_mib.filter(|t| *t > 0), |bar, total| {
                 bar.children(owners.iter().map(|owner| {
-                    segment(owner.mib as f32 / total as f32, color(&owner.user, login))
+                    segment(
+                        owner.mib as f32 / total as f32,
+                        color(&owner.user, login, p),
+                    )
                 }))
             }),
         )
@@ -111,7 +111,7 @@ pub(super) fn cell(gpu: &Gpu, login: &str) -> Div {
             cell.child(
                 div()
                     .text_size(px(10.))
-                    .text_color(rgb(SECONDARY))
+                    .text_color(rgb(p.secondary))
                     .child("MIG Enabled"),
             )
         })

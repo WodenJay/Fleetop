@@ -8,7 +8,7 @@ pub(super) use host_card::{memory, percent, segment, track};
 
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
-use super::{LINE, MINE, MUTED, SECONDARY, TEXT, row};
+use super::{palette, row};
 use crate::{app::Fleetop, model::Snapshot};
 
 fn matches(host: &Snapshot, query: &str) -> bool {
@@ -23,16 +23,17 @@ fn matches(host: &Snapshot, query: &str) -> bool {
 
 impl Fleetop {
     pub(super) fn dashboard(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
         let cards_width = (width - 48.).min(1760.);
         let query = self.search.read(cx).value().trim().to_lowercase();
         let heading = row()
             .mb(px(10.))
             .gap(px(8.))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(p.muted))
             .text_size(px(11.))
             .child(
                 div()
-                    .text_color(rgb(TEXT))
+                    .text_color(rgb(p.text))
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(14.))
                     .child("Servers"),
@@ -44,16 +45,16 @@ impl Fleetop {
                     .h(px(10.))
                     .rounded(px(3.))
                     .border_1()
-                    .border_color(rgb(MINE))
-                    .bg(rgb(0x232537)),
+                    .border_color(rgb(p.mine))
+                    .bg(rgb(p.highlight)),
             )
             .child("Your processes")
             .child(
-                host_card::track(10.)
+                host_card::track(10., p)
                     .ml(px(8.))
                     .w(px(18.))
-                    .child(host_card::segment(0.5, 0xf2ae78))
-                    .child(host_card::segment(0.5, 0x61c6b3)),
+                    .child(host_card::segment(0.5, p.users[1]))
+                    .child(host_card::segment(0.5, p.users[0])),
             )
             .child("Others")
             .child(
@@ -64,7 +65,7 @@ impl Fleetop {
                     .rounded(px(3.))
                     .border_1()
                     .border_dashed()
-                    .border_color(rgb(MUTED)),
+                    .border_color(rgb(p.muted)),
             )
             .child("Idle");
         let mut content = div()
@@ -110,17 +111,17 @@ impl Fleetop {
                 .h(px(30.))
                 .cursor_pointer()
                 .text_size(px(12.))
-                .text_color(rgb(SECONDARY))
+                .text_color(rgb(p.secondary))
                 .font_weight(FontWeight::SEMIBOLD)
-                .hover(|h| h.text_color(rgb(TEXT)))
+                .hover(move |h| h.text_color(rgb(p.text)))
                 .child(Icon::new(chevron).size(px(14.)))
                 .child(div().truncate().child(section.name.clone()))
                 .child(
                     div()
                         .rounded_full()
-                        .bg(rgb(0x191b20))
+                        .bg(rgb(p.raised))
                         .px(px(6.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(p.muted))
                         .text_size(px(10.5))
                         .child(hosts.len().to_string()),
                 )
@@ -128,13 +129,13 @@ impl Fleetop {
                     div()
                         .font_family(super::MONO)
                         .text_size(px(11.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(p.muted))
                         .child(format!(
                             "{devices} GPU{}",
                             if devices == 1 { "" } else { "s" }
                         )),
                 )
-                .child(div().flex_1().h(px(1.)).bg(rgb(LINE)))
+                .child(div().flex_1().h(px(1.)).bg(rgb(p.line)))
                 .on_click(cx.listener(move |app, _, _, cx| {
                     app.edit_layout(|layout| layout.toggle(&group), cx);
                 }));
@@ -163,7 +164,7 @@ impl Fleetop {
             .overflow_y_scroll()
             .px(px((width - cards_width) / 2.))
             .child(content.when(!found, |c| {
-                c.child(div().text_color(rgb(MUTED)).child("No matching hosts"))
+                c.child(div().text_color(rgb(p.muted)).child("No matching hosts"))
             }))
     }
 }

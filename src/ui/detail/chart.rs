@@ -1,4 +1,4 @@
-use crate::ui::{LINE, SECONDARY};
+use crate::ui::palette;
 use gpui_kit::{
     Bounds, IntoElement, PathBuilder, Pixels, Styled, Window, canvas, fill, point, px, rgb, rgba,
     size,
@@ -27,19 +27,20 @@ pub(super) fn chart(
     let memory = memory.map(<[_]>::to_vec);
     canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
+            let p = palette(cx);
             if memory.is_some() {
                 for level in [0.25, 0.5, 0.75] {
                     let origin = bounds.origin + point(px(0.), bounds.size.height * level);
                     window.paint_quad(fill(
                         Bounds::new(origin, size(bounds.size.width, px(1.))),
-                        rgb(LINE),
+                        rgb(p.line),
                     ));
                 }
             }
             series(&values, bounds, color, false, window);
             if let Some(memory) = memory {
-                series(&memory, bounds, SECONDARY, true, window);
+                series(&memory, bounds, p.secondary, true, window);
             }
         },
     )
