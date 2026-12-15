@@ -1,4 +1,5 @@
 mod chart;
+pub(super) use chart::chart;
 mod gpu_chart;
 mod process_table;
 mod summary;

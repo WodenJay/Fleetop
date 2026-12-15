@@ -1,5 +1,6 @@
 mod gpu;
 mod process;
+mod system;
 
 use crate::{model::Snapshot, ssh};
 use async_channel::Sender;
@@ -39,6 +40,8 @@ async fn read_frames(
     let mut lines = BufReader::new(output).lines();
     let mut frame = None;
     let mut processes = process::Rows::default();
+    let mut system = system::System::default();
+    let mut previous = None;
     let mut section = String::new();
     let mut gpu_output = false;
     // Only a complete sample proves the remote collector is still advancing.
@@ -59,6 +62,7 @@ async fn read_frames(
             "@fleetop:gpu" => {
                 section = line;
                 processes = process::Rows::default();
+                system = system::System::default();
                 gpu_output = false;
                 frame = Some(Snapshot {
                     alias: alias.into(),
@@ -84,6 +88,7 @@ async fn read_frames(
             "@fleetop:end" => {
                 if let Some(mut snapshot) = frame.take() {
                     processes.apply(&mut snapshot);
+                    system.finish(&mut snapshot, &mut previous);
                     snapshot.last_seen = Some(time::OffsetDateTime::now_utc());
                     if updates.send(snapshot).await.is_err() {
                         break;
@@ -93,6 +98,16 @@ async fn read_frames(
             }
             marker if marker.starts_with("@fleetop:") => section = line,
             _ if section == "@fleetop:process" => processes.read(&line),
+            _ if section == "@fleetop:conditions" => {
+                if let Some(host) = &mut frame {
+                    gpu::conditions(&mut host.gpus, &line);
+                }
+            }
+            _ if section == "@fleetop:system" => {
+                if let Some(host) = &mut frame {
+                    system.read(host, &line);
+                }
+            }
             _ => {
                 if section == "@fleetop:gpu"
                     && let Some(host) = &mut frame
@@ -122,6 +137,60 @@ mod tests {
     use super::*;
     use futures_lite::future::block_on;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_collector_joins_a_real_process_and_host_metrics_in_one_frame() {
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+        // Only the NVIDIA driver is simulated. Exercise the production shell,
+        // ps, /proc and frame decoder together on the Linux runner.
+        let tools = tempfile::tempdir().unwrap();
+        let smi = tools.path().join("nvidia-smi");
+        fs::write(
+            &smi,
+            r#"#!/bin/sh
+case "$1" in
+    --query-gpu=index,name,*) echo '0, T4, 32, 512, 16384, Disabled' ;;
+    --query-gpu=index,temperature.gpu,*) echo '0, 71, 50, 70, N/A, 900, 3000' ;;
+    -q) echo "<gpu id='0000:01:00.0'>
+<processes>
+<process_info>
+<pid>$JOB_PID</pid>
+<used_memory>500 MiB</used_memory>
+</process_info>
+</processes>
+</gpu>" ;;
+    *) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(smi, fs::Permissions::from_mode(0o755)).unwrap();
+        let pid = std::process::id();
+        let output = Command::new("sh")
+            .env("PATH", format!("{}:/usr/bin:/bin", tools.path().display()))
+            .env("JOB_PID", pid.to_string())
+            .args([
+                "-c",
+                concat!("sleep() { exit; }\n", include_str!("monitor/sample.sh")),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let host = sample_frame(&output.stdout);
+        assert!(host.ram.used_mib.is_some() && host.uptime_secs.is_some());
+        assert_eq!(host.gpus[0].temperature_c, Some(71));
+        let jobs = host.processes.unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].pid, pid);
+        assert_eq!(jobs[0].memory_mib(), Some(500));
+        assert!(jobs[0].user.is_some() && jobs[0].command.is_some());
+    }
+
     #[test]
     fn shared_gpus_join_linux_metadata_once_per_gpu_pid() {
         let output = b"@fleetop:gpu
@@ -138,11 +207,17 @@ ps 42 lee 129.4 900
 ps 57 sam 0.1 300
 ps 99 lee 1.0 10
 args 42 987 707974686f6e00747261696e2e707900
+@fleetop:conditions
+1, 62, 43.21, 70.00, 25, 1500, 5000
+@fleetop:system
+cores 8
 @fleetop:end
 ";
         let host = sample_frame(output);
         assert_eq!(host.mine(), 2);
         assert!(host.gpus[0].used_by("sam"));
+        assert_eq!(host.gpus[1].temperature_c, Some(62));
+        assert_eq!(host.cores, Some(8));
         let jobs = host.processes.unwrap();
         assert_eq!(jobs.len(), 2);
         let job = jobs.iter().find(|p| p.pid == 42).unwrap();
@@ -210,6 +285,64 @@ args 42 19 610a40666c6565746f703a656e640aff00
             next.gpus[0].memory_by_user().collect::<Vec<_>>(),
             [(None, 500)]
         );
+    }
+
+    #[test]
+    fn linux_metrics_use_interval_cpu_and_observed_sessions_even_without_gpus() {
+        let output = b"@fleetop:gpu
+@fleetop:system
+cpu 10 0 10 80 5 0 0 0 2 0
+@fleetop:end
+@fleetop:gpu
+@fleetop:system
+cpu 30 0 15 150 10 0 0 0 12 0
+cores 8
+load 1.45 2.1 3.0
+uptime 5623.45 6622.3
+MemTotal: 8192 kB
+MemAvailable: 3072 kB
+users lee sam sam
+@fleetop:end
+";
+        let (tx, rx) = async_channel::bounded(2);
+        block_on(stream("eval", "alex", &output[..], tx)).unwrap();
+        let first = rx.try_recv().unwrap();
+        assert_eq!(first.cpu_percent, None);
+        assert_eq!(first.logged_in, None);
+        let host = rx.try_recv().unwrap();
+        assert_eq!(host.cpu_percent, Some(25));
+        assert_eq!(host.cores, Some(8));
+        assert_eq!(host.load, Some(1.45));
+        assert_eq!(host.uptime_secs, Some(5623));
+        assert_eq!(host.ram.total_mib, Some(8));
+        assert_eq!(host.ram.used_mib, Some(5));
+        assert_eq!(host.logged_in.unwrap(), ["lee", "sam", "sam"]);
+    }
+
+    #[test]
+    fn conditions_follow_physical_indices_and_preserve_missing_values() {
+        let output = b"@fleetop:gpu
+2, A100, 25, 1000, 40000, Enabled
+0, T4, 30, 2048, 16000
+@fleetop:gpu-status 0
+@fleetop:conditions
+0, 62, 43.21, 70.00, 25, 1500, 5000
+2, 45, N/A, 400.00, [Not Supported], 1410, [N/A]
+@fleetop:end
+";
+        let (tx, rx) = async_channel::bounded(1);
+        block_on(stream("eval", "alex", &output[..], tx)).unwrap();
+        let host = rx.try_recv().unwrap();
+        let [a, b] = &host.gpus[..] else { panic!() };
+        assert_eq!(a.temperature_c, Some(45));
+        assert_eq!(a.power_w, None);
+        assert_eq!(a.power_limit_w, Some(400.));
+        assert_eq!(a.fan_percent, None);
+        assert_eq!(a.sm_clock_mhz, Some(1410));
+        assert_eq!(a.memory_clock_mhz, None);
+        assert_eq!(b.memory_clock_mhz, Some(5000));
+        assert_eq!(b.fan_percent, Some(25));
+        assert_eq!(b.power_w, Some(43.21));
     }
 
     #[test]
