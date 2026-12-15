@@ -42,6 +42,7 @@ pub(super) fn cell(gpu: &Gpu, login: &str) -> Div {
     let owners = gpu.allocations.as_deref().unwrap_or_default();
     let mine = gpu.used_by(login);
     let idle = gpu.idle();
+    let unknown = gpu.memory_by_user().any(|(name, _)| name.is_none());
     let accent = if mine {
         MINE
     } else {
@@ -69,11 +70,20 @@ pub(super) fn cell(gpu: &Gpu, login: &str) -> Div {
         .gap(px(3.))
         .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
-        .when(owners.is_empty(), |r| {
+        .when(owners.is_empty() && (idle || !unknown), |r| {
             r.text_color(rgb(MUTED))
                 .child(if idle { "Idle" } else { "—" })
         })
-        .children(owners.iter().map(|owner| chip(owner, login)));
+        .children(owners.iter().map(|owner| chip(owner, login)))
+        .when(unknown, |r| {
+            r.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(MUTED))
+                    .child("Unknown"),
+            )
+        });
     div()
         .min_w_0()
         .flex()
@@ -101,8 +111,11 @@ pub(super) fn cell(gpu: &Gpu, login: &str) -> Div {
         )
         .child(
             track(6.).when_some(gpu.memory.total_mib.filter(|t| *t > 0), |bar, total| {
-                bar.children(owners.iter().map(|owner| {
-                    segment(owner.mib as f32 / total as f32, color(&owner.user, login))
+                bar.children(gpu.memory_by_user().map(|(name, mib)| {
+                    segment(
+                        mib as f32 / total as f32,
+                        name.map_or(MUTED, |name| color(name, login)),
+                    )
                 }))
             }),
         )

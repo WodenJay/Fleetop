@@ -85,7 +85,7 @@ pub struct Gpu {
     pub fan_percent: Option<u8>,
     pub sm_clock_mhz: Option<u32>,
     pub memory_clock_mhz: Option<u32>,
-    /// Per-user totals. None means process visibility is incomplete.
+    /// Known owners. Only Some(empty) confirms no processes.
     pub allocations: Option<Vec<Allocation>>,
 }
 
@@ -108,6 +108,24 @@ impl Snapshot {
 }
 
 impl Gpu {
+    /// Device and process queries run separately. If allocations exceed the
+    /// measured usage, their attribution is unreliable for this frame.
+    pub fn memory_by_user(&self) -> impl Iterator<Item = (Option<&str>, u64)> {
+        let owners = self.allocations.as_deref().unwrap_or_default();
+        let known = owners.iter().map(|a| a.mib).sum::<u64>();
+        let used = self.memory.used_mib.unwrap_or(known);
+        let (owners, unknown) = if known > used {
+            (&[][..], used)
+        } else {
+            (owners, used - known)
+        };
+        owners
+            .iter()
+            .map(|a| (Some(a.user.as_str()), a.mib))
+            .chain([(None, unknown)])
+            .filter(|(_, mib)| *mib > 0)
+    }
+
     pub fn used_by(&self, user: &str) -> bool {
         self.allocations.iter().flatten().any(|a| a.user == user)
     }

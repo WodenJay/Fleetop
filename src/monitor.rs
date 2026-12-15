@@ -1,4 +1,5 @@
 mod gpu;
+mod process;
 
 use crate::{model::Snapshot, ssh};
 use async_channel::Sender;
@@ -37,6 +38,7 @@ async fn read_frames(
     let mut deadline = Timer::after(timeout);
     let mut lines = BufReader::new(output).lines();
     let mut frame = None;
+    let mut processes = process::Rows::default();
     let mut section = String::new();
     let mut gpu_output = false;
     // Only a complete sample proves the remote collector is still advancing.
@@ -56,6 +58,7 @@ async fn read_frames(
         match line.as_str() {
             "@fleetop:gpu" => {
                 section = line;
+                processes = process::Rows::default();
                 gpu_output = false;
                 frame = Some(Snapshot {
                     alias: alias.into(),
@@ -80,6 +83,7 @@ async fn read_frames(
             }
             "@fleetop:end" => {
                 if let Some(mut snapshot) = frame.take() {
+                    processes.apply(&mut snapshot);
                     snapshot.last_seen = Some(time::OffsetDateTime::now_utc());
                     if updates.send(snapshot).await.is_err() {
                         break;
@@ -88,6 +92,7 @@ async fn read_frames(
                 }
             }
             marker if marker.starts_with("@fleetop:") => section = line,
+            _ if section == "@fleetop:process" => processes.read(&line),
             _ => {
                 if section == "@fleetop:gpu"
                     && let Some(host) = &mut frame
@@ -106,9 +111,106 @@ async fn read_frames(
 }
 
 #[cfg(test)]
+pub(crate) fn sample_frame(output: &[u8]) -> Snapshot {
+    let (tx, rx) = async_channel::unbounded();
+    futures_lite::future::block_on(stream("train", "lee", output, tx)).unwrap();
+    rx.try_recv().unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use futures_lite::future::block_on;
+
+    #[test]
+    fn shared_gpus_join_linux_metadata_once_per_gpu_pid() {
+        let output = b"@fleetop:gpu
+0, NVIDIA T4, 0, 500, 16384, Disabled
+1, NVIDIA T4, 0, 200, 16384, Disabled
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 42 300
+job 0 57 200
+gpu 0
+job 1 42 200
+gpu 1
+ps 42 lee 129.4 900
+ps 57 sam 0.1 300
+ps 99 lee 1.0 10
+args 42 987 707974686f6e00747261696e2e707900
+@fleetop:end
+";
+        let host = sample_frame(output);
+        assert_eq!(host.mine(), 2);
+        assert!(host.gpus[0].used_by("sam"));
+        let jobs = host.processes.unwrap();
+        assert_eq!(jobs.len(), 2);
+        let job = jobs.iter().find(|p| p.pid == 42).unwrap();
+        assert_eq!(job.user.as_deref(), Some("lee"));
+        assert_eq!(job.command.as_deref(), Some("python train.py"));
+        assert_eq!(job.start_ticks, Some(987));
+        assert_eq!(job.cpu_percent, Some(129.4));
+        assert_eq!(job.runtime_secs, Some(900));
+        assert_eq!(job.memory_mib(), Some(500));
+        assert_eq!(job.devices[0].mib, Some(300));
+        assert_eq!(job.devices[1].index, 1);
+    }
+
+    #[test]
+    fn incomplete_visibility_preserves_readings_and_never_invents_idle() {
+        let output = b"@fleetop:gpu
+0, NVIDIA T4, 0, 500, 16384, Disabled
+1, NVIDIA T4, 0, 200, 16384, Disabled
+2, NVIDIA T4, 0, 100, 16384, Disabled
+3, NVIDIA T4, 0, 0, 16384, Disabled
+4, NVIDIA T4, 0, 0, 16384, Disabled
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 42 300
+job 0 57 100
+gpu 0
+job 1 42 -
+gpu 1
+job 2 57 -
+gpu 2
+gpu 3
+ps 42 lee 0.0 230
+args 42 19 610a40666c6565746f703a656e640aff00
+@fleetop:end
+@fleetop:gpu
+0, NVIDIA T4, 0, 500, 16384, Disabled
+@fleetop:gpu-status 0
+@fleetop:process
+@fleetop:end
+";
+        let (tx, rx) = async_channel::bounded(2);
+        block_on(stream("eval", "lee", &output[..], tx)).unwrap();
+        let host = rx.try_recv().unwrap();
+        assert_eq!(host.mine(), 2);
+        assert_eq!(host.gpus[0].memory.used_mib, Some(500));
+        assert_eq!(
+            host.gpus[0].memory_by_user().collect::<Vec<_>>(),
+            [(Some("lee"), 300), (None, 200)]
+        );
+        assert_eq!(
+            host.gpus[1].memory_by_user().collect::<Vec<_>>(),
+            [(None, 200)]
+        );
+        assert!(!host.gpus[2].idle());
+        assert!(host.gpus[3].idle());
+        assert!(!host.gpus[4].idle());
+        let jobs = host.processes.unwrap();
+        assert_eq!(jobs[0].memory_mib(), None);
+        assert_eq!(jobs[0].command.as_deref(), Some("a @fleetop:end �"));
+        assert_eq!(jobs[1].user, None);
+        let next = rx.try_recv().unwrap();
+        assert!(next.processes.is_none());
+        assert!(!next.gpus[0].idle());
+        assert_eq!(
+            next.gpus[0].memory_by_user().collect::<Vec<_>>(),
+            [(None, 500)]
+        );
+    }
 
     #[test]
     fn incomplete_frame_expires_even_with_an_open_transport() {
