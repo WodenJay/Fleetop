@@ -93,6 +93,8 @@ impl Fleetop {
                 button.child(dot(p.online).absolute().top_0().right_0())
             });
         let controls = row()
+            // Windows treats unoccluded title bar content as a drag area and swallows clicks.
+            .occlude()
             .gap(px(4.))
             .child(updates)
             .child(
