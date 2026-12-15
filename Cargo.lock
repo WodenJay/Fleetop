@@ -1583,6 +1583,7 @@ name = "fleetop"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "async-io",
  "async-process",
  "dirs 6.0.0",
  "futures-lite",
@@ -1592,6 +1593,7 @@ dependencies = [
  "serde_json",
  "shlex",
  "tempfile",
+ "time",
 ]
 
 [[package]]
