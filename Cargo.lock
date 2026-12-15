@@ -1589,6 +1589,7 @@ dependencies = [
  "futures-lite",
  "glob",
  "gpui-kit",
+ "libc",
  "serde",
  "serde_json",
  "shlex",

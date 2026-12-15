@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     model::{Gpu, Snapshot},
-    ui::dashboard::{memory, percent},
+    ui::metrics::{memory, owner_tint, percent},
 };
 
 pub(super) fn devices(host: &Snapshot, width: f32, p: Colors) -> Div {
@@ -33,11 +33,7 @@ pub(super) fn devices(host: &Snapshot, width: f32, p: Colors) -> Div {
 fn device(gpu: &Gpu, login: &str, p: Colors) -> Div {
     let owners = gpu.allocations.as_deref().unwrap_or_default();
     let mine = gpu.used_by(login);
-    let tint = if mine {
-        p.mine
-    } else {
-        owners.first().map_or(p.muted, |a| color(&a.user, login, p))
-    };
+    let tint = owner_tint(gpu, login, p);
     let title = row()
         .gap(px(6.))
         .min_h(px(20.))

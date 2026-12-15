@@ -103,7 +103,25 @@ impl Snapshot {
         self.last_seen.is_some() && self.failure.is_none()
     }
 
-    pub fn mine(&self) -> usize {
+    pub fn gpus_in_use(&self) -> usize {
+        self.gpus
+            .iter()
+            .filter(|gpu| {
+                gpu.utilization.is_some_and(|u| u > 0)
+                    || gpu
+                        .allocations
+                        .as_ref()
+                        .is_some_and(|owners| !owners.is_empty())
+                    || self
+                        .processes
+                        .iter()
+                        .flatten()
+                        .any(|job| job.devices.iter().any(|d| d.index == gpu.index))
+            })
+            .count()
+    }
+
+    pub fn gpus_used_by_login(&self) -> usize {
         self.gpus
             .iter()
             .filter(|gpu| gpu.used_by(&self.ssh_user))
@@ -114,20 +132,41 @@ impl Snapshot {
 impl Gpu {
     /// Device and process queries run separately. If allocations exceed the
     /// measured usage, their attribution is unreliable for this frame.
+    fn unattributed_mib(&self) -> Option<u64> {
+        let known = self.allocations.iter().flatten().map(|a| a.mib).sum();
+        self.memory.used_mib?.checked_sub(known)
+    }
+
     pub fn memory_by_user(&self) -> impl Iterator<Item = (Option<&str>, u64)> {
         let owners = self.allocations.as_deref().unwrap_or_default();
-        let known = owners.iter().map(|a| a.mib).sum::<u64>();
-        let used = self.memory.used_mib.unwrap_or(known);
-        let (owners, unknown) = if known > used {
-            (&[][..], used)
-        } else {
-            (owners, used - known)
+        let (owners, unknown) = match (self.memory.used_mib, self.unattributed_mib()) {
+            (Some(used), None) => (&[][..], used),
+            (_, unknown) => (owners, unknown.unwrap_or_default()),
         };
         owners
             .iter()
             .map(|a| (Some(a.user.as_str()), a.mib))
             .chain([(None, unknown)])
             .filter(|(_, mib)| *mib > 0)
+    }
+
+    // Interpolate segments rather than totals so rounding cannot create Unknown usage.
+    // Changes in ownership or visibility take effect immediately.
+    pub fn interpolate_memory(&mut self, from: &Gpu, to: &Gpu, mix: impl Fn(u64, u64) -> u64) {
+        if let (Some(before), Some(after), Some(owners)) =
+            (&from.allocations, &to.allocations, &mut self.allocations)
+            && before
+                .iter()
+                .map(|a| &a.user)
+                .eq(after.iter().map(|a| &a.user))
+            && let Some((a, b)) = from.unattributed_mib().zip(to.unattributed_mib())
+            && (a == 0) == (b == 0)
+        {
+            for ((a, b), owner) in before.iter().zip(after).zip(owners.iter_mut()) {
+                owner.mib = mix(a.mib, b.mib);
+            }
+            self.memory.used_mib = Some(owners.iter().map(|a| a.mib).sum::<u64>() + mix(a, b));
+        }
     }
 
     pub fn used_by(&self, user: &str) -> bool {
@@ -162,9 +201,22 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert_eq!(host.mine(), 1);
+        assert_eq!(host.gpus_used_by_login(), 1);
         host.ssh_user = "alex".into();
-        assert_eq!(host.mine(), 0);
+        assert_eq!(host.gpus_used_by_login(), 0);
+    }
+
+    #[test]
+    fn conflicting_process_totals_do_not_overstate_used_memory() {
+        let mut host = crate::samples::training();
+        let gpu = &mut host.gpus[0];
+        gpu.memory.used_mib = Some(80);
+        assert_eq!(gpu.memory_by_user().collect::<Vec<_>>(), [(None, 80)]);
+        gpu.memory.used_mib = None;
+        assert_eq!(
+            gpu.memory_by_user().collect::<Vec<_>>(),
+            [(Some("lee"), 100)]
+        );
     }
 
     #[test]

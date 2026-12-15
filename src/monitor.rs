@@ -9,7 +9,14 @@ use futures_lite::future;
 use futures_lite::{AsyncBufReadExt, AsyncRead, StreamExt, io::BufReader};
 use std::{io, time::Duration};
 
-pub use ssh::discover;
+#[derive(PartialEq)]
+enum Section {
+    Gpu,
+    Process,
+    Conditions,
+    System,
+    Ignore,
+}
 
 pub async fn run(alias: String, updates: Sender<Snapshot>) -> io::Result<()> {
     ssh::run(
@@ -42,7 +49,7 @@ async fn read_frames(
     let mut processes = process::Rows::default();
     let mut system = system::System::default();
     let mut previous = None;
-    let mut section = String::new();
+    let mut section = Section::Ignore;
     let mut gpu_output = false;
     // Only a complete sample proves the remote collector is still advancing.
     while let Some(line) = future::or(
@@ -60,7 +67,7 @@ async fn read_frames(
         let line = line?;
         match line.as_str() {
             "@fleetop:gpu" => {
-                section = line;
+                section = Section::Gpu;
                 processes = process::Rows::default();
                 system = system::System::default();
                 gpu_output = false;
@@ -83,9 +90,10 @@ async fn read_frames(
                         host.gpus.clear();
                     }
                 }
-                section = line;
+                section = Section::Ignore;
             }
             "@fleetop:end" => {
+                section = Section::Ignore;
                 if let Some(mut snapshot) = frame.take() {
                     processes.apply(&mut snapshot);
                     system.finish(&mut snapshot, &mut previous);
@@ -96,20 +104,23 @@ async fn read_frames(
                     deadline.set_after(timeout);
                 }
             }
-            marker if marker.starts_with("@fleetop:") => section = line,
-            _ if section == "@fleetop:process" => processes.read(&line),
-            _ if section == "@fleetop:conditions" => {
+            "@fleetop:process" => section = Section::Process,
+            "@fleetop:conditions" => section = Section::Conditions,
+            "@fleetop:system" => section = Section::System,
+            marker if marker.starts_with("@fleetop:") => section = Section::Ignore,
+            _ if section == Section::Process => processes.read(&line),
+            _ if section == Section::Conditions => {
                 if let Some(host) = &mut frame {
                     gpu::conditions(&mut host.gpus, &line);
                 }
             }
-            _ if section == "@fleetop:system" => {
+            _ if section == Section::System => {
                 if let Some(host) = &mut frame {
                     system.read(host, &line);
                 }
             }
             _ => {
-                if section == "@fleetop:gpu"
+                if section == Section::Gpu
                     && let Some(host) = &mut frame
                 {
                     gpu_output |= !line.trim().is_empty();
@@ -214,7 +225,7 @@ cores 8
 @fleetop:end
 ";
         let host = sample_frame(output);
-        assert_eq!(host.mine(), 2);
+        assert_eq!(host.gpus_used_by_login(), 2);
         assert!(host.gpus[0].used_by("sam"));
         assert_eq!(host.gpus[1].temperature_c, Some(62));
         assert_eq!(host.cores, Some(8));
@@ -261,7 +272,7 @@ args 42 19 610a40666c6565746f703a656e640aff00
         let (tx, rx) = async_channel::bounded(2);
         block_on(stream("eval", "lee", &output[..], tx)).unwrap();
         let host = rx.try_recv().unwrap();
-        assert_eq!(host.mine(), 2);
+        assert_eq!(host.gpus_used_by_login(), 2);
         assert_eq!(host.gpus[0].memory.used_mib, Some(500));
         assert_eq!(
             host.gpus[0].memory_by_user().collect::<Vec<_>>(),
@@ -271,6 +282,7 @@ args 42 19 610a40666c6565746f703a656e640aff00
             host.gpus[1].memory_by_user().collect::<Vec<_>>(),
             [(None, 200)]
         );
+        assert_eq!(host.gpus_in_use(), 3);
         assert!(!host.gpus[2].idle());
         assert!(host.gpus[3].idle());
         assert!(!host.gpus[4].idle());
@@ -280,6 +292,7 @@ args 42 19 610a40666c6565746f703a656e640aff00
         assert_eq!(jobs[1].user, None);
         let next = rx.try_recv().unwrap();
         assert!(next.processes.is_none());
+        assert_eq!(next.gpus_in_use(), 0);
         assert!(!next.gpus[0].idle());
         assert_eq!(
             next.gpus[0].memory_by_user().collect::<Vec<_>>(),
@@ -333,6 +346,7 @@ users lee sam sam
         let (tx, rx) = async_channel::bounded(1);
         block_on(stream("eval", "alex", &output[..], tx)).unwrap();
         let host = rx.try_recv().unwrap();
+        assert_eq!(host.gpus_in_use(), 2);
         let [a, b] = &host.gpus[..] else { panic!() };
         assert_eq!(a.temperature_c, Some(45));
         assert_eq!(a.power_w, None);

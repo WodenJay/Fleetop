@@ -1,6 +1,9 @@
+mod chart;
 mod dashboard;
 pub(crate) mod detail;
+mod metrics;
 pub(crate) mod motion;
+mod organize;
 mod theme;
 mod titlebar;
 
@@ -100,6 +103,13 @@ impl Render for Fleetop {
             }
         }
         let width = f32::from(window.viewport_size().width);
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        if let Some(detail) = &self.detail
+            && detail.closing
+            && !dashboard::card_visible(&self.sections, &self.layout, &query, &detail.alias)
+        {
+            self.detail = None;
+        }
         let layer = self.detail_layer(width, window, cx);
         div()
             .capture_key_down(cx.listener(|app, event: &KeyDownEvent, _, cx| {
@@ -123,7 +133,7 @@ impl Render for Fleetop {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.dashboard(width, cx))
+                    .child(self.dashboard(width, &query, cx))
                     .children(layer),
             )
     }

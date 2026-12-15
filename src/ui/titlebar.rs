@@ -13,13 +13,16 @@ use gpui_kit::{
 };
 
 use super::{Colors, MONO, dot, palette, row};
-use crate::{app::Fleetop, settings::Appearance};
+use crate::{
+    app::{Fleetop, Totals},
+    settings::Appearance,
+};
 
 impl Fleetop {
     pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let totals = crate::app::totals(&self.sections);
-        let live = totals[0] > 0;
+        let live = totals.online > 0;
         let inline = width > 1180.;
         let hidden: Vec<_> = self
             .aliases
@@ -178,7 +181,16 @@ impl Fleetop {
         })
     }
 
-    fn summary([online, devices, mine, unreachable]: [usize; 4], compact: bool, p: Colors) -> Div {
+    fn summary(
+        Totals {
+            online,
+            devices,
+            mine,
+            unreachable,
+        }: Totals,
+        compact: bool,
+        p: Colors,
+    ) -> Div {
         row()
             .text_size(px(12.5))
             .text_color(rgb(p.secondary))

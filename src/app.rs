@@ -15,30 +15,30 @@ use gpui_kit::{
 use crate::{
     model::{Failure, Snapshot},
     monitor,
-    settings::Layout,
+    settings::{Layout, Section},
+    ssh,
 };
 
-pub struct Section {
-    pub name: String,
-    pub collapsed: bool,
-    pub hosts: Vec<Snapshot>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub online: usize,
+    pub devices: usize,
+    pub mine: usize,
+    pub unreachable: usize,
 }
 
-pub fn totals(sections: &[Section]) -> [usize; 4] {
-    let mut online = 0;
-    let mut devices = 0;
-    let mut mine = 0;
-    let mut unreachable = 0;
+pub fn totals(sections: &[Section]) -> Totals {
+    let mut counts = Totals::default();
     for host in sections.iter().flat_map(|s| &s.hosts) {
         if host.live() {
-            online += 1;
-            devices += host.gpus.len();
-            mine += host.mine();
+            counts.online += 1;
+            counts.devices += host.gpus.len();
+            counts.mine += host.gpus_used_by_login();
         } else if host.failure.is_some() {
-            unreachable += 1;
+            counts.unreachable += 1;
         }
     }
-    [online, devices, mine, unreachable]
+    counts
 }
 
 fn search_shortcut(stroke: &Keystroke, editing: bool) -> bool {
@@ -101,7 +101,7 @@ impl Fleetop {
             cx.stop_propagation();
         });
         cx.spawn(async move |this, cx| {
-            let aliases = cx.background_spawn(async { monitor::discover() }).await;
+            let aliases = cx.background_spawn(async { ssh::discover() }).await;
             let _ = this.update(cx, |app, cx| {
                 app.aliases = aliases;
                 app.sync_visibility(cx);
@@ -175,7 +175,12 @@ impl Fleetop {
                 while let Ok(reading) = rx.recv().await {
                     if this
                         .update(cx, |app, cx| {
-                            apply(&mut app.sections, &mut app.layout, &name, Ok(reading));
+                            apply_host_update(
+                                &mut app.sections,
+                                &mut app.layout,
+                                &name,
+                                Ok(reading),
+                            );
                             cx.notify();
                         })
                         .is_err()
@@ -188,7 +193,7 @@ impl Fleetop {
                 let retry_at = failure.retry_at;
                 if this
                     .update(cx, |app, cx| {
-                        apply(&mut app.sections, &mut app.layout, &name, Err(failure));
+                        apply_host_update(&mut app.sections, &mut app.layout, &name, Err(failure));
                         cx.notify();
                     })
                     .is_err()
@@ -263,15 +268,10 @@ fn sync_sessions<T>(
             });
         }
     }
-    *sections = layout.regroup(hosts, |host| host.failure.is_some());
+    *sections = layout.regroup(hosts);
 }
 
-fn regroup(sections: &mut Vec<Section>, layout: &mut Layout) {
-    let hosts = sections.drain(..).flat_map(|s| s.hosts).collect();
-    *sections = layout.regroup(hosts, |host| host.failure.is_some());
-}
-
-fn apply(
+fn apply_host_update(
     sections: &mut Vec<Section>,
     layout: &mut Layout,
     alias: &str,
@@ -288,7 +288,8 @@ fn apply(
             Err(failure) => host.failure = Some(failure),
         }
         if moved {
-            regroup(sections, layout);
+            let hosts = sections.drain(..).flat_map(|s| s.hosts).collect();
+            *sections = layout.regroup(hosts);
         }
     }
 }
@@ -312,7 +313,7 @@ fn hidden_sessions_stop_and_stay_stopped_until_restored() {
     sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, start);
     let (_, train) = events.try_recv().unwrap();
     let (_, eval) = events.try_recv().unwrap();
-    apply(
+    apply_host_update(
         &mut sections,
         &mut layout,
         "train",
@@ -359,9 +360,7 @@ fn totals_follow_shared_devices_outages_and_visibility() {
     let mut sections = vec![];
     let mut sessions = HashMap::new();
     sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, |_| ());
-    let frame = || crate::samples::fleet().remove(0).hosts.remove(0);
-    let mut shared = frame();
-    shared.gpus[0].mig_enabled = true;
+    let mut shared = crate::samples::training();
     for user in ["lee", "sam"] {
         shared.gpus[0]
             .allocations
@@ -372,38 +371,59 @@ fn totals_follow_shared_devices_outages_and_visibility() {
                 mib: 1,
             });
     }
-    apply(&mut sections, &mut layout, &aliases[0], Ok(shared));
-    assert_eq!(totals(&sections), [1, 8, 4, 0]);
-    apply(
+    apply_host_update(&mut sections, &mut layout, &aliases[0], Ok(shared));
+    let live = Totals {
+        online: 1,
+        devices: 2,
+        mine: 2,
+        unreachable: 0,
+    };
+    assert_eq!(totals(&sections), live);
+    apply_host_update(
         &mut sections,
         &mut layout,
         &aliases[0],
         Err(Failure::new("offline".into())),
     );
-    assert_eq!(totals(&sections), [0, 0, 0, 1]);
-    apply(&mut sections, &mut layout, &aliases[0], Ok(frame()));
-    assert_eq!(totals(&sections), [1, 8, 4, 0]);
+    assert_eq!(
+        totals(&sections),
+        Totals {
+            unreachable: 1,
+            ..Default::default()
+        }
+    );
+    apply_host_update(
+        &mut sections,
+        &mut layout,
+        &aliases[0],
+        Ok(crate::samples::training()),
+    );
+    assert_eq!(totals(&sections), live);
+    let mut finished = crate::samples::training();
+    finished.processes = Some(vec![]);
+    for gpu in &mut finished.gpus {
+        gpu.allocations = Some(vec![]);
+    }
+    apply_host_update(&mut sections, &mut layout, &aliases[0], Ok(finished));
+    assert_eq!(totals(&sections), Totals { mine: 0, ..live });
     layout.hidden.insert(aliases[0].clone());
     sync_sessions(&aliases, &mut layout, &mut sections, &mut sessions, |_| ());
-    assert_eq!(totals(&sections), [0; 4]);
+    assert_eq!(totals(&sections), Totals::default());
 }
 
 #[test]
 fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
     let mut layout = Layout::default();
-    let mut sections = layout.regroup(
-        vec![
-            Snapshot {
-                alias: "a".into(),
-                ..Default::default()
-            },
-            Snapshot {
-                alias: "b".into(),
-                ..Default::default()
-            },
-        ],
-        |_| false,
-    );
+    let mut sections = layout.regroup(vec![
+        Snapshot {
+            alias: "a".into(),
+            ..Default::default()
+        },
+        Snapshot {
+            alias: "b".into(),
+            ..Default::default()
+        },
+    ]);
     let failure = || Err(Failure::new("Permission denied".into()));
     let sample = |alias: &str, percent| {
         Ok(Snapshot {
@@ -413,13 +433,13 @@ fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
             ..Default::default()
         })
     };
-    apply(&mut sections, &mut layout, "a", failure());
+    apply_host_update(&mut sections, &mut layout, "a", failure());
     let initial = &sections.last().unwrap().hosts[0];
     assert_eq!(initial.failure.as_ref().unwrap().error, "Permission denied");
     assert!(initial.last_seen.is_none());
-    apply(&mut sections, &mut layout, "a", sample("a", 42));
-    apply(&mut sections, &mut layout, "a", failure());
-    apply(&mut sections, &mut layout, "b", sample("b", 60));
+    apply_host_update(&mut sections, &mut layout, "a", sample("a", 42));
+    apply_host_update(&mut sections, &mut layout, "a", failure());
+    apply_host_update(&mut sections, &mut layout, "b", sample("b", 60));
     let offline = sections.last().unwrap();
     assert_eq!(offline.name, crate::settings::UNREACHABLE);
     assert_eq!(offline.hosts[0].cpu_percent, Some(42));
@@ -434,7 +454,7 @@ fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
         .map(|h| h.cpu_percent)
         .collect();
     assert_eq!(live, [Some(60)]);
-    apply(&mut sections, &mut layout, "a", sample("a", 28));
+    apply_host_update(&mut sections, &mut layout, "a", sample("a", 28));
     let recovered = &sections[1].hosts[0];
     assert!(recovered.live());
     assert_eq!(recovered.cpu_percent, Some(28));
@@ -446,13 +466,10 @@ fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
 fn charts_retain_sixty_intervals_by_device_across_missing_readings() {
     use crate::model::{Gpu, Memory};
     let mut layout = Layout::default();
-    let mut sections = layout.regroup(
-        vec![Snapshot {
-            alias: "lab".into(),
-            ..Default::default()
-        }],
-        |_| false,
-    );
+    let mut sections = layout.regroup(vec![Snapshot {
+        alias: "lab".into(),
+        ..Default::default()
+    }]);
     for t in (0..=62).chain([65]) {
         let mut gpus = vec![Gpu {
             index: 1,
@@ -473,7 +490,7 @@ fn charts_retain_sixty_intervals_by_device_across_missing_readings() {
         if t == 65 {
             gpus.reverse();
         }
-        apply(
+        apply_host_update(
             &mut sections,
             &mut layout,
             "lab",
@@ -503,14 +520,14 @@ fn charts_retain_sixty_intervals_by_device_across_missing_readings() {
 
 #[test]
 fn readings_follow_alias_across_reordering_without_restoring_hidden_hosts() {
-    let mut sections = crate::samples::fleet();
-    sections.reverse();
+    let mut sections = vec![crate::samples::section()];
+    sections[0].hosts.reverse();
     sections[0].collapsed = true;
     let alias = sections[0].hosts[1].alias.clone();
     let count = sections[0].hosts.len();
     let mut layout = Layout::default();
     for name in [alias.as_str(), "hidden"] {
-        apply(
+        apply_host_update(
             &mut sections,
             &mut layout,
             name,

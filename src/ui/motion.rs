@@ -1,4 +1,4 @@
-use crate::model::{Gpu, Snapshot};
+use crate::model::Snapshot;
 use std::{collections::HashMap, time::Instant};
 
 #[derive(Default)]
@@ -25,13 +25,6 @@ fn metrics(host: &Snapshot) -> Snapshot {
         gpus: host.gpus.clone(),
         ..Default::default()
     }
-}
-
-fn unattributed(gpu: &Gpu) -> Option<u64> {
-    let owners = gpu.allocations.as_ref()?;
-    gpu.memory
-        .used_mib?
-        .checked_sub(owners.iter().map(|a| a.mib).sum())
 }
 
 impl Motion {
@@ -110,22 +103,7 @@ impl Motion {
             if let Some((a, b)) = prev.temperature_c.zip(gpu.temperature_c) {
                 frame.temperature_c = Some(mix(a.into(), b.into()).round() as i32);
             }
-            // Ease each segment separately to avoid rounding errors creating an
-            // Unknown label. Changes in ownership or visibility take effect at once.
-            if let (Some(before), Some(after), Some(owners)) =
-                (&prev.allocations, &gpu.allocations, &mut frame.allocations)
-                && before
-                    .iter()
-                    .map(|a| &a.user)
-                    .eq(after.iter().map(|a| &a.user))
-                && let Some((a, b)) = unattributed(prev).zip(unattributed(gpu))
-                && (a == 0) == (b == 0)
-            {
-                for ((a, b), owner) in before.iter().zip(after).zip(owners.iter_mut()) {
-                    owner.mib = mib(a.mib, b.mib);
-                }
-                frame.memory.used_mib = Some(owners.iter().map(|a| a.mib).sum::<u64>() + mib(a, b));
-            }
+            frame.interpolate_memory(prev, gpu, mib);
         }
         true
     }
@@ -138,7 +116,7 @@ mod tests {
 
     #[test]
     fn interpolate_used_memory_without_losing_unknown_usage() {
-        let mut host = crate::samples::fleet().remove(0).hosts.remove(0);
+        let mut host = crate::samples::training();
         let now = Instant::now();
         let mut motion = Motion::default();
         let gpu = &mut host.gpus[0];
@@ -157,7 +135,7 @@ mod tests {
 
     #[test]
     fn interpolate_by_device_without_inventing_missing_or_stale_readings() {
-        let mut host = crate::samples::fleet().remove(0).hosts.remove(0);
+        let mut host = crate::samples::training();
         host.cpu_percent = Some(0);
         host.gpus[0].utilization = Some(80);
         let now = Instant::now();
@@ -172,8 +150,8 @@ mod tests {
         motion.update(&host, now + Duration::from_millis(350));
         let frame = motion.display(&host);
         assert_eq!(frame.cpu_percent, Some(70));
-        assert_eq!(frame.gpus[7].utilization, Some(10));
-        assert_eq!(frame.gpus[6].utilization, None);
+        assert_eq!(frame.gpus[1].utilization, Some(10));
+        assert_eq!(frame.gpus[0].utilization, None);
         host.failure = Some(crate::model::Failure::new("offline".into()));
         motion.update(&host, now + Duration::from_millis(400));
         assert_eq!(motion.display(&host).cpu_percent, Some(80));

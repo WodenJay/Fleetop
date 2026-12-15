@@ -1,18 +1,17 @@
 mod gpu_cell;
 mod host_card;
 mod layout;
-mod organize;
-
-pub(super) use gpu_cell::{color, memory_segment};
-pub(super) use host_card::{memory, percent, segment, track};
 
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
-use super::{palette, row};
+use super::{
+    metrics::{segment, track},
+    organize, palette, row,
+};
 use crate::{
-    app::{Fleetop, Section},
+    app::Fleetop,
     model::Snapshot,
-    settings::Layout,
+    settings::{Layout, Section},
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -40,8 +39,6 @@ fn filtered<'a>(section: &'a Section, layout: &Layout, query: &str) -> (bool, Ve
         .filter(|host| {
             contains(&host.alias)
                 || contains(layout.display_name(&host.alias))
-                || contains(&host.ssh_user)
-                || host.logged_in.iter().flatten().any(|user| contains(user))
                 || host.processes.iter().flatten().any(|job| {
                     job.user.as_deref().is_some_and(contains)
                         || job.command.as_deref().is_some_and(contains)
@@ -50,17 +47,33 @@ fn filtered<'a>(section: &'a Section, layout: &Layout, query: &str) -> (bool, Ve
                     contains(&gpu.model)
                         || gpu.allocations.iter().flatten().any(|a| contains(&a.user))
                 })
-                || (query == "you" && host.mine() > 0)
+                || (query == "you" && host.gpus_used_by_login() > 0)
         })
         .collect();
     (false, hosts)
 }
 
+pub(super) fn card_visible(
+    sections: &[Section],
+    layout: &Layout,
+    query: &str,
+    alias: &str,
+) -> bool {
+    sections.iter().any(|section| {
+        let (collapsed, hosts) = filtered(section, layout, query);
+        !collapsed && hosts.iter().any(|host| host.alias == alias)
+    })
+}
+
 impl Fleetop {
-    pub(super) fn dashboard(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn dashboard(
+        &self,
+        width: f32,
+        query: &str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let p = palette(cx);
         let cards_width = (width - 48.).min(1760.);
-        let query = self.search.read(cx).value().trim().to_lowercase();
         let heading = row()
             .mb(px(10.))
             .gap(px(8.))
@@ -85,11 +98,11 @@ impl Fleetop {
             )
             .child("Your processes")
             .child(
-                host_card::track(10., p)
+                track(10., p)
                     .ml(px(8.))
                     .w(px(18.))
-                    .child(host_card::segment(0.5, p.users[1]))
-                    .child(host_card::segment(0.5, p.users[0])),
+                    .child(segment(0.5, p.users[1]))
+                    .child(segment(0.5, p.users[0])),
             )
             .child("Others")
             .child(
@@ -113,7 +126,7 @@ impl Fleetop {
             query.is_empty() && self.sections.iter().any(|s| !s.hosts.is_empty());
         let mut found = false;
         for (index, section) in self.sections.iter().enumerate() {
-            let (collapsed, hosts) = filtered(section, &self.layout, &query);
+            let (collapsed, hosts) = filtered(section, &self.layout, query);
             if hosts.is_empty() && !show_empty_groups {
                 continue;
             }
@@ -235,8 +248,27 @@ mod tests {
     use super::filtered;
 
     #[test]
+    fn return_target_follows_recovery_and_live_search_results() {
+        let mut layout = crate::settings::Layout::default();
+        layout.toggle("Lab");
+        layout.place("titan", "Lab", None);
+        let mut host = crate::samples::section().hosts.pop().unwrap();
+        host.failure = Some(crate::model::Failure::new("offline".into()));
+        let sections = layout.regroup(vec![host]);
+        assert!(super::card_visible(&sections, &layout, "", "titan"));
+        let mut sections = layout.regroup(crate::samples::section().hosts);
+        assert!(!super::card_visible(&sections, &layout, "", "titan"));
+        assert!(super::card_visible(&sections, &layout, "--output", "titan"));
+        sections[1].hosts[0].processes = None;
+        assert!(!super::card_visible(
+            &sections, &layout, "--output", "titan"
+        ));
+        assert!(sections[1].collapsed);
+    }
+
+    #[test]
     fn filtering_reveals_jobs_without_changing_order_or_collapse() {
-        let mut section = crate::samples::fleet().remove(0);
+        let mut section = crate::samples::section();
         section.collapsed = true;
         let mut layout = crate::settings::Layout::default();
         layout.rename("titan", "Studio");
@@ -245,6 +277,14 @@ mod tests {
             assert!(!collapsed);
             assert_eq!(hosts.len(), 1);
             assert_eq!(hosts[0].alias, "titan");
+        }
+        for query in ["you", "lee", "a100"] {
+            assert_eq!(filtered(&section, &layout, query).1.len(), 1);
+        }
+        section.hosts[1].ssh_user = "visitor".into();
+        section.hosts[1].logged_in = Some(vec!["admin".into()]);
+        for query in ["visitor", "admin"] {
+            assert!(filtered(&section, &layout, query).1.is_empty());
         }
         section.hosts[1].processes = None;
         assert!(

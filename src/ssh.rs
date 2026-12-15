@@ -12,7 +12,12 @@ use std::{
 };
 
 pub fn discover() -> Vec<String> {
-    std::env::home_dir().map_or_else(Vec::new, |home| config::aliases(&home))
+    #[cfg(windows)]
+    let system =
+        std::env::var_os("ProgramData").map(|dir| std::path::PathBuf::from(dir).join("ssh"));
+    #[cfg(not(windows))]
+    let system = Some(std::path::PathBuf::from("/etc/ssh"));
+    config::aliases(std::env::home_dir().as_deref(), system.as_deref())
 }
 
 fn command(alias: &str, resolve: bool) -> Command {
@@ -21,6 +26,20 @@ fn command(alias: &str, resolve: bool) -> Command {
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // ProxyJump children may try /dev/tty even when the parent uses BatchMode.
+        // SAFETY: setsid is async-signal-safe; capture errno without allocating.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     cmd.env("SSH_ASKPASS_REQUIRE", "never").args([
         "-T",
@@ -40,7 +59,7 @@ fn command(alias: &str, resolve: bool) -> Command {
     if resolve {
         cmd.args(["-G", "--", alias]);
     } else {
-        cmd.args(["--", alias, "sh", "-s"]);
+        cmd.args(["-o", "RemoteCommand=none", "--", alias, "sh", "-s"]);
     }
     cmd
 }
@@ -175,6 +194,8 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(args.contains(&"BatchMode=yes"));
         assert!(args.contains(&"ConnectTimeout=5"));
+        assert!(args.contains(&"RemoteCommand=none"));
+        assert!(command.get_envs().any(|(key, value)| key == "SSH_ASKPASS_REQUIRE" && value == Some("never".as_ref())));
         assert!(args.ends_with(&["--", "train", "sh", "-s"]));
     }
 

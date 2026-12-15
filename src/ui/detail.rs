@@ -1,10 +1,8 @@
-mod chart;
-pub(super) use chart::chart;
 mod gpu_chart;
 mod process_table;
 mod summary;
 
-use super::{Colors, MONO, dashboard::color, dot, palette, row, status, status_dot};
+use super::{Colors, MONO, chart, dot, metrics::color, palette, row, status, status_dot};
 use crate::app::Fleetop;
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -15,7 +13,7 @@ pub(crate) struct Detail {
     pub(super) origin: Origin,
     focus: FocusHandle,
     started: Instant,
-    closing: bool,
+    pub(super) closing: bool,
     table: process_table::Table,
 }
 
@@ -120,6 +118,8 @@ impl Fleetop {
                 )
             })
             .child(section.name.clone())
+            .child(div().flex_1())
+            .child(super::organize::actions(&host.alias, true, cx))
             .when(
                 host.failure
                     .as_ref()

@@ -1,4 +1,4 @@
-use crate::{app::Section, model::Snapshot};
+use crate::model::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -16,6 +16,12 @@ pub enum Appearance {
     #[default]
     Dark,
     System,
+}
+
+pub struct Section {
+    pub name: String,
+    pub collapsed: bool,
+    pub hosts: Vec<Snapshot>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -117,11 +123,7 @@ impl Layout {
         order.insert(slot.unwrap_or(order.len()), alias.into());
     }
 
-    pub fn regroup(
-        &mut self,
-        hosts: Vec<Snapshot>,
-        unreachable: impl Fn(&Snapshot) -> bool,
-    ) -> Vec<Section> {
+    pub fn regroup(&mut self, hosts: Vec<Snapshot>) -> Vec<Section> {
         if self.groups.is_empty() {
             self.groups.push(Group {
                 name: "Hosts".into(),
@@ -134,7 +136,7 @@ impl Layout {
             if !self.groups.iter().any(|g| g.aliases.contains(&host.alias)) {
                 self.groups[0].aliases.push(host.alias.clone());
             }
-            if unreachable(&host) {
+            if host.failure.is_some() {
                 offline.push(host);
             } else {
                 available.insert(host.alias.clone(), host);
@@ -191,28 +193,30 @@ mod tests {
     #[test]
     fn dropping_on_a_card_moves_to_its_slot_in_either_direction() {
         let mut layout = Layout::default();
-        layout.regroup(hosts(), |_| false);
+        layout.regroup(hosts());
         layout.place("alpha", "Hosts", Some("beta"));
-        let sections = layout.regroup(hosts(), |_| false);
+        let sections = layout.regroup(hosts());
         assert_eq!(sections[1].hosts[1].alias, "alpha");
         layout.place("gamma", "Hosts", Some("beta"));
-        let sections = layout.regroup(hosts(), |_| false);
+        let sections = layout.regroup(hosts());
         assert_eq!(sections[1].hosts[0].alias, "gamma");
     }
 
     #[test]
     fn outage_takes_precedence_without_changing_pin_order_or_collapse() {
         let mut layout = Layout::default();
-        layout.regroup(hosts(), |_| false);
+        layout.regroup(hosts());
         layout.place("alpha", PINNED, None);
         layout.place("beta", PINNED, Some("alpha"));
         layout.toggle(PINNED);
-        let sections = layout.regroup(hosts(), |h| h.alias == "beta");
+        let mut offline = hosts();
+        offline[1].failure = Some(crate::model::Failure::new("offline".into()));
+        let sections = layout.regroup(offline);
         let last = sections.last().unwrap();
         assert_eq!(last.name, UNREACHABLE);
         assert_eq!(last.hosts[0].alias, "beta");
         assert_eq!(sections.iter().map(|s| s.hosts.len()).sum::<usize>(), 3);
-        let recovered = layout.regroup(hosts(), |_| false);
+        let recovered = layout.regroup(hosts());
         assert!(recovered[0].collapsed);
         assert_eq!(recovered[0].hosts[0].alias, "beta");
         assert_eq!(recovered[0].hosts[1].alias, "alpha");
@@ -223,7 +227,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("layout.json");
         let mut layout = Layout::load(&path).unwrap();
-        layout.regroup(hosts(), |_| false);
+        layout.regroup(hosts());
         layout.rename("beta", "Team GPU");
         layout.place("alpha", "Team", None);
         layout.place("beta", "Team", Some("alpha"));
@@ -231,12 +235,12 @@ mod tests {
         layout.save(&path).unwrap();
 
         let mut layout = Layout::load(&path).unwrap();
-        let sections = layout.regroup(hosts(), |_| false);
+        let sections = layout.regroup(hosts());
         assert_eq!(sections[0].name, PINNED);
         assert_eq!(sections[0].hosts[0].alias, "beta");
         assert_eq!(layout.display_name("beta"), "Team GPU");
         layout.unpin("beta");
-        let sections = layout.regroup(hosts(), |_| false);
+        let sections = layout.regroup(hosts());
         let team = sections.iter().find(|s| s.name == "Team").unwrap();
         assert_eq!(
             team.hosts

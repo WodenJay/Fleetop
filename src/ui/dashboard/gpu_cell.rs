@@ -1,36 +1,10 @@
 use gpui_kit::{prelude::*, *};
 
-use super::host_card::{memory, percent, segment, track};
+use crate::ui::metrics::{color, memory, memory_segment, owner_tint, percent, segment, track};
 use crate::{
     model::{Allocation, Gpu},
     ui::{Colors, MONO, dot, row},
 };
-
-pub(in crate::ui) fn color(user: &str, login: &str, p: Colors) -> u32 {
-    if user == login {
-        return p.mine;
-    }
-    let hash = user
-        .bytes()
-        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
-    p.users[hash as usize % p.users.len()]
-}
-
-pub(in crate::ui) fn memory_segment(
-    fraction: f32,
-    name: Option<&str>,
-    login: &str,
-    p: Colors,
-) -> Div {
-    let tint = name.map_or(p.muted, |name| color(name, login, p));
-    segment(fraction, tint).when(name == Some(login), |bar| {
-        bar.child(
-            div()
-                .size_full()
-                .bg(pattern_slash(rgba(p.panel << 8 | 0x70), 2.5, 5.)),
-        )
-    })
-}
 
 fn chip(owner: &Allocation, login: &str, p: Colors) -> Div {
     let mine = owner.user == login;
@@ -57,11 +31,7 @@ pub(super) fn cell(gpu: &Gpu, login: &str, p: Colors) -> Div {
     let mine = gpu.used_by(login);
     let idle = gpu.idle();
     let unknown = gpu.memory_by_user().any(|(name, _)| name.is_none());
-    let accent = if mine {
-        p.mine
-    } else {
-        owners.first().map_or(p.muted, |a| color(&a.user, login, p))
-    };
+    let accent = owner_tint(gpu, login, p);
     let usage = row()
         .justify_between()
         .line_height(px(15.))

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     model::{Memory, Snapshot},
-    ui::dashboard::{memory, memory_segment, percent, segment, track},
+    ui::metrics::{memory, memory_segment, percent, ram_bar, track},
 };
 use std::collections::BTreeMap;
 
@@ -39,10 +39,7 @@ pub(super) fn summary(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) 
     let ram = panel(p)
         .child(label("RAM", p))
         .child(value(memory(&shown.ram)))
-        .child(track(6., p).when_some(
-            shown.ram.used_mib.zip(shown.ram.total_mib),
-            |bar, (used, total)| bar.child(segment(used as f32 / total.max(1) as f32, p.secondary)),
-        ));
+        .child(ram_bar(&shown.ram, 6., p));
     let uptime = panel(p)
         .child(label("UPTIME", p))
         .child(value(host.uptime_secs.map_or_else(|| "—".into(), duration)));

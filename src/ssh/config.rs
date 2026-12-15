@@ -4,24 +4,43 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub fn aliases(home: &Path) -> Vec<String> {
+pub fn aliases(home: Option<&Path>, system: Option<&Path>) -> Vec<String> {
     let mut inventory = Inventory {
         home,
         files: HashSet::new(),
         aliases: Vec::new(),
     };
-    inventory.read(&home.join(".ssh/config"));
+    if let Some(home) = home {
+        let base = home.join(".ssh");
+        inventory.read(&base.join("config"), &base);
+    }
+    if let Some(base) = system {
+        inventory.files.clear();
+        inventory.read(&base.join("ssh_config"), base);
+    }
     inventory.aliases
 }
 
 struct Inventory<'a> {
-    home: &'a Path,
+    home: Option<&'a Path>,
     files: HashSet<PathBuf>,
     aliases: Vec<String>,
 }
 
+fn expand_env(mut pattern: &str) -> Option<String> {
+    let mut path = String::new();
+    while let Some((prefix, variable)) = pattern.split_once("${") {
+        let (key, rest) = variable.split_once('}')?;
+        path.push_str(prefix);
+        path.push_str(&std::env::var(key).ok()?);
+        pattern = rest;
+    }
+    path.push_str(pattern);
+    Some(path)
+}
+
 impl Inventory<'_> {
-    fn read(&mut self, path: &Path) {
+    fn read(&mut self, path: &Path, base: &Path) {
         let Ok(path) = path.canonicalize() else {
             return;
         };
@@ -48,14 +67,18 @@ impl Inventory<'_> {
                 }
             } else if key.eq_ignore_ascii_case("Include") {
                 for pattern in shlex::split(&args.replace('\\', "/")).unwrap_or_default() {
-                    // OpenSSH resolves relative user includes from ~/.ssh, even in nested files.
-                    let pattern = match pattern.strip_prefix("~/") {
-                        Some(rest) => self.home.join(rest),
-                        None => self.home.join(".ssh").join(pattern),
+                    let Some(pattern) = expand_env(&pattern) else {
+                        continue;
+                    };
+                    // Nested includes keep the root configuration's base directory.
+                    let pattern = match (pattern.strip_prefix("~/"), self.home) {
+                        (Some(rest), Some(home)) => home.join(rest),
+                        (Some(_), None) => continue,
+                        _ => base.join(pattern),
                     };
                     if let Ok(paths) = glob::glob(&pattern.to_string_lossy()) {
                         for file in paths.flatten() {
-                            self.read(&file);
+                            self.read(&file, base);
                         }
                     }
                 }
@@ -67,6 +90,18 @@ impl Inventory<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn include_expands_environment_before_globbing() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("ssh_config"),
+            "Include ${CARGO_PKG_NAME}-*.conf",
+        )
+        .unwrap();
+        fs::write(root.path().join("fleetop-lab.conf"), "Host gpu").unwrap();
+        assert_eq!(aliases(None, Some(root.path())), ["gpu"]);
+    }
 
     #[test]
     fn aliases_include_nested_files_and_keep_logins_to_one_machine_distinct() {
@@ -84,6 +119,21 @@ mod tests {
         )
         .unwrap();
         fs::write(ssh.join("more"), "Host=desk\nInclude config\n").unwrap();
-        assert_eq!(aliases(home.path()), ["train", "eval", "desk"]);
+        let system = home.path().join("system");
+        fs::create_dir_all(system.join("conf.d")).unwrap();
+        fs::write(
+            system.join("ssh_config"),
+            "Host desk shared\nInclude conf.d/*",
+        )
+        .unwrap();
+        fs::write(
+            system.join("conf.d/lab"),
+            "Include ssh_config\nHost system-gpu",
+        )
+        .unwrap();
+        assert_eq!(
+            aliases(Some(home.path()), Some(&system)),
+            ["train", "eval", "desk", "shared", "system-gpu"]
+        );
     }
 }

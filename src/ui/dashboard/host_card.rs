@@ -3,35 +3,11 @@ use gpui_kit::{component::menu::ContextMenuExt, prelude::*, *};
 use super::{gpu_cell::cell, layout::columns, organize};
 use crate::{
     app::Fleetop,
-    model::{Memory, Snapshot},
+    model::Snapshot,
     settings::UNREACHABLE,
-    ui::{Colors, MONO, dot, palette, row, status, status_dot},
+    ui::metrics::{memory, percent, ram_bar},
+    ui::{MONO, dot, palette, row, status, status_dot},
 };
-
-pub(in crate::ui) fn percent(value: Option<u8>) -> String {
-    value.map_or_else(|| "—".into(), |n| format!("{n}%"))
-}
-
-pub(in crate::ui) fn memory(memory: &Memory) -> String {
-    let gb =
-        |mib: Option<u64>| mib.map_or_else(|| "—".into(), |n| format!("{:.0}", n as f64 / 1024.));
-    format!("{}/{} GB", gb(memory.used_mib), gb(memory.total_mib))
-}
-
-pub(in crate::ui) fn track(height: f32, p: Colors) -> Div {
-    row()
-        .h(px(height))
-        .rounded_full()
-        .overflow_hidden()
-        .bg(rgb(p.line))
-}
-
-pub(in crate::ui) fn segment(fraction: f32, color: u32) -> Div {
-    div()
-        .h_full()
-        .w(relative(fraction.clamp(0., 1.)))
-        .bg(rgb(color))
-}
 
 pub(super) fn card(
     host: &Snapshot,
@@ -99,68 +75,62 @@ pub(super) fn card(
             r.child(organize::grip(&host.alias, p))
         })
         .child(title)
-        .child(organize::overflow(&host.alias, cx));
+        .child(organize::actions(&host.alias, false, cx));
     let shown = app.motion.display(host);
     let ram = &shown.ram;
-    let mine = host.mine();
-    let busy = host.gpus.iter().filter(|g| !g.idle()).count();
-    let metrics =
-        row()
-            .gap(px(6.))
-            .h(px(18.))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .text_size(px(11.))
-            .text_color(rgb(p.muted))
-            .child("CPU")
-            .child(
-                div()
-                    .w(px(52.))
-                    .min_w(px(8.))
-                    .h(px(16.))
-                    .child(crate::ui::detail::chart(
-                        &host.cpu_history,
-                        None,
-                        p.secondary,
-                    )),
-            )
-            .child(
-                div()
-                    .font_family(MONO)
-                    .text_color(rgb(p.secondary))
-                    .child(percent(shown.cpu_percent)),
-            )
-            .child(div().ml(px(8.)).child("RAM"))
-            .child(track(4., p).w(px(38.)).min_w(px(8.)).when_some(
-                ram.used_mib.zip(ram.total_mib),
-                |bar, (used, total)| {
-                    bar.child(segment(used as f32 / total.max(1) as f32, p.secondary))
-                },
-            ))
-            .child(
-                div()
-                    .font_family(MONO)
-                    .text_color(rgb(p.secondary))
-                    .child(memory(ram)),
-            )
-            .when(cols >= 4, |r| {
-                r.child(div().flex_1())
-                    .child(
-                        div()
-                            .ml(px(8.))
-                            .font_family(MONO)
-                            .child(format!("{busy}/{count} in use")),
+    let mine = host.gpus_used_by_login();
+    let busy = host.gpus_in_use();
+    let metrics = row()
+        .gap(px(6.))
+        .h(px(18.))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_size(px(11.))
+        .text_color(rgb(p.muted))
+        .child("CPU")
+        .child(
+            div()
+                .w(px(52.))
+                .min_w(px(8.))
+                .h(px(16.))
+                .child(crate::ui::chart::chart(
+                    &host.cpu_history,
+                    None,
+                    p.secondary,
+                )),
+        )
+        .child(
+            div()
+                .font_family(MONO)
+                .text_color(rgb(p.secondary))
+                .child(percent(shown.cpu_percent)),
+        )
+        .child(div().ml(px(8.)).child("RAM"))
+        .child(ram_bar(ram, 4., p).w(px(38.)).min_w(px(8.)))
+        .child(
+            div()
+                .font_family(MONO)
+                .text_color(rgb(p.secondary))
+                .child(memory(ram)),
+        )
+        .when(cols >= 4, |r| {
+            r.child(div().flex_1())
+                .child(
+                    div()
+                        .ml(px(8.))
+                        .font_family(MONO)
+                        .child(format!("{busy}/{count} in use")),
+                )
+                .when(mine > 0, |r| {
+                    r.child(
+                        row()
+                            .gap(px(4.))
+                            .text_color(rgb(p.mine))
+                            .child(dot(p.mine))
+                            .child(format!("{mine} yours")),
                     )
-                    .when(mine > 0, |r| {
-                        r.child(
-                            row()
-                                .gap(px(4.))
-                                .text_color(rgb(p.mine))
-                                .child(dot(p.mine))
-                                .child(format!("{mine} yours")),
-                        )
-                    })
-            });
+                })
+        });
     let body = open("host-body")
         .flex()
         .flex_col()

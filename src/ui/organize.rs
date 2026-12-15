@@ -66,10 +66,36 @@ pub(super) fn drop_target<E: InteractiveElement>(
         }))
 }
 
-pub(super) fn overflow(alias: &str, cx: &Context<Fleetop>) -> impl IntoElement {
-    div()
-        .id("overflow")
+pub(super) fn actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> impl IntoElement {
+    let action = |label: &'static str, icon: assets::IconName, change: Change| {
+        let alias = alias.to_owned();
+        let button = Button::new(label)
+            .icon(Icon::new(icon).size(px(14.)))
+            .on_click(cx.listener(move |app, _, window, cx| {
+                cx.stop_propagation();
+                change.apply(app, &alias, window, cx);
+            }));
+        if labels {
+            button.small().label(label)
+        } else {
+            button.xsmall().ghost().tooltip(label)
+        }
+    };
+    super::row()
+        .id("ssh-actions")
+        .flex_shrink_0()
+        .gap(px(if labels { 6. } else { 2. }))
         .on_click(|_, _, cx| cx.stop_propagation())
+        .child(action(
+            "Copy SSH command",
+            assets::IconName::Copy,
+            Change::Copy,
+        ))
+        .child(action(
+            "Open terminal",
+            assets::IconName::Terminal,
+            Change::Terminal,
+        ))
         .child(
             Button::new("host-actions")
                 .icon(IconName::Ellipsis)
