@@ -233,6 +233,38 @@ mod tests {
     use super::{Column, Process, Table};
 
     #[test]
+    fn sorting_uses_combined_memory_and_expansion_groups_physical_devices() {
+        let host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0, NVIDIA A100, [N/A], 700, 40960, Enabled
+1, NVIDIA A100, 0, 200, 40960, Disabled
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 9 400
+job 0 33 100
+job 0 33 200
+gpu 0
+job 1 33 200
+gpu 1
+ps 33 lee 90.0 300
+@fleetop:end
+",
+        );
+        let jobs = host.processes.unwrap();
+        let mut table = Table::default();
+        table.sort_by(Column::Memory);
+        let rows = table.rows(&jobs);
+        assert_eq!(rows[0].0.pid, 33);
+        assert_eq!(rows[0].0.devices.len(), 2);
+        assert_eq!(rows[0].0.devices[0].mib, Some(300));
+        table.toggle(rows[0].0.identity());
+        table.sort_by(Column::Memory);
+        let rows = table.rows(&jobs);
+        assert_eq!(rows[0].0.pid, 9);
+        assert!(rows[1].1);
+    }
+
+    #[test]
     fn stable_ties_and_expansion_survive_new_readings_and_changed_input_order() {
         let mut jobs = [19, 7, 12].map(|pid| Process {
             pid,
