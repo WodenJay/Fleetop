@@ -1,39 +1,41 @@
-use async_process::Child;
+use super::Monitor;
+use async_process::{Child, Command};
 use blocking::Unblock;
 use futures_lite::{AsyncReadExt, future};
 use std::{
     io,
-    process::{Command, Output, Stdio},
+    process::{Output, Stdio},
 };
 
 // async-process defaults to 8 MiB per Windows stream. Bound the read-ahead,
 // not the size of the script, configuration, or sample.
-const SMALL_BUFFER: usize = 16 * 1024;
-pub(super) type Reader = Unblock<io::PipeReader>;
+const DEFAULT_PIPE_CAPACITY: usize = 16 * 1024;
+pub(super) type ChildStdin = Unblock<io::PipeWriter>;
+pub(super) type ChildStdout = Unblock<io::PipeReader>;
+pub(super) type ChildStderr = Unblock<io::PipeReader>;
 
 fn spawn(
-    cmd: Command,
+    mut cmd: Command,
     stdin: Stdio,
     stdout_capacity: usize,
-) -> io::Result<(Child, Reader, Reader)> {
-    let (stdout, out) = io::pipe()?;
-    let (stderr, err) = io::pipe()?;
+) -> io::Result<(Child, ChildStdout, ChildStderr)> {
+    let (stdout, stdout_write) = io::pipe()?;
+    let (stderr, stderr_write) = io::pipe()?;
     // Drop the command's copies of the child handles before waiting for EOF.
-    let child = async_process::Command::from(cmd)
-        .kill_on_drop(true)
+    let child = cmd
         .stdin(stdin)
-        .stdout(out)
-        .stderr(err)
+        .stdout(stdout_write)
+        .stderr(stderr_write)
         .spawn()?;
     Ok((
         child,
         Unblock::with_capacity(stdout_capacity, stdout),
-        Unblock::with_capacity(SMALL_BUFFER, stderr),
+        Unblock::with_capacity(DEFAULT_PIPE_CAPACITY, stderr),
     ))
 }
 
 pub(super) async fn config_output(cmd: Command) -> io::Result<Output> {
-    let (mut child, mut out, mut err) = spawn(cmd, Stdio::null(), SMALL_BUFFER)?;
+    let (mut child, mut out, mut err) = spawn(cmd, Stdio::null(), DEFAULT_PIPE_CAPACITY)?;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let (status, _) = future::try_zip(
@@ -48,17 +50,15 @@ pub(super) async fn config_output(cmd: Command) -> io::Result<Output> {
     })
 }
 
-pub(super) fn monitor(
-    cmd: Command,
-) -> io::Result<(Child, Unblock<io::PipeWriter>, Reader, Reader)> {
+pub(super) fn spawn_monitor(cmd: Command) -> io::Result<Monitor> {
     let (read, write) = io::pipe()?;
-    let (child, stdout, stderr) = spawn(cmd, read.into(), 64 * 1024)?;
-    Ok((
-        child,
-        Unblock::with_capacity(SMALL_BUFFER, write),
-        stdout,
+    let (child, output, stderr) = spawn(cmd, read.into(), 64 * 1024)?;
+    Ok(Monitor {
+        _child: child,
+        input: Unblock::with_capacity(DEFAULT_PIPE_CAPACITY, write),
+        output,
         stderr,
-    ))
+    })
 }
 
 #[cfg(test)]
@@ -66,11 +66,11 @@ mod tests {
     use super::*;
     use crate::ssh::connecting;
     use futures_lite::future::block_on;
-    use std::process::Command;
 
     fn powershell(script: &str) -> Command {
         let mut cmd = Command::new("powershell.exe");
-        cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        cmd.kill_on_drop(true)
+            .args(["-NoProfile", "-NonInteractive", "-Command", script]);
         cmd
     }
 
@@ -81,11 +81,11 @@ mod tests {
         let cmd = powershell("[Console]::Out.Write([Console]::In.ReadToEnd())");
         let script = vec![b'x'; 256 * 1024];
         let sample = block_on(connecting(async {
-            let (_child, mut input, mut output, _err) = monitor(cmd)?;
-            input.write_all(&script).await?;
-            input.close().await?;
+            let mut monitor = spawn_monitor(cmd)?;
+            monitor.input.write_all(&script).await?;
+            monitor.input.close().await?;
             let mut sample = Vec::new();
-            output.read_to_end(&mut sample).await?;
+            monitor.output.read_to_end(&mut sample).await?;
             Ok(sample)
         }))
         .unwrap();
