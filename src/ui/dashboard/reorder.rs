@@ -38,6 +38,12 @@ struct Press {
 }
 
 impl Press {
+    fn target(&self, grid: &Grid, scroll_delta: Pos) -> Option<Slot> {
+        // The 2% lift around the grab point is visual only.
+        let origin = self.bounds.origin + (self.pointer - self.start) - scroll_delta;
+        grid.slot(Bounds::new(origin, self.bounds.size), &self.alias)
+    }
+
     fn origin(&self) -> Pos {
         self.bounds.origin + (self.pointer - self.start) - (self.start - self.bounds.origin) * 0.02
     }
@@ -152,14 +158,7 @@ impl Reorder {
             .scroll
             .bounds()
             .contains(&pointer)
-            .then(|| {
-                let top = p.bounds.origin.y + (pointer.y - p.start.y) - scroll_delta.y;
-                self.grid.borrow().slot(
-                    pointer - scroll_delta,
-                    &p.alias,
-                    top..top + p.bounds.size.height,
-                )
-            })
+            .then(|| p.target(&self.grid.borrow(), scroll_delta))
             .flatten();
         if p.destination.as_ref().map(|s| &s.group) != slot.as_ref().map(|s| &s.group) {
             p.hover = Instant::now();
@@ -401,16 +400,17 @@ struct Slot {
 }
 
 impl Grid {
-    fn slot(&self, pointer: Pos, dragged: &str, floating: std::ops::Range<Pixels>) -> Option<Slot> {
+    fn slot(&self, floating: Bounds<Pixels>, dragged: &str) -> Option<Slot> {
+        let center = floating.center();
         let (group, area) = self
             .groups
             .iter()
-            .find(|(_, area)| area.contains(&pointer))?;
+            .find(|(_, area)| area.contains(&center))?;
         if group == UNREACHABLE {
             return None;
         }
         let mut before = None;
-        if pointer.y >= area.origin.y + px(30.) {
+        if center.y >= area.origin.y + px(30.) {
             let gap = self
                 .cards
                 .iter()
@@ -426,7 +426,7 @@ impl Grid {
                         continue;
                     }
                     if alias == dragged {
-                        over_gap = rect.contains(&pointer);
+                        over_gap = rect.contains(&center);
                         continue;
                     }
                     // Single-card rows swap when the leading edge crosses halfway.
@@ -435,15 +435,25 @@ impl Grid {
                         && row.len() == 1
                     {
                         let edge = if rect.origin.y < gap.origin.y {
-                            floating.start
+                            floating.origin.y
                         } else {
-                            floating.end
+                            floating.bottom()
                         };
                         edge < rect.center().y
                     } else {
+                        // In the gap's row, swap once half the neighbor is covered.
+                        let x = match gap {
+                            Some(g)
+                                if g.origin.y == rect.origin.y && rect.origin.x < g.origin.x =>
+                            {
+                                floating.origin.x
+                            }
+                            Some(g) if g.origin.y == rect.origin.y => floating.right(),
+                            _ => center.x,
+                        };
                         over_gap
-                            || pointer.y < rect.origin.y
-                            || (pointer.y <= rect.bottom() && pointer.x < rect.center().x)
+                            || center.y < rect.origin.y
+                            || (center.y <= rect.bottom() && x < rect.center().x)
                     };
                     if insert {
                         before = Some(alias.clone());
@@ -463,6 +473,29 @@ impl Grid {
 mod tests {
     use super::{Bounds, Grid, point, px, size};
     #[test]
+    fn horizontal_swap_depends_on_overlap_not_grab_point() {
+        let card = |x| Bounds::new(point(px(x), px(40.)), size(px(300.), px(100.)));
+        let mut state = super::Reorder::default();
+        let grid = Grid {
+            groups: vec![(
+                "Lab".into(),
+                Bounds::new(point(px(0.), px(0.)), size(px(620.), px(160.))),
+            )],
+            cards: vec![("11".into(), card(0.)), ("12".into(), card(312.))],
+        };
+        for (x, y) in [(60., 25.), (270., 75.)] {
+            let grab = point(px(x), px(y));
+            state.press("12", card(312.).origin + grab, card(312.), true);
+            let press = state.press.as_mut().unwrap();
+            for (left, before) in [(210., None), (90., Some("11")), (2., Some("11"))] {
+                press.pointer = card(left).origin + grab;
+                let slot = press.target(&grid, Default::default()).unwrap();
+                assert_eq!(slot.before.as_deref(), before, "grab={x}, left={left}");
+            }
+        }
+    }
+
+    #[test]
     fn dragging_up_from_the_right_moves_a_wide_card_down() {
         let row = |y| Bounds::new(point(px(0.), px(y)), size(px(1200.), px(200.)));
         let grid = Grid {
@@ -473,30 +506,23 @@ mod tests {
             cards: vec![("lab-02".into(), row(40.)), ("lab-09".into(), row(252.))],
         };
         for (x, y) in [(100., 145.), (1100., 145.), (1100., 320.)] {
-            let slot = grid
-                .slot(point(px(x), px(y)), "lab-09", px(130.)..px(330.))
-                .unwrap();
+            let mut state = super::Reorder::default();
+            state.press("lab-09", point(px(x), px(y + 122.)), row(252.), true);
+            let press = state.press.as_mut().unwrap();
+            press.pointer = point(px(x), px(y));
+            let slot = press.target(&grid, Default::default()).unwrap();
             assert_eq!(slot.before.as_deref(), Some("lab-02"));
         }
         let mut swapped = grid;
         swapped.cards[0].0 = "lab-09".into();
         swapped.cards[1].0 = "lab-02".into();
-        let slot = |top| {
-            swapped
-                .slot(
-                    point(px(100.), px(top + 100.)),
-                    "lab-09",
-                    px(top)..px(top + 200.),
-                )
-                .unwrap()
-                .before
-        };
+        let slot = |top| swapped.slot(row(top), "lab-09").unwrap().before;
         assert_eq!(slot(130.).as_deref(), Some("lab-02"));
         assert_eq!(slot(160.), None);
     }
 
     #[test]
-    fn drop_uses_card_halves_across_wrapped_rows_and_rejects_offline() {
+    fn drop_uses_card_center_across_wrapped_rows_and_rejects_offline() {
         let mut grid = Grid::default();
         let rect = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
         grid.groups.push(("Lab".into(), rect(0., 0., 300., 240.)));
@@ -505,8 +531,8 @@ mod tests {
         for (alias, x, y) in [("a", 0., 40.), ("b", 150., 40.), ("c", 0., 140.)] {
             grid.cards.push((alias.into(), rect(x, y, 140., 90.)));
         }
-        let slot = |x, y| {
-            grid.slot(point(px(x), px(y)), "drag", px(y - 45.)..px(y + 45.))
+        let slot = |x: f32, y: f32| {
+            grid.slot(rect(x - 70., y - 45., 140., 90.), "drag")
                 .map(|s| s.before)
         };
         assert_eq!(slot(160., 80.), Some(Some("b".into())));
