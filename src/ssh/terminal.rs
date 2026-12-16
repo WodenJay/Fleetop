@@ -230,7 +230,7 @@ mod tests {
 
     #[test]
     fn windows_terminal_keeps_semicolons_inside_the_alias() {
-        let command = custom(r#""C:\Apps\WT.exe" {ssh}"#, "a;b").unwrap();
+        let command = custom(r#""C:/Apps/WT.exe" {ssh}"#, "a;b").unwrap();
         assert_eq!(command.get_args().last().unwrap(), r"a\;b");
         let command = custom("alacritty -e {ssh}", "a;b").unwrap();
         assert_eq!(command.get_args().last().unwrap(), "a;b");
