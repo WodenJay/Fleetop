@@ -20,7 +20,7 @@ use windows_sys::Win32::{
 
 // Use the executable that std actually found for `ssh -G`. Never let
 // CreateProcess search the current directory for an unqualified program.
-pub(super) fn image(child: &Child) -> Option<OsString> {
+pub(super) fn executable_path(child: &Child) -> Option<OsString> {
     let mut path = vec![0; 32768];
     let mut len = path.len() as u32;
     // SAFETY: child owns the process handle and len is the buffer size in WCHARs.
@@ -77,12 +77,12 @@ fn environment(cmd: &Command) -> Vec<u16> {
 
 pub(super) fn launch(
     cmd: &Command,
-    image: &OsStr,
+    executable: &OsStr,
     stdin: io::PipeReader,
     stdout: io::PipeWriter,
     stderr: io::PipeWriter,
 ) -> io::Result<Process> {
-    let program: Vec<_> = image.encode_wide().chain([0]).collect();
+    let program: Vec<_> = executable.encode_wide().chain([0]).collect();
     let mut line = command_line(cmd)?;
     let env = environment(cmd);
     let handles = [
@@ -117,7 +117,7 @@ pub(super) fn launch(
             return Err(io::Error::last_os_error());
         }
         let result = (|| {
-            let _lock = crate::spawn_lock();
+            let _lock = crate::process::spawn_lock();
             // Close every inheritable end before releasing the lock, including on failure.
             let _ends = (stdin, stdout, stderr);
             for handle in handles {

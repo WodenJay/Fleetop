@@ -4,6 +4,8 @@ mod app;
 mod instance;
 mod model;
 mod monitor;
+#[cfg(windows)]
+mod process;
 mod settings;
 mod ssh;
 #[cfg(test)]
@@ -17,14 +19,6 @@ use gpui_kit::{
 
 // Set only by the debug UI harness, before any background work starts.
 static UI_SMOKE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-// std::process inherits all inheritable handles on Windows. Serialize spawns
-// with the short window where our native SSH launcher marks its pipes inheritable.
-#[cfg(windows)]
-fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 fn main() {
     match std::env::args_os()

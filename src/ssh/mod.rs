@@ -119,7 +119,7 @@ pub async fn run(
 ) -> io::Result<()> {
     let resolved = connecting(config_output(command(alias, true))).await?;
     #[cfg(windows)]
-    let (config, image) = resolved;
+    let (config, executable) = resolved;
     #[cfg(not(windows))]
     let config = resolved;
     if !config.status.success() {
@@ -132,7 +132,7 @@ pub async fn run(
     let mut monitor = spawn_monitor(
         command(alias, false),
         #[cfg(windows)]
-        image,
+        executable,
     )?;
     with_diagnostics(monitor.stderr, async move {
         connecting(async move {

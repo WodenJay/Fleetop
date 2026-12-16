@@ -27,11 +27,8 @@ fn helper_waits_for_exit_and_cleans_up_after_success_or_rollback() -> Result<()>
     "#,
     )?;
     assert!(
-        Command::new("rustc")
-            .arg(source)
-            .arg("-o")
-            .arg(&stub)
-            .status()?
+        crate::process::spawn(Command::new("rustc").arg(source).arg("-o").arg(&stub))?
+            .wait()?
             .success()
     );
     for rollback in [false, true] {
@@ -46,7 +43,7 @@ fn helper_waits_for_exit_and_cleans_up_after_success_or_rollback() -> Result<()>
             .append(true)
             .open(&next)?
             .write_all(b"new")?;
-        let mut old = Command::new(&target).arg("old").spawn()?;
+        let mut old = crate::process::spawn(Command::new(&target).arg("old"))?;
         let mut cmd = command_for(&target, work.path(), &root.join("startup.lock"), old.id())?;
         if rollback {
             cmd.env("REJECT_UPDATE", "1");

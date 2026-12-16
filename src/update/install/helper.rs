@@ -59,11 +59,11 @@ pub(super) fn start(target: &Path, work: tempfile::TempDir) -> Result<()> {
 }
 
 fn start_waiting(mut cmd: Command, work: &Path) -> Result<Child> {
-    let mut child = {
-        #[cfg(windows)]
-        let _lock = crate::spawn_lock();
-        cmd.stdin(Stdio::piped()).spawn()?
-    };
+    cmd.stdin(Stdio::piped());
+    #[cfg(windows)]
+    let mut child = crate::process::spawn(&mut cmd)?;
+    #[cfg(unix)]
+    let mut child = cmd.spawn()?;
     let start = Instant::now();
     while !work.join("waiting").is_file() {
         if let Some(status) = child.try_wait()? {

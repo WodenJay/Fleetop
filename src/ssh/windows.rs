@@ -17,28 +17,27 @@ pub(super) type ChildStdin = Unblock<io::PipeWriter>;
 pub(super) type ChildStdout = Unblock<io::PipeReader>;
 pub(super) type ChildStderr = Unblock<io::PipeReader>;
 
+fn output_pipe(capacity: usize) -> io::Result<(Unblock<io::PipeReader>, io::PipeWriter)> {
+    let (reader, writer) = io::pipe()?;
+    Ok((Unblock::with_capacity(capacity, reader), writer))
+}
+
 fn spawn(
     mut cmd: Command,
     stdin: Stdio,
-    stdout_capacity: usize,
-) -> io::Result<(Child, ChildStdout, ChildStderr)> {
-    let (stdout, stdout_write) = io::pipe()?;
-    let (stderr, stderr_write) = io::pipe()?;
+    stdout: io::PipeWriter,
+    stderr: io::PipeWriter,
+) -> io::Result<Child> {
     // Drop the command's copies of the child handles before waiting for EOF.
-    cmd.stdin(stdin).stdout(stdout_write).stderr(stderr_write);
-    let _lock = crate::spawn_lock();
-    let child = cmd.spawn()?;
-    drop(cmd);
-    Ok((
-        child,
-        Unblock::with_capacity(stdout_capacity, stdout),
-        Unblock::with_capacity(DEFAULT_PIPE_CAPACITY, stderr),
-    ))
+    cmd.stdin(stdin).stdout(stdout).stderr(stderr);
+    crate::process::spawn_async(&mut cmd)
 }
 
 pub(super) async fn config_output(cmd: Command) -> io::Result<(Output, Option<OsString>)> {
-    let (mut child, mut out, mut err) = spawn(cmd, Stdio::null(), DEFAULT_PIPE_CAPACITY)?;
-    let image = console::image(&child);
+    let (mut out, stdout) = output_pipe(DEFAULT_PIPE_CAPACITY)?;
+    let (mut err, stderr) = output_pipe(DEFAULT_PIPE_CAPACITY)?;
+    let mut child = spawn(cmd, Stdio::null(), stdout, stderr)?;
+    let executable = console::executable_path(&child);
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let (status, _) = future::try_zip(
@@ -52,7 +51,7 @@ pub(super) async fn config_output(cmd: Command) -> io::Result<(Output, Option<Os
             stdout,
             stderr,
         },
-        image,
+        executable,
     ))
 }
 
@@ -61,33 +60,30 @@ pub(super) enum MonitorChild {
     Standard { _child: Box<Child> },
 }
 
-pub(super) fn spawn_monitor(cmd: Command, image: Option<OsString>) -> io::Result<Monitor> {
-    let (read, write) = io::pipe()?;
-    let (child, output, stderr) = if let Some(image) = image {
-        let (out, out_write) = io::pipe()?;
-        let (err, err_write) = io::pipe()?;
-        let process = console::launch(&cmd, &image, read, out_write, err_write)?;
-        (
-            MonitorChild::Compact { _process: process },
-            Unblock::with_capacity(64 * 1024, out),
-            Unblock::with_capacity(DEFAULT_PIPE_CAPACITY, err),
-        )
-    } else {
-        let (child, out, err) = spawn(cmd, read.into(), 64 * 1024)?;
-        (
+pub(super) fn spawn_monitor(cmd: Command, mut executable: Option<OsString>) -> io::Result<Monitor> {
+    loop {
+        let (read, write) = io::pipe()?;
+        let (output, stdout) = output_pipe(64 * 1024)?;
+        let (stderr, err) = output_pipe(DEFAULT_PIPE_CAPACITY)?;
+        let child = if let Some(path) = executable.take() {
+            // An execution alias may work only through PATH. Fall back once with
+            // fresh pipes, strictly before a child exists (never retry authentication).
+            let Ok(process) = console::launch(&cmd, &path, read, stdout, err) else {
+                continue;
+            };
+            MonitorChild::Compact { _process: process }
+        } else {
             MonitorChild::Standard {
-                _child: Box::new(child),
-            },
-            out,
-            err,
-        )
-    };
-    Ok(Monitor {
-        _child: child,
-        input: Unblock::with_capacity(DEFAULT_PIPE_CAPACITY, write),
-        output,
-        stderr,
-    })
+                _child: Box::new(spawn(cmd, read.into(), stdout, err)?),
+            }
+        };
+        return Ok(Monitor {
+            _child: child,
+            input: Unblock::with_capacity(DEFAULT_PIPE_CAPACITY, write),
+            output,
+            stderr,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -107,27 +103,31 @@ mod tests {
     fn monitor_delivers_large_script_and_eof_before_reading_large_sample() {
         use futures_lite::AsyncWriteExt;
 
-        let cmd = powershell("[Console]::Out.Write([Console]::In.ReadToEnd())");
-        let script = vec![b'x'; 256 * 1024];
-        let sample = block_on(connecting(async {
-            let mut monitor = spawn_monitor(cmd, None)?;
-            monitor.input.write_all(&script).await?;
-            monitor.input.close().await?;
-            let mut sample = Vec::new();
-            monitor.output.read_to_end(&mut sample).await?;
-            Ok(sample)
-        }))
-        .unwrap();
-        assert_eq!(sample, script);
+        let (_, executable) = block_on(connecting(config_output(powershell("exit 0")))).unwrap();
+        let missing = tempfile::tempdir().unwrap().path().join("missing.exe");
+        for path in [executable.unwrap(), missing.into()] {
+            let cmd = powershell("[Console]::Out.Write([Console]::In.ReadToEnd())");
+            let script = vec![b'x'; 256 * 1024];
+            let sample = block_on(connecting(async {
+                let mut monitor = spawn_monitor(cmd, Some(path))?;
+                monitor.input.write_all(&script).await?;
+                monitor.input.close().await?;
+                let mut sample = Vec::new();
+                monitor.output.read_to_end(&mut sample).await?;
+                Ok(sample)
+            }))
+            .unwrap();
+            assert_eq!(sample, script);
+        }
     }
 
     #[test]
-    fn monitor_has_a_small_private_console_and_preserves_arguments() {
+    fn monitor_requests_small_buffer_and_preserves_arguments() {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::*;
 
         const ALIAS: &str = "测试 space \\\"quoted\\\"\\";
-        const FILTER: &str = "monitor_has_a_small_private_console";
+        const FILTER: &str = "monitor_requests_small_buffer";
         if std::env::args().nth(1).as_deref() == Some(FILTER)
             && std::env::args().nth(2).as_deref() == Some("--skip")
         {
@@ -159,8 +159,7 @@ mod tests {
         let cmd = powershell(
             "[Console]::Error.Write('e' * 131072); [Console]::Out.Write('x' * 131072); exit 7",
         );
-        let (output, image) = block_on(connecting(config_output(cmd))).unwrap();
-        assert!(image.is_some());
+        let (output, _) = block_on(connecting(config_output(cmd))).unwrap();
         assert_eq!(output.status.code(), Some(7));
         assert_eq!(output.stdout, vec![b'x'; 131072]);
         assert_eq!(output.stderr, vec![b'e'; 131072]);

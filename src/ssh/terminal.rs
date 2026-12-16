@@ -109,18 +109,17 @@ fn pwsh_on_path() -> Option<PathBuf> {
         .map(|dir| dir.join("pwsh.exe"))
         .find(|exe| {
             // PowerShell 6 also uses pwsh.exe. Probe without opening a console.
-            exe.symlink_metadata().is_ok() && {
-                let _lock = crate::spawn_lock();
-                Command::new(exe)
-                    .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                    .arg("-Version")
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .stdin(std::process::Stdio::null())
-                    .spawn()
-            }
-            .and_then(std::process::Child::wait_with_output)
-            .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"PowerShell 7."))
+            exe.symlink_metadata().is_ok()
+                && crate::process::spawn(
+                    Command::new(exe)
+                        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                        .arg("-Version")
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::piped())
+                        .stdin(std::process::Stdio::null()),
+                )
+                .and_then(std::process::Child::wait_with_output)
+                .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"PowerShell 7."))
         })
 }
 
@@ -153,10 +152,7 @@ pub const AUTO: &str = if cfg!(windows) {
 
 #[cfg(windows)]
 fn auto(alias: &str) -> io::Result<()> {
-    open_with(alias, pwsh_on_path().as_deref(), |command| {
-        let _lock = crate::spawn_lock();
-        async_process::Command::from(command).spawn().map(drop)
-    })
+    open_with(alias, pwsh_on_path().as_deref(), launch)
 }
 
 #[cfg(unix)]
@@ -216,17 +212,21 @@ pub fn check(template: &str) -> Result<(), String> {
     custom(template, "host").map(drop)
 }
 
+fn launch(command: Command) -> io::Result<()> {
+    let mut cmd = async_process::Command::from(command);
+    #[cfg(windows)]
+    return crate::process::spawn_async(&mut cmd).map(drop);
+    #[cfg(unix)]
+    cmd.spawn().map(drop)
+}
+
 /// Open the custom template when it is usable, otherwise the platform default.
 pub fn open(alias: &str, template: Option<&str>) -> io::Result<()> {
     if crate::UI_SMOKE.get().is_some() {
         return Err(io::Error::other("Terminal disabled in UI smoke mode"));
     }
     match template.map(|template| custom(template, alias)) {
-        Some(Ok(command)) => {
-            #[cfg(windows)]
-            let _lock = crate::spawn_lock();
-            async_process::Command::from(command).spawn().map(drop)
-        }
+        Some(Ok(command)) => launch(command),
         _ => auto(alias),
     }
 }
