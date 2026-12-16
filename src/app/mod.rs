@@ -3,11 +3,13 @@ mod sessions;
 use sessions::Sessions;
 
 use gpui_kit::{
-    AppContext, Context, Entity, Focusable, Keystroke, Modifiers, Subscription, Task, Window,
+    AppContext, Bounds, Context, Entity, Focusable, Keystroke, Modifiers, Pixels, Point, Size,
+    Subscription, Task, Window, WindowBounds,
     component::{
         WindowExt,
         input::{InputEvent, InputState},
     },
+    px, size,
 };
 
 use crate::{
@@ -65,6 +67,34 @@ fn settings_shortcut(stroke: &Keystroke) -> bool {
     stroke.key == "," && has_primary_modifier(stroke)
 }
 
+pub const MIN_WINDOW_SIZE: Size<Pixels> = size(px(440.), px(320.));
+
+fn window_state(window: &Window) -> WindowBounds {
+    // Some backends return Windowed restore bounds even while zoomed or fullscreen.
+    if window.is_fullscreen() || window.is_simple_fullscreen() {
+        WindowBounds::Fullscreen(window.bounds())
+    } else if window.is_maximized() {
+        WindowBounds::Maximized(window.bounds())
+    } else {
+        window.window_bounds()
+    }
+}
+
+fn fit_size(
+    saved: Size<Pixels>,
+    origin: Point<Pixels>,
+    work: Bounds<Pixels>,
+) -> Option<Size<Pixels>> {
+    let available = size(work.right() - origin.x, work.bottom() - origin.y);
+    if !work.contains(&origin)
+        || available.width < MIN_WINDOW_SIZE.width
+        || available.height < MIN_WINDOW_SIZE.height
+    {
+        return None;
+    }
+    Some(saved.max(&MIN_WINDOW_SIZE).min(&available))
+}
+
 pub struct Fleetop {
     _shortcut: Subscription,
     pub sessions: Sessions<Task<()>>,
@@ -78,7 +108,12 @@ pub struct Fleetop {
 }
 
 impl Fleetop {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(layout: Layout, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = view.update(cx, |app, _| app.save_window_size(window));
+            true
+        });
         let updates = cx.new(crate::ui::updates::Updates::new);
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| {
@@ -95,6 +130,12 @@ impl Fleetop {
         .detach();
         // No dashboard focus path is guaranteed after dismissing a menu or detail.
         let handle = window.window_handle();
+        // An update can quit the app without a native close request.
+        cx.on_app_quit(move |app, cx| {
+            let _ = handle.update(cx, |_, window, _| app.save_window_size(window));
+            std::future::ready(())
+        })
+        .detach();
         let input = search.clone();
         let view = cx.weak_entity();
         let shortcut = cx.intercept_keystrokes(move |event, window, cx| {
@@ -110,7 +151,7 @@ impl Fleetop {
                         Mode::Cards => Mode::Overview,
                         Mode::Overview => Mode::Cards,
                     };
-                    app.set_mode(mode, cx);
+                    app.set_mode(mode, window, cx);
                 });
             } else if app.read(cx).settings.is_none()
                 && search_shortcut(
@@ -137,12 +178,6 @@ impl Fleetop {
             });
         })
         .detach();
-        let path = crate::UI_SMOKE
-            .get()
-            .cloned()
-            .or_else(dirs::config_dir)
-            .map(|dir| dir.join("Fleetop/layout.json"));
-        let layout = Layout::open(path);
         crate::ui::theme::restyle(&layout, window, cx);
         cx.observe_window_appearance(window, |app, window, cx| {
             if app.layout.theme == crate::settings::Appearance::System {
@@ -163,11 +198,25 @@ impl Fleetop {
         }
     }
 
-    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+    pub fn save_window_size(&mut self, window: &Window) {
+        if self.layout.remember_windowed_size(window_state(window)) {
+            self.layout.save();
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if mode != self.layout.mode {
             self.detail = None;
             self.motion.switched = Some(std::time::Instant::now());
-            self.edit_preferences(|layout| layout.mode = mode, cx);
+            if let Some(saved) = self.layout.switch_mode(mode, window_state(window))
+                && let Some(display) = window.display(cx)
+                && let Some(target) =
+                    fit_size(saved, window.bounds().origin, display.visible_bounds())
+            {
+                window.resize(target);
+            }
+            self.layout.save();
+            cx.notify();
         }
     }
 
@@ -206,6 +255,19 @@ impl Fleetop {
         self.sync_visibility(cx);
         self.layout.save();
         cx.notify();
+    }
+}
+
+#[test]
+fn restore_fits_the_remaining_work_area_on_a_secondary_display() {
+    use gpui_kit::{Bounds, point, px, size};
+    let work = Bounds::new(point(px(-1600.), px(40.)), size(px(1600.), px(960.)));
+    assert_eq!(
+        fit_size(size(px(1200.), px(800.)), point(px(-720.), px(400.)), work),
+        Some(size(px(720.), px(600.)))
+    );
+    for origin in [point(px(-200.), px(400.)), point(px(-900.), px(0.))] {
+        assert_eq!(fit_size(size(px(800.), px(600.)), origin, work), None);
     }
 }
 

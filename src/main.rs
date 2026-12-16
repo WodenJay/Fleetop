@@ -56,13 +56,20 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.on_window_closed(|cx, _| cx.quit()).detach();
+            let path = UI_SMOKE
+                .get()
+                .cloned()
+                .or_else(dirs::config_dir)
+                .map(|dir| dir.join("Fleetop/layout.json"));
+            let layout = settings::Layout::open(path);
+            let initial = layout.window_size().unwrap_or(size(px(1280.), px(800.)));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1280.), px(800.)),
+                    initial.max(&app::MIN_WINDOW_SIZE),
                     cx,
                 ))),
-                window_min_size: Some(size(px(440.), px(320.))),
+                window_min_size: Some(app::MIN_WINDOW_SIZE),
                 app_id: Some("fleetop".into()),
                 #[cfg(target_os = "linux")]
                 icon: Some(
@@ -73,9 +80,9 @@ fn main() {
                 ),
                 ..TitleBar::window_options()
             };
-            let opening = gpui_kit::open_window(options, cx, |window, cx| {
+            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Fleetop");
-                cx.new(|cx| app::Fleetop::new(window, cx))
+                cx.new(|cx| app::Fleetop::new(layout, window, cx))
             });
             cx.spawn(async move |_| {
                 opening.await?;

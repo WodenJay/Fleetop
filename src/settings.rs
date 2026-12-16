@@ -1,4 +1,5 @@
 use crate::model::Snapshot;
+use gpui_kit::{Pixels, Size, WindowBounds};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -26,7 +27,7 @@ pub enum Scale {
     Large,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     #[default]
@@ -73,6 +74,7 @@ pub struct Layout {
     pub theme: Appearance,
     pub scale: Scale,
     pub mode: Mode,
+    window_sizes: HashMap<Mode, Size<Pixels>>,
     pub terminal: Terminal,
     groups: Vec<Group>,
     pins: Vec<String>,
@@ -112,6 +114,24 @@ impl Layout {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
         }
+    }
+
+    pub fn window_size(&self) -> Option<Size<Pixels>> {
+        self.window_sizes.get(&self.mode).copied()
+    }
+
+    pub fn remember_windowed_size(&mut self, bounds: WindowBounds) -> bool {
+        let WindowBounds::Windowed(bounds) = bounds else {
+            return false;
+        };
+        self.window_sizes.insert(self.mode, bounds.size);
+        true
+    }
+
+    pub fn switch_mode(&mut self, mode: Mode, bounds: WindowBounds) -> Option<Size<Pixels>> {
+        let windowed = self.remember_windowed_size(bounds);
+        self.mode = mode;
+        if windowed { self.window_size() } else { None }
     }
 
     pub fn save(&mut self) {
@@ -266,6 +286,43 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::model::Snapshot;
+
+    #[test]
+    fn switching_modes_only_records_and_restores_normal_windows() {
+        use gpui_kit::{Bounds, WindowBounds::*, point, px, size};
+        let mut layout = Layout::default();
+        let cards = Bounds::new(point(px(50.), px(80.)), size(px(900.), px(700.)));
+        let big = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        assert_eq!(layout.switch_mode(Mode::Overview, Windowed(cards)), None);
+        assert_eq!(layout.switch_mode(Mode::Cards, Maximized(big)), None);
+        assert_eq!(layout.mode, Mode::Cards);
+        assert_eq!(layout.switch_mode(Mode::Overview, Fullscreen(big)), None);
+        assert_eq!(layout.window_size(), None);
+        assert_eq!(
+            layout.switch_mode(Mode::Cards, Windowed(big)),
+            Some(cards.size)
+        );
+    }
+
+    #[test]
+    fn older_layouts_remember_each_modes_window_size_independently() {
+        use gpui_kit::{Bounds, px, size};
+        let normal = |size| WindowBounds::Windowed(Bounds::new(Default::default(), size));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        fs::write(&path, r#"{"mode":"overview"}"#).unwrap();
+        let mut layout = Layout::open(Some(path.clone()));
+        assert_eq!(layout.window_size(), None);
+        layout.remember_windowed_size(normal(size(px(640.5), px(480.))));
+        layout.mode = Mode::Cards;
+        assert_eq!(layout.window_size(), None);
+        layout.remember_windowed_size(normal(size(px(900.), px(700.))));
+        layout.save();
+        let mut layout = Layout::open(Some(path));
+        assert_eq!(layout.window_size(), Some(size(px(900.), px(700.))));
+        layout.mode = Mode::Overview;
+        assert_eq!(layout.window_size(), Some(size(px(640.5), px(480.))));
+    }
 
     #[test]
     fn edits_never_overwrite_an_unreadable_layout() {

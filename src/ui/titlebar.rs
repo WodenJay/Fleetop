@@ -79,7 +79,7 @@ impl Fleetop {
                     ))
                     .build(window, cx)
                 })
-                .on_click(cx.listener(move |app, _, _, cx| app.set_mode(mode, cx)))
+                .on_click(cx.listener(move |app, _, window, cx| app.set_mode(mode, window, cx)))
         };
         row()
             .border_1()
@@ -228,6 +228,11 @@ impl Fleetop {
             })
             .child(gear);
         let bar = TitleBar::new()
+            // Linux's custom close button bypasses the native close request.
+            .on_close_window(cx.listener(|app, _, window, _| {
+                app.save_window_size(window);
+                window.remove_window();
+            }))
             .h(dp(50.))
             .bg(rgb(p.title))
             .border_b_1()
