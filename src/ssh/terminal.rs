@@ -45,9 +45,13 @@ pub fn clipboard(alias: &str) -> io::Result<String> {
 
 #[cfg(windows)]
 fn windows_ssh_args(alias: &str) -> String {
-    // Start-Process takes a raw Windows command line. Double backslashes
-    // preceding a quote, including the closing delimiter.
-    let mut args = String::from("-- \"");
+    format!("-- {}", quote_arg(alias))
+}
+
+#[cfg(windows)]
+pub(super) fn quote_arg(alias: &str) -> String {
+    // Double backslashes preceding a quote, including the closing delimiter.
+    let mut args = String::from("\"");
     let mut slashes = 0;
     for c in alias.chars() {
         if c == '"' {
@@ -105,14 +109,18 @@ fn pwsh_on_path() -> Option<PathBuf> {
         .map(|dir| dir.join("pwsh.exe"))
         .find(|exe| {
             // PowerShell 6 also uses pwsh.exe. Probe without opening a console.
-            exe.symlink_metadata().is_ok()
-                && Command::new(exe)
+            exe.symlink_metadata().is_ok() && {
+                let _lock = crate::spawn_lock();
+                Command::new(exe)
                     .creation_flags(0x08000000) // CREATE_NO_WINDOW
                     .arg("-Version")
-                    .output()
-                    .is_ok_and(|out| {
-                        out.status.success() && out.stdout.starts_with(b"PowerShell 7.")
-                    })
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .stdin(std::process::Stdio::null())
+                    .spawn()
+            }
+            .and_then(std::process::Child::wait_with_output)
+            .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"PowerShell 7."))
         })
 }
 
@@ -146,6 +154,7 @@ pub const AUTO: &str = if cfg!(windows) {
 #[cfg(windows)]
 fn auto(alias: &str) -> io::Result<()> {
     open_with(alias, pwsh_on_path().as_deref(), |command| {
+        let _lock = crate::spawn_lock();
         async_process::Command::from(command).spawn().map(drop)
     })
 }
@@ -213,7 +222,11 @@ pub fn open(alias: &str, template: Option<&str>) -> io::Result<()> {
         return Err(io::Error::other("Terminal disabled in UI smoke mode"));
     }
     match template.map(|template| custom(template, alias)) {
-        Some(Ok(command)) => async_process::Command::from(command).spawn().map(drop),
+        Some(Ok(command)) => {
+            #[cfg(windows)]
+            let _lock = crate::spawn_lock();
+            async_process::Command::from(command).spawn().map(drop)
+        }
         _ => auto(alias),
     }
 }

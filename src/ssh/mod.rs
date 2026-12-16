@@ -4,9 +4,9 @@ pub mod terminal;
 mod windows;
 
 use async_io::Timer;
-use async_process::{Child, Command};
+use async_process::Command;
 #[cfg(not(windows))]
-use async_process::{ChildStderr, ChildStdin, ChildStdout};
+use async_process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use futures_lite::{AsyncRead, AsyncReadExt, AsyncWriteExt, future};
 use std::{io, pin::pin, time::Duration};
 #[cfg(windows)]
@@ -82,7 +82,10 @@ async fn connecting<T>(work: impl Future<Output = io::Result<T>>) -> io::Result<
 }
 
 struct Monitor {
+    #[cfg(not(windows))]
     _child: Child,
+    #[cfg(windows)]
+    _child: windows::MonitorChild,
     input: ChildStdin,
     output: ChildStdout,
     stderr: ChildStderr,
@@ -114,7 +117,11 @@ pub async fn run(
     script: &str,
     consume: impl AsyncFnOnce(String, ChildStdout) -> io::Result<()>,
 ) -> io::Result<()> {
-    let config = connecting(config_output(command(alias, true))).await?;
+    let resolved = connecting(config_output(command(alias, true))).await?;
+    #[cfg(windows)]
+    let (config, image) = resolved;
+    #[cfg(not(windows))]
+    let config = resolved;
     if !config.status.success() {
         return Err(io::Error::other(
             String::from_utf8_lossy(&config.stderr).trim(),
@@ -122,7 +129,11 @@ pub async fn run(
     }
     let user = login(&config.stdout)?;
     drop(config); // Don't retain ssh -G output for the lifetime of the session.
-    let mut monitor = spawn_monitor(command(alias, false))?;
+    let mut monitor = spawn_monitor(
+        command(alias, false),
+        #[cfg(windows)]
+        image,
+    )?;
     with_diagnostics(monitor.stderr, async move {
         connecting(async move {
             monitor
