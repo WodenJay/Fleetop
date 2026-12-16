@@ -3,7 +3,7 @@ use gpui_kit::{component::menu::ContextMenuExt, prelude::*, *};
 use super::{
     dp,
     gpu_cell::{self, cell},
-    layout::{HeightKey, basis, columns, height_key, usage_can_wrap},
+    layout::{HeightKey, basis, columns, height_key},
     organize,
 };
 use crate::{
@@ -12,6 +12,10 @@ use crate::{
     ui::metrics::{memory, percent, ram_bar},
     ui::{MONO, dot, palette, row, status, status_dot},
 };
+
+const CARD_GAP: f32 = 10.;
+const CARD_PADDING: f32 = 12.;
+const CARD_LINE: f32 = 16.;
 
 pub(super) enum Placement {
     Natural,
@@ -39,7 +43,7 @@ fn sizing<T: Styled>(item: T, count: usize, width: f32) -> T {
 #[derive(Default)]
 pub(super) struct Heights {
     cards: std::collections::HashMap<HeightKey, Pixels>,
-    chips: gpu_cell::ChipWidths,
+    cells: gpu_cell::Measurements,
 }
 
 impl Heights {
@@ -56,24 +60,7 @@ impl Heights {
         let overview = app.layout.mode == crate::settings::Mode::Overview;
         let count = host.gpus.len();
         let subtitle = subtitle(host, app.layout.display_name(&host.alias));
-        let Some(key) = height_key(host, width, overview, subtitle) else {
-            return card(host, width, Placement::Natural, app, cx).into_any_element();
-        };
-        let index = self.cards.len();
-        let height = *self.cards.entry(key).or_insert_with(|| {
-            div()
-                .id(("measure-card", index))
-                .w(dp(width))
-                .text_size(dp(13.))
-                .child(card(host, width, Placement::Measure(key), app, cx))
-                .into_any_element()
-                .layout_as_root(
-                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
-                    window,
-                    cx,
-                )
-                .height
-        });
+        let key = height_key(host, width, app.layout.mode, subtitle);
         let entity = cx.entity();
         let alias = host.alias.clone();
         let detail = app.detail.as_ref().is_some_and(|d| d.alias == alias);
@@ -100,19 +87,44 @@ impl Heights {
                 }
             },
         );
+        if key == HeightKey::OverviewMessage {
+            return div()
+                .relative()
+                .min_w_0()
+                .child(super::overview::measure_message(host, palette(cx)))
+                .child(slot.absolute().inset_0())
+                .into_any_element();
+        }
+        let index = self.cards.len();
+        let height = *self.cards.entry(key).or_insert_with(|| {
+            div()
+                .id(("measure-card", index))
+                .w(dp(width))
+                .text_size(dp(13.))
+                .child(card(host, width, Placement::Measure(key), app, cx))
+                .into_any_element()
+                .layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                )
+                .height
+        });
         if overview {
             return slot.min_h(height).min_w_0().into_any_element();
         }
-        if key == HeightKey::Connecting {
-            return sizing(slot.min_h(height), count, width).into_any_element();
-        }
         let p = palette(cx);
-        let message = status(host, p);
-        if key == HeightKey::VariableGrid || message.is_some() {
+        let message = if key.separate_status() {
+            status(host, p)
+        } else {
+            None
+        };
+        let variable_grid = key.separate_grid();
+        if variable_grid.is_some() || message.is_some() {
             // The cached frame already includes the gap between header and body.
             // Only a nonempty metrics row needs another gap before the next item.
             let gap = if host.last_seen.is_some() {
-                dp(10.)
+                dp(CARD_GAP)
             } else {
                 dp(0.)
             };
@@ -120,20 +132,19 @@ impl Heights {
                 .invisible()
                 .border_l_1()
                 .border_r_1()
-                .px(dp(12.))
+                .px(dp(CARD_PADDING))
                 .pt(height + window.pixel_snap(gap.to_pixels(window.rem_size())))
                 .flex()
                 .flex_col()
-                .gap(dp(10.))
-                .line_height(dp(16.))
+                .gap(dp(CARD_GAP))
+                .line_height(dp(CARD_LINE))
                 .children(message)
-                .when(key == HeightKey::VariableGrid, |body| {
-                    let wrap = usage_can_wrap(host, width);
+                .when_some(variable_grid, |body, wrap| {
                     body.child(
                         grid(columns(count, width)).children(
                             app.motion
                                 .gpus(host)
-                                .map(|gpu| self.chips.measure(gpu, wrap, p, window, cx)),
+                                .map(|gpu| self.cells.measure_cell(gpu, wrap, p, window, cx)),
                         ),
                     )
                 });
@@ -302,16 +313,17 @@ pub(super) fn card(
         .id("host-body")
         .flex()
         .flex_col()
-        .gap(dp(10.))
+        .gap(dp(CARD_GAP))
         .when(
-            !matches!(placement, Placement::Measure(key) if key != HeightKey::Connecting),
+            !matches!(placement, Placement::Measure(key) if key.separate_status()),
             |body| body.children(status(host, p)),
         )
         .when(host.last_seen.is_some(), |body| {
             body.child(metrics.opacity(if host.live() { 1. } else { 0.5 }))
         })
         .when(
-            count > 0 && !matches!(placement, Placement::Measure(HeightKey::VariableGrid)),
+            count > 0
+                && !matches!(placement, Placement::Measure(key) if key.separate_grid().is_some()),
             |body| {
                 body.child(
                     grid(cols)
@@ -324,9 +336,9 @@ pub(super) fn card(
         .flex()
         .flex_col()
         .when(!fill, |c| sizing(c, count, width))
-        .line_height(dp(16.))
-        .gap(dp(10.))
-        .p(dp(12.))
+        .line_height(dp(CARD_LINE))
+        .gap(dp(CARD_GAP))
+        .p(dp(CARD_PADDING))
         .rounded(dp(14.))
         .child(header)
         .child(body);

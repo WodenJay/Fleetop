@@ -1,4 +1,4 @@
-use crate::model::Snapshot;
+use crate::{model::Snapshot, settings::Mode};
 
 pub fn columns(devices: usize, container_width: f32) -> usize {
     match devices {
@@ -13,47 +13,56 @@ pub(super) fn basis(count: usize, width: f32) -> f32 {
     92. * cols as f32 + 6. * (cols - 1) as f32 + 26.
 }
 
-pub(super) fn usage_can_wrap(host: &Snapshot, width: f32) -> bool {
-    width < basis(host.gpus.len(), width) || host.gpus.iter().any(|gpu| gpu.index >= 10)
-}
-
 // Only the invariant part of a card is shared within a dashboard frame.
 // Status text and wrapping grids need the width that flex assigns each host.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum HeightKey {
     Connecting,
-    Shared(usize),
-    VariableGrid,
+    OverviewRows(usize),
+    OverviewMessage,
+    Devices(usize),
+    VariableGrid { wrap_usage: bool },
     Empty { subtitle: bool, metrics: bool },
 }
 
-pub(super) fn height_key(
-    host: &Snapshot,
-    width: f32,
-    overview: bool,
-    subtitle: bool,
-) -> Option<HeightKey> {
+impl HeightKey {
+    pub(super) fn separate_status(self) -> bool {
+        !matches!(self, Self::Connecting | Self::OverviewRows(_))
+    }
+
+    pub(super) fn separate_grid(self) -> Option<bool> {
+        match self {
+            Self::VariableGrid { wrap_usage } => Some(wrap_usage),
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn height_key(host: &Snapshot, width: f32, mode: Mode, subtitle: bool) -> HeightKey {
     let count = host.gpus.len();
     if count == 0
-        && (overview || !subtitle)
+        && (mode == Mode::Overview || !subtitle)
         && host.last_seen.is_none()
         && host.failure.is_none()
         && host.gpu_issue.is_none()
     {
-        return Some(HeightKey::Connecting);
+        return HeightKey::Connecting;
     }
-    if overview {
-        return (count > 0).then_some(HeightKey::Shared(
-            count.div_ceil(usize::from(super::overview::GPU_COLUMNS)),
-        ));
+    if mode == Mode::Overview {
+        // The fixed Unreachable label can share a height. Driver messages can wrap.
+        if count == 0 && host.failure.is_none() {
+            return HeightKey::OverviewMessage;
+        }
+        return HeightKey::OverviewRows(count.div_ceil(usize::from(super::overview::GPU_COLUMNS)));
     }
     if count == 0 {
-        return Some(HeightKey::Empty {
+        return HeightKey::Empty {
             subtitle,
             metrics: host.last_seen.is_some(),
-        });
+        };
     }
-    if usage_can_wrap(host, width)
+    let wrap_usage = width < basis(count, width) || host.gpus.iter().any(|gpu| gpu.index >= 10);
+    if wrap_usage
         || host.gpus.iter().any(|gpu| {
             gpu.mig_enabled
                 || gpu
@@ -62,34 +71,37 @@ pub(super) fn height_key(
                     .is_some_and(|owners| owners.len() > 1)
         })
     {
-        return Some(HeightKey::VariableGrid);
+        return HeightKey::VariableGrid { wrap_usage };
     }
-    Some(HeightKey::Shared(count))
+    HeightKey::Devices(count)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn cards(host: &Snapshot) -> HeightKey {
-        height_key(host, 1200., false, true).unwrap()
+    fn cards_height_key(host: &Snapshot) -> HeightKey {
+        height_key(host, 1200., Mode::Cards, true)
     }
 
     #[test]
     fn stale_devices_keep_their_shared_height_below_the_error() {
         let mut host = crate::test_support::training();
         host.gpus[0].mig_enabled = false;
-        let online = cards(&host);
+        let online = cards_height_key(&host);
         host.fail("connection closed by remote host".into());
-        assert_eq!(cards(&host), online);
+        let stale = cards_height_key(&host);
+        assert_eq!(stale, online);
+        assert!(stale.separate_status());
     }
 
     #[test]
     fn wrapping_cells_share_only_the_header_and_metrics() {
         let mut host = crate::test_support::training();
-        assert_eq!(cards(&host), HeightKey::VariableGrid);
+        let mig = cards_height_key(&host);
+        assert_eq!(mig.separate_grid(), Some(false));
         host.gpus[0].mig_enabled = false;
-        assert_eq!(cards(&host), HeightKey::Shared(2));
+        assert_eq!(cards_height_key(&host), HeightKey::Devices(2));
         host.gpus[0]
             .allocations
             .as_mut()
@@ -98,54 +110,58 @@ mod tests {
                 user: "training-team-02".into(),
                 mib: 100,
             });
-        assert_eq!(cards(&host), HeightKey::VariableGrid);
+        assert_eq!(cards_height_key(&host), mig);
         host.fail("offline".into());
-        assert_eq!(cards(&host), HeightKey::VariableGrid);
+        assert_eq!(cards_height_key(&host), mig);
         assert_eq!(
-            height_key(&host, 1200., true, true),
-            Some(HeightKey::Shared(1))
+            height_key(&host, 1200., Mode::Overview, true),
+            HeightKey::OverviewRows(1)
         );
     }
 
     #[test]
-    fn narrow_grids_keep_numeric_labels_in_layout() {
-        let host = crate::test_support::training();
-        assert!(!usage_can_wrap(&host, 1200.));
-        assert!(usage_can_wrap(&host, 180.));
-    }
-
-    #[test]
-    fn long_gpu_labels_use_their_assigned_card_width() {
+    fn narrow_grids_and_long_gpu_labels_keep_numeric_text_in_layout() {
         let mut host = crate::test_support::training();
         host.gpus[0].mig_enabled = false;
-        host.gpus[0].index = 123;
-        assert_eq!(cards(&host), HeightKey::VariableGrid);
-    }
-
-    #[test]
-    fn only_an_unrenamed_initial_connection_has_a_uniform_placeholder() {
-        let mut host = Snapshot::default();
         assert_eq!(
-            height_key(&host, 1200., false, false),
-            Some(HeightKey::Connecting)
+            height_key(&host, 180., Mode::Cards, true).separate_grid(),
+            Some(true)
         );
-        host.fail("permission denied".into());
-        assert_ne!(
-            height_key(&host, 1200., false, false),
-            Some(HeightKey::Connecting)
-        );
+        host.gpus[0].index = 123;
+        assert_eq!(cards_height_key(&host).separate_grid(), Some(true));
     }
 
     #[test]
     fn connecting_hosts_share_only_matching_headers_and_metrics() {
         let mut host = Snapshot::default();
-        let connecting = cards(&host);
-        assert_ne!(Some(connecting), height_key(&host, 1200., false, false));
+        assert_eq!(
+            height_key(&host, 1200., Mode::Cards, false),
+            HeightKey::Connecting
+        );
+        let renamed = cards_height_key(&host);
+        assert_ne!(renamed, HeightKey::Connecting);
         host.fail("SSH setup timed out".into());
-        assert_eq!(cards(&host), connecting);
-        assert!(height_key(&host, 1200., true, false).is_none());
+        assert_eq!(cards_height_key(&host), renamed);
+        assert!(height_key(&host, 1200., Mode::Cards, false).separate_status());
         host.last_seen = Some(time::OffsetDateTime::UNIX_EPOCH);
-        assert_ne!(cards(&host), connecting);
+        assert_ne!(cards_height_key(&host), renamed);
+    }
+
+    #[test]
+    fn empty_overview_measures_only_wrapping_messages() {
+        let mut host = Snapshot {
+            gpu_issue: Some(crate::model::GpuIssue::Driver),
+            ..Default::default()
+        };
+        assert_eq!(
+            height_key(&host, 1200., Mode::Overview, false),
+            HeightKey::OverviewMessage
+        );
+        host.fail("offline".into());
+        assert_eq!(
+            height_key(&host, 1200., Mode::Overview, false),
+            HeightKey::OverviewRows(0)
+        );
     }
 
     #[test]

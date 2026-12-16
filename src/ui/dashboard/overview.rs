@@ -106,6 +106,22 @@ fn slot(
         })
 }
 
+const HEADER_HEIGHT: f32 = 20.;
+
+fn frame<T: Styled>(card: T) -> T {
+    card.min_w_0().pt(dp(10.)).px(dp(12.)).pb(dp(12.))
+}
+
+fn body() -> Div {
+    div().mt(dp(7.)).min_h(dp(21.))
+}
+
+pub(super) fn measure_message(host: &Snapshot, p: Colors) -> Div {
+    frame(div().invisible().border_1())
+        .child(div().h(dp(HEADER_HEIGHT)))
+        .child(body().children(status(host, p)))
+}
+
 pub(super) fn card(
     card: Stateful<Div>,
     host: &Snapshot,
@@ -133,7 +149,7 @@ pub(super) fn card(
             name.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         });
     let header = row()
-        .h(dp(20.))
+        .h(dp(HEADER_HEIGHT))
         .gap(dp(7.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(if live && free > 0 { p.text } else { p.muted }))
@@ -151,7 +167,7 @@ pub(super) fn card(
                 "stale".into()
             }))
         });
-    let body = div().mt(dp(7.)).min_h(dp(21.));
+    let body = body();
     let body = if !empty {
         body.mx(dp(-4.))
             .grid()
@@ -165,12 +181,8 @@ pub(super) fn card(
     } else {
         body.children(status(host, p))
     };
-    card.group("overview-card")
-        .min_w_0()
+    frame(card.group("overview-card"))
         .rounded(dp(12.))
-        .pt(dp(10.))
-        .px(dp(12.))
-        .pb(dp(12.))
         .child(header)
         .child(body)
 }
