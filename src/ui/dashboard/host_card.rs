@@ -1,6 +1,11 @@
 use gpui_kit::{component::menu::ContextMenuExt, prelude::*, *};
 
-use super::{dp, gpu_cell::cell, layout::columns, organize};
+use super::{
+    dp,
+    gpu_cell::{self, cell},
+    layout::{HeightKey, basis, columns, height_key, usage_can_wrap},
+    organize,
+};
 use crate::{
     app::Fleetop,
     model::Snapshot,
@@ -10,6 +15,7 @@ use crate::{
 
 pub(super) enum Placement {
     Natural,
+    Measure(HeightKey),
     Slot,
     Floating,
 }
@@ -18,12 +24,12 @@ fn subtitle(host: &Snapshot, name: &str) -> bool {
     !host.gpus.is_empty() || name != host.alias
 }
 
-fn basis(cols: usize) -> f32 {
-    92. * cols as f32 + 6. * (cols - 1) as f32 + 26.
+fn grid(cols: usize) -> Div {
+    div().grid().grid_cols(cols as u16).gap(dp(6.))
 }
 
 fn sizing<T: Styled>(item: T, count: usize, width: f32) -> T {
-    let basis = basis(columns(count, width));
+    let basis = basis(count, width);
     item.flex_grow(count as f32)
         .flex_basis(dp(basis))
         .min_w(dp(width.min(272.)))
@@ -31,7 +37,10 @@ fn sizing<T: Styled>(item: T, count: usize, width: f32) -> T {
 }
 
 #[derive(Default)]
-pub(super) struct Heights(std::collections::HashMap<usize, Pixels>);
+pub(super) struct Heights {
+    cards: std::collections::HashMap<HeightKey, Pixels>,
+    chips: gpu_cell::ChipWidths,
+}
 
 impl Heights {
     // Let GPUI wrap and stretch every slot. Only build its controls once the
@@ -45,23 +54,18 @@ impl Heights {
         cx: &mut Context<Fleetop>,
     ) -> AnyElement {
         let overview = app.layout.mode == crate::settings::Mode::Overview;
-        // A renamed connecting card adds a second title line. GPUs on very
-        // narrow cards can wrap even their numeric labels.
         let count = host.gpus.len();
-        let key = super::layout::height_key(host, overview).filter(|_| {
-            overview
-                || (width >= basis(columns(count, width))
-                    && (count > 0 || !subtitle(host, app.layout.display_name(&host.alias))))
-        });
-        let Some(key) = key else {
+        let subtitle = subtitle(host, app.layout.display_name(&host.alias));
+        let Some(key) = height_key(host, width, overview, subtitle) else {
             return card(host, width, Placement::Natural, app, cx).into_any_element();
         };
-        let height = *self.0.entry(key).or_insert_with(|| {
+        let index = self.cards.len();
+        let height = *self.cards.entry(key).or_insert_with(|| {
             div()
-                .id(("measure-card", key))
+                .id(("measure-card", index))
                 .w(dp(width))
                 .text_size(dp(13.))
-                .child(card(host, width, Placement::Natural, app, cx))
+                .child(card(host, width, Placement::Measure(key), app, cx))
                 .into_any_element()
                 .layout_as_root(
                     size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
@@ -95,14 +99,51 @@ impl Heights {
                     child.paint(window, cx);
                 }
             },
-        )
-        .min_h(height);
+        );
         if overview {
-            slot.min_w_0()
-        } else {
-            sizing(slot, host.gpus.len(), width)
+            return slot.min_h(height).min_w_0().into_any_element();
         }
-        .into_any_element()
+        if key == HeightKey::Connecting {
+            return sizing(slot.min_h(height), count, width).into_any_element();
+        }
+        let p = palette(cx);
+        let message = status(host, p);
+        if key == HeightKey::VariableGrid || message.is_some() {
+            // The cached frame already includes the gap between header and body.
+            // Only a nonempty metrics row needs another gap before the next item.
+            let gap = if host.last_seen.is_some() {
+                dp(10.)
+            } else {
+                dp(0.)
+            };
+            let measure = div()
+                .invisible()
+                .border_l_1()
+                .border_r_1()
+                .px(dp(12.))
+                .pt(height + window.pixel_snap(gap.to_pixels(window.rem_size())))
+                .flex()
+                .flex_col()
+                .gap(dp(10.))
+                .line_height(dp(16.))
+                .children(message)
+                .when(key == HeightKey::VariableGrid, |body| {
+                    let wrap = usage_can_wrap(host, width);
+                    body.child(
+                        grid(columns(count, width)).children(
+                            app.motion
+                                .gpus(host)
+                                .map(|gpu| self.chips.measure(gpu, wrap, p, window, cx)),
+                        ),
+                    )
+                });
+            let frame = div()
+                .relative()
+                .child(measure)
+                .child(slot.absolute().inset_0());
+            return sizing(frame, count, width).into_any_element();
+        }
+        sizing(slot.min_h(height), count, width).into_any_element()
     }
 }
 
@@ -137,7 +178,7 @@ pub(super) fn card(
     let grab = bounds.clone();
     let key = alias.clone();
     let draggable = host.failure.is_none() && !matches!(placement, Placement::Floating);
-    let fill = !matches!(placement, Placement::Natural);
+    let fill = matches!(placement, Placement::Slot | Placement::Floating);
     let card = card
         .cursor_pointer()
         .capture_any_mouse_down(cx.listener(move |app, e: &MouseDownEvent, _, cx| {
@@ -262,20 +303,23 @@ pub(super) fn card(
         .flex()
         .flex_col()
         .gap(dp(10.))
-        .children(status(host, p))
+        .when(
+            !matches!(placement, Placement::Measure(key) if key != HeightKey::Connecting),
+            |body| body.children(status(host, p)),
+        )
         .when(host.last_seen.is_some(), |body| {
             body.child(metrics.opacity(if host.live() { 1. } else { 0.5 }))
         })
-        .when(count > 0, |body| {
-            body.child(
-                div()
-                    .opacity(if host.live() { 1. } else { 0.5 })
-                    .grid()
-                    .grid_cols(cols as u16)
-                    .gap(dp(6.))
-                    .children(app.motion.gpus(host).map(|gpu| cell(gpu, p))),
-            )
-        });
+        .when(
+            count > 0 && !matches!(placement, Placement::Measure(HeightKey::VariableGrid)),
+            |body| {
+                body.child(
+                    grid(cols)
+                        .opacity(if host.live() { 1. } else { 0.5 })
+                        .children(app.motion.gpus(host).map(|gpu| cell(gpu, p))),
+                )
+            },
+        );
     let card = card
         .flex()
         .flex_col()
