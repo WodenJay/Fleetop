@@ -64,7 +64,7 @@ impl Fleetop {
                 .rounded(dp(6.))
                 .text_size(dp(12.))
                 .text_color(ink)
-                .when(selected, |s| s.bg(rgb(p.line)))
+                .when(selected, |s| s.bg(rgb(p.highlight)))
                 .hover(move |s| s.text_color(rgb(p.text)))
                 .child(icon)
                 .when(labels, |s| s.child(label))

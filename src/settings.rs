@@ -21,8 +21,6 @@ pub const UNREACHABLE: &str = "Unreachable";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Appearance {
-    #[default]
-    FleetopDark,
     FleetopLight,
     CatppuccinLatte,
     CatppuccinMocha,
@@ -37,6 +35,9 @@ pub enum Appearance {
     TokyoNight,
     VsCodeDarkModern,
     VsCodeLightModern,
+    #[default]
+    #[serde(other)]
+    FleetopDark,
 }
 
 impl Appearance {
@@ -413,6 +414,14 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(json.get("path").is_none() && json.get("error").is_none());
         assert_eq!(Layout::open(Some(path)).display_name("lab"), "Training");
+    }
+
+    #[test]
+    fn unknown_theme_does_not_disable_other_preferences() {
+        let layout: Layout =
+            serde_json::from_str(r#"{"theme":"unknown","scale":"large"}"#).unwrap();
+        assert_eq!(layout.theme, Appearance::FleetopDark);
+        assert_eq!(layout.scale, Scale::Large);
     }
 
     #[test]

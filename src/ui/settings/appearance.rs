@@ -26,7 +26,18 @@ pub(super) struct Picker {
 impl Picker {
     fn open(&mut self, saved: Appearance) {
         self.highlighted = Appearance::ALL.iter().position(|&theme| theme == saved);
-        self.step(0);
+        if let Some(i) = self.highlighted {
+            self.scroll.scroll_to_item(i);
+        }
+    }
+
+    fn highlight(&mut self, i: usize) -> bool {
+        let Some(current) = &mut self.highlighted else {
+            return false;
+        };
+        let changed = *current != i;
+        *current = i;
+        changed
     }
 
     fn step(&mut self, delta: isize) {
@@ -160,7 +171,7 @@ fn dropdown(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
                     div()
                         .id("theme-list")
                         .w(dp(258.))
-                        .max_h((window.viewport_size().height * 0.55).min(px(440.)))
+                        .max_h((window.viewport_size().height * 0.58).min(px(540.)))
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
                         .children(Appearance::ALL.into_iter().enumerate().map(|(i, theme)| {
@@ -190,15 +201,14 @@ fn dropdown(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
                                         },
                                     ),
                                 ))
-                                .on_mouse_move(move |_, window, cx| {
+                                .on_hover(move |inside, window, cx| {
+                                    if !inside {
+                                        return;
+                                    }
                                     let _ = hover.update(cx, |app, cx| {
                                         if let Some(panel) = &mut app.settings
-                                            && panel
-                                                .picker
-                                                .highlighted
-                                                .is_some_and(|current| current != i)
+                                            && panel.picker.highlight(i)
                                         {
-                                            panel.picker.highlighted = Some(i);
                                             app.preview(window, cx);
                                         }
                                     });
@@ -206,7 +216,7 @@ fn dropdown(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
                                 .on_click(move |_, window, cx| {
                                     let _ = click.update(cx, |app, cx| {
                                         if let Some(panel) = &mut app.settings {
-                                            panel.picker.highlighted = Some(i);
+                                            panel.picker.highlight(i);
                                             app.close_picker(true, window, cx);
                                         }
                                     });

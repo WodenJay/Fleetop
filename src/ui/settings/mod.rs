@@ -127,7 +127,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
                         .small()
                         .when_some(icon, |button, icon| button.icon(Icon::new(icon)))
                         .label(label)
-                        .when(value == current, |button| button.bg(rgb(p.line)))
+                        .when(value == current, |button| button.bg(rgb(p.highlight)))
                         .on_click(move |_, window, cx| select(value, window, cx))
                 }),
         )

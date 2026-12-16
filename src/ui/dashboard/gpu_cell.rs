@@ -17,7 +17,7 @@ fn chip(owner: &Allocation, login: &str, p: Colors) -> Div {
         .rounded_full()
         .max_w_full()
         .when(mine, |c| c.flex_shrink_0())
-        .bg(rgb(if mine { p.mine } else { p.line }))
+        .bg(rgb(if mine { p.mine } else { p.highlight }))
         .text_color(rgb(if mine { p.ink } else { tint }))
         .when(!mine, |c| c.child(dot(tint)))
         .child(div().truncate().child(if mine {

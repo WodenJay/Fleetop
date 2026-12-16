@@ -27,19 +27,9 @@ pub(super) fn scale(window: &Window) -> f32 {
 pub(crate) fn restyle(layout: &Layout, window: &mut Window, cx: &mut App) {
     let target = layout.theme.palette();
     if !cx.has_global::<Fade>() {
-        cx.set_global(Fade::new(target, Instant::now()));
+        cx.set_global(Fade::new(target));
     }
     apply(layout.theme, layout.scale, window, cx);
-}
-
-impl Scale {
-    fn apply(self, cx: &mut App) {
-        let factor = self.factor();
-        Theme::update(cx, |theme| {
-            theme.font_size = px(REM * factor);
-            theme.mono_font_size = px(MONO * factor);
-        });
-    }
 }
 
 impl Appearance {
@@ -61,15 +51,24 @@ pub(super) fn apply(theme: Appearance, scale: Scale, window: &mut Window, cx: &m
     if Theme::global(cx).mode != theme.mode() {
         Theme::change(theme.mode(), Some(window), cx);
     }
-    scale.apply(cx);
     let fade = cx.global_mut::<Fade>();
-    let running = fade.current != fade.target;
+    let running = fade.started.is_some();
     fade.retarget(theme.palette(), Instant::now());
-    let colors = fade.current.widgets();
-    if !running && fade.current != fade.target {
+    if !running && fade.started.is_some() {
         window.on_next_frame(frame);
     }
-    Theme::update(cx, |theme| theme.colors = colors);
+    publish(Some(scale), cx);
+}
+
+fn publish(scale: Option<Scale>, cx: &mut App) {
+    let colors = palette(cx).widgets();
+    Theme::update(cx, |theme| {
+        theme.colors = colors;
+        if let Some(scale) = scale {
+            theme.font_size = px(REM * scale.factor());
+            theme.mono_font_size = px(MONO * scale.factor());
+        }
+    });
 }
 
 fn frame(window: &mut Window, cx: &mut App) {
@@ -77,8 +76,7 @@ fn frame(window: &mut Window, cx: &mut App) {
     if fade.advance(Instant::now()) {
         window.on_next_frame(frame);
     }
-    let colors = fade.current.widgets();
-    Theme::update(cx, |theme| theme.colors = colors);
+    publish(None, cx);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,7 +140,7 @@ const LIGHT: Palette = Palette {
 #[test]
 fn fade_retargets_from_the_last_frame() {
     let now = Instant::now();
-    let mut fade = Fade::new(DARK, now);
+    let mut fade = Fade::new(DARK);
     fade.retarget(LIGHT, now);
     let halfway = now + Duration::from_millis(100);
     fade.advance(halfway);
@@ -159,16 +157,16 @@ struct Fade {
     current: Palette,
     from: Palette,
     target: Palette,
-    started: Instant,
+    started: Option<Instant>,
 }
 
 impl Fade {
-    fn new(current: Palette, started: Instant) -> Self {
+    fn new(current: Palette) -> Self {
         Self {
             current,
             from: current,
             target: current,
-            started,
+            started: None,
         }
     }
 
@@ -176,14 +174,18 @@ impl Fade {
         if self.target != target {
             self.from = self.current;
             self.target = target;
-            self.started = now;
+            self.started = Some(now);
         }
     }
 
     fn advance(&mut self, now: Instant) -> bool {
-        let t = now.duration_since(self.started).as_secs_f32()
-            / Duration::from_millis(200).as_secs_f32();
+        let Some(started) = self.started else {
+            return false;
+        };
+        let t =
+            now.duration_since(started).as_secs_f32() / Duration::from_millis(200).as_secs_f32();
         if t >= 1. {
+            self.started = None;
             self.current = self.target;
             return false;
         }

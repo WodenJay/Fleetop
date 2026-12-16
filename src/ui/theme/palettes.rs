@@ -121,8 +121,8 @@ impl Appearance {
             },
             Self::Nord => Palette {
                 bg: 0x2e3440,
-                title: 0x242933,
-                panel: 0x292e39,
+                title: 0x2e3440,
+                panel: 0x3b4252,
                 raised: 0x3b4252,
                 line: 0x434c5e,
                 hover: 0x4c566a,
@@ -292,6 +292,12 @@ mod tests {
                 }
             }
             check(p.ink, p.mine);
+            for (i, color) in p.users.iter().enumerate() {
+                assert!(
+                    !p.users[..i].contains(color),
+                    "{theme:?}: duplicate user color"
+                );
+            }
         }
     }
 }

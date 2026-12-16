@@ -97,7 +97,7 @@ impl Fleetop {
                 r.child(
                     div()
                         .rounded_full()
-                        .bg(rgb(p.line))
+                        .bg(rgb(p.highlight))
                         .px(dp(9.))
                         .child(format!("{}  × {}", gpu.model, host.gpus.len())),
                 )
@@ -227,7 +227,7 @@ fn user(name: &str, login: &str, p: Colors) -> Div {
         .text_size(dp(11.))
         .rounded_full()
         .px(dp(5.))
-        .bg(rgb(p.line))
+        .bg(rgb(p.highlight))
         .text_color(rgb(tint))
         .when(name == login, |c| c.border_1().border_color(rgb(p.mine)))
         .child(dot(tint))
