@@ -6,9 +6,61 @@ pub fn columns(devices: usize, container_width: f32) -> usize {
     }
 }
 
+// Within one dashboard frame the width, mode and scale are fixed. A single
+// owner chip truncates; multiple owners, MIG labels and errors can wrap.
+pub(super) fn height_key(host: &crate::model::Snapshot, overview: bool) -> Option<usize> {
+    let count = host.gpus.len();
+    if count == 0 {
+        return (host.last_seen.is_none() && host.failure.is_none() && host.gpu_issue.is_none())
+            .then_some(0);
+    }
+    if overview {
+        return Some(count.div_ceil(8));
+    }
+    (host.live()
+        && host.gpu_issue.is_none()
+        && host.gpus.iter().all(|gpu| {
+            !gpu.mig_enabled
+                && gpu
+                    .allocations
+                    .as_ref()
+                    .is_none_or(|owners| owners.len() <= 1)
+        }))
+    .then_some(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connecting_hosts_can_share_a_slot_until_an_error_arrives() {
+        let mut host = crate::model::Snapshot::default();
+        assert!(height_key(&host, false).is_some());
+        host.fail("SSH setup timed out".into());
+        assert!(height_key(&host, false).is_none());
+    }
+
+    #[test]
+    fn only_share_heights_when_contents_cannot_wrap() {
+        let mut host = crate::test_support::training();
+        assert!(height_key(&host, true).is_some());
+        assert!(height_key(&host, false).is_none()); // MIG label
+        host.gpus[0].mig_enabled = false;
+        assert!(height_key(&host, false).is_some());
+        host.gpus[0]
+            .allocations
+            .as_mut()
+            .unwrap()
+            .push(crate::model::Allocation {
+                user: "another".into(),
+                mib: 1,
+            });
+        assert!(height_key(&host, false).is_none());
+        assert!(height_key(&host, true).is_some());
+        host.fail("a long SSH error".into());
+        assert!(height_key(&host, false).is_none());
+    }
 
     #[test]
     fn columns_follow_the_card_container_not_the_window() {

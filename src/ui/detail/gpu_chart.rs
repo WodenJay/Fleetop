@@ -80,8 +80,8 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
         .when(mine, |d| d.border_color(rgb(p.mine)).bg(rgb(p.highlight)))
         .child(title)
         .child(div().h(dp(76.)).child(chart::chart(
-            &gpu.utilization_history,
-            Some(&gpu.memory_history),
+            &view.observed.utilization_history,
+            Some(&view.observed.memory_history),
             tint,
         )))
         .child(

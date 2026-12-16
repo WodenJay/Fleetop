@@ -10,7 +10,7 @@ use semver::Version;
 use serde::Deserialize;
 use std::{
     fs,
-    io::Read,
+    io::{Read, Seek, Write},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -115,7 +115,7 @@ fn authenticate(key: &[u8], sums: &[u8], sig: &[u8], name: &str) -> Result<Strin
         .context("No signed update for this version and platform")
 }
 
-pub struct Verified(Vec<u8>);
+pub struct Verified(fs::File);
 
 pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verified> {
     ensure!(DISTRIBUTION, "Use Cargo to update this installation");
@@ -132,9 +132,20 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verifi
     get("SHA256SUMS")?.take(16384).read_to_end(&mut sums)?;
     get("SHA256SUMS.sig")?.take(65).read_to_end(&mut sig)?;
     let expected = authenticate(include_bytes!("public.key"), &sums, &sig, &name)?;
-    let mut response = get(&name)?;
+    let response = get(&name)?;
     let total = response.content_length();
-    let mut package = Vec::new();
+    receive(response, &expected, total, progress)
+}
+
+fn receive(
+    mut response: impl Read,
+    expected: &str,
+    total: Option<u64>,
+    progress: impl Fn(u64, Option<u64>),
+) -> Result<Verified> {
+    // Keep the same anonymous file open through verification and staging.
+    let mut package = tempfile::tempfile()?;
+    let mut hash = digest::Context::new(&digest::SHA256);
     let mut received = 0;
     let mut buffer = [0; 65536];
     loop {
@@ -144,15 +155,17 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verifi
         }
         received += n as u64;
         ensure!(received <= 512 * 1024 * 1024, "Update too large");
-        package.extend_from_slice(&buffer[..n]);
+        package.write_all(&buffer[..n])?;
+        hash.update(&buffer[..n]);
         progress(received, total);
     }
-    use std::fmt::Write;
+    use std::fmt::Write as _;
     let mut actual = String::new();
-    for byte in digest::digest(&digest::SHA256, &package).as_ref() {
+    for byte in hash.finish().as_ref() {
         write!(actual, "{byte:02x}")?;
     }
     ensure!(expected == actual, "Downloaded update failed verification");
+    package.rewind()?;
     Ok(Verified(package))
 }
 
@@ -160,6 +173,24 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verifi
 mod tests {
     use super::*;
     use signature::{Ed25519KeyPair, KeyPair};
+    #[test]
+    fn only_verified_bytes_are_ready_to_stage() {
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let received = std::cell::Cell::new(0);
+        let mut package = receive(
+            b"a".as_slice().chain(b"bc".as_slice()),
+            expected,
+            None,
+            |n, _| received.set(n),
+        )
+        .unwrap();
+        assert_eq!(received.get(), 3);
+        let mut bytes = Vec::new();
+        package.0.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"abc");
+        assert!(receive(&b"abd"[..], expected, None, |_, _| {}).is_err());
+    }
+
     #[test]
     fn daily_check_survives_restart_and_manual_bypasses_it() {
         let dir = tempfile::tempdir().unwrap();

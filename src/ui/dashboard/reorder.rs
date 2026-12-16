@@ -167,7 +167,7 @@ impl Reorder {
     }
 }
 
-fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {
+pub(super) fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {
     sections
         .iter()
         .flat_map(|s| &s.hosts)
@@ -365,7 +365,7 @@ impl Fleetop {
                     .child(host_card::card(
                         host,
                         super::cards_width(width),
-                        true,
+                        host_card::Placement::Floating,
                         self,
                         cx,
                     )),

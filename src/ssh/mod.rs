@@ -95,6 +95,7 @@ pub async fn run(
         ));
     }
     let user = login(&config.stdout)?;
+    drop(config); // Don't retain ssh -G output for the lifetime of the session.
     let mut child = async_process::Command::from(command(alias, false))
         .kill_on_drop(true)
         .stdin(Stdio::piped())

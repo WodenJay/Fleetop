@@ -185,7 +185,7 @@ impl Render for Fleetop {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.dashboard(width, &query, cx))
+                    .child(self.dashboard(width, &query, window, cx))
                     .children(layer)
                     .children(self.settings_layer(cx)),
             )

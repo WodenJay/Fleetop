@@ -23,6 +23,7 @@ impl Occupancy {
 pub(super) struct GpuDisplay<'a> {
     pub occupancy: Occupancy,
     pub frame: &'a Gpu,
+    pub observed: &'a Gpu,
     pub owners: &'a [Allocation],
     pub login: &'a str,
     pub mine: bool,
@@ -39,6 +40,7 @@ impl<'a> GpuDisplay<'a> {
         });
         Self {
             frame,
+            observed: gpu,
             owners,
             login,
             mine: gpu.used_by(login),
@@ -92,7 +94,18 @@ fn metrics(host: &Snapshot) -> Snapshot {
         cpu_percent: host.cpu_percent,
         load: host.load,
         ram: host.ram.clone(),
-        gpus: host.gpus.clone(),
+        gpus: host
+            .gpus
+            .iter()
+            .map(|gpu| Gpu {
+                model: gpu.model.clone(),
+                memory: gpu.memory.clone(),
+                allocations: gpu.allocations.clone(),
+                utilization_history: Vec::new(),
+                memory_history: Vec::new(),
+                ..*gpu
+            })
+            .collect(),
         ..Default::default()
     }
 }
@@ -235,6 +248,27 @@ impl Motion {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn gpu_charts_borrow_live_history_while_readings_animate() {
+        let mut host = Snapshot::default();
+        host.observe(crate::test_support::training());
+        let now = Instant::now();
+        let mut motion = Motion::default();
+        motion.update(&host, now);
+        let mut next = crate::test_support::training();
+        next.gpus[0].utilization = Some(40);
+        next.gpus.reverse();
+        next.last_seen = host.last_seen.map(|at| at + Duration::from_secs(1));
+        host.observe(next);
+        motion.update(&host, now);
+        let gpu = motion.gpus(&host).nth(1).unwrap();
+        assert_eq!(gpu.frame.utilization, Some(80));
+        assert!(gpu.frame.utilization_history.is_empty());
+        assert!(gpu.frame.memory_history.is_empty());
+        assert_eq!(gpu.observed.utilization_history[1].value, Some(40.));
+        assert_eq!(gpu.observed.memory_history.len(), 2);
+    }
 
     #[test]
     fn overview_distinguishes_zero_load_jobs_from_unknown_and_fades_to_free() {

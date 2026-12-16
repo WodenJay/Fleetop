@@ -16,9 +16,9 @@ use std::{
 };
 
 #[cfg(windows)]
-fn stage(bytes: &[u8], dir: &Path) -> Result<PathBuf> {
+fn stage(package: fs::File, dir: &Path) -> Result<PathBuf> {
     let path = dir.join("fleetop.exe");
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(package))?;
     std::io::copy(
         &mut archive.by_name("fleetop.exe")?,
         &mut fs::File::create(&path)?,
@@ -27,9 +27,9 @@ fn stage(bytes: &[u8], dir: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn stage(bytes: &[u8], dir: &Path) -> Result<PathBuf> {
+fn stage(mut package: fs::File, dir: &Path) -> Result<PathBuf> {
     let zip = dir.join("update.zip");
-    fs::write(&zip, bytes)?;
+    std::io::copy(&mut package, &mut fs::File::create(&zip)?)?;
     ensure!(
         Command::new("/usr/bin/ditto")
             .args(["-x", "-k"])
@@ -53,10 +53,10 @@ fn stage(bytes: &[u8], dir: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn stage(bytes: &[u8], dir: &Path) -> Result<PathBuf> {
+fn stage(mut package: fs::File, dir: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("fleetop.AppImage");
-    fs::write(&path, bytes)?;
+    std::io::copy(&mut package, &mut fs::File::create(&path)?)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
     Ok(path)
 }
@@ -110,7 +110,7 @@ pub fn restart(package: Verified) -> Result<()> {
         .prefix(".fleetop-")
         .tempdir_in(target.parent().context("Invalid install path")?)
         .context("Cannot write to the installation directory. Install manually")?;
-    stage(&package.0, work.path())?;
+    stage(package.0, work.path())?;
     helper::start(&target, work)
 }
 
@@ -173,8 +173,7 @@ mod tests {
         };
         ensure!(super::super::DISTRIBUTION, "Expected a distribution build");
         let dir = tempfile::tempdir()?;
-        let bytes = fs::read(package)?;
-        let target = stage(&bytes, dir.path())?;
+        let target = stage(fs::File::open(&package)?, dir.path())?;
         #[cfg(windows)]
         {
             ensure!(
@@ -186,7 +185,7 @@ mod tests {
         #[cfg(unix)]
         {
             let work = tempfile::tempdir_in(dir.path())?;
-            let next = stage(&bytes, work.path())?;
+            let next = stage(fs::File::open(&package)?, work.path())?;
             let outcome = replace(&target, &next, work.path(), |path, _| {
                 assert!(command(path).arg("--version").status()?.success());
                 Ok(())

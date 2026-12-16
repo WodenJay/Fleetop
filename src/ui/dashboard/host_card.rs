@@ -8,10 +8,104 @@ use crate::{
     ui::{MONO, dot, palette, row, status, status_dot},
 };
 
+pub(super) enum Placement {
+    Natural,
+    Slot,
+    Floating,
+}
+
+fn basis(cols: usize) -> f32 {
+    92. * cols as f32 + 6. * (cols - 1) as f32 + 26.
+}
+
+fn sizing<T: Styled>(item: T, count: usize, width: f32) -> T {
+    let basis = basis(columns(count, width));
+    item.flex_grow(count as f32)
+        .flex_basis(dp(basis))
+        .min_w(dp(width.min(272.)))
+        .max_w(dp((basis * 1.4).max(272.)))
+}
+
+#[derive(Default)]
+pub(super) struct Heights(std::collections::HashMap<usize, Pixels>);
+
+impl Heights {
+    // Let GPUI wrap and stretch every slot. Only build its controls once the
+    // scroll, fold and glide offsets are known, before hit testing this frame.
+    pub(super) fn slot(
+        &mut self,
+        host: &Snapshot,
+        width: f32,
+        app: &Fleetop,
+        window: &mut Window,
+        cx: &mut Context<Fleetop>,
+    ) -> AnyElement {
+        let overview = app.layout.mode == crate::settings::Mode::Overview;
+        // A renamed connecting card adds a second title line. GPUs on very
+        // narrow cards can wrap even their numeric labels.
+        let count = host.gpus.len();
+        let key = super::layout::height_key(host, overview).filter(|_| {
+            overview
+                || (width >= basis(columns(count, width))
+                    && (count > 0 || app.layout.display_name(&host.alias) == host.alias))
+        });
+        let Some(key) = key else {
+            return card(host, width, Placement::Natural, app, cx).into_any_element();
+        };
+        let height = *self.0.entry(key).or_insert_with(|| {
+            div()
+                .id(("measure-card", key))
+                .w(dp(width))
+                .text_size(dp(13.))
+                .child(card(host, width, Placement::Natural, app, cx))
+                .into_any_element()
+                .layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                )
+                .height
+        });
+        let entity = cx.entity();
+        let alias = host.alias.clone();
+        let detail = app.detail.as_ref().is_some_and(|d| d.alias == alias);
+        let slot = canvas(
+            move |bounds, window, cx| {
+                if !detail && !window.content_mask().bounds.intersects(&bounds) {
+                    return None;
+                }
+                let mut child = entity.update(cx, |app, cx| {
+                    let host = super::reorder::find_host(app.sessions.sections(), &alias)?;
+                    Some(card(host, width, Placement::Slot, app, cx).into_any_element())
+                })?;
+                child.prepaint_as_root(
+                    bounds.origin,
+                    bounds.size.map(AvailableSpace::Definite),
+                    window,
+                    cx,
+                );
+                Some(child)
+            },
+            |_, child, window, cx| {
+                if let Some(mut child) = child {
+                    child.paint(window, cx);
+                }
+            },
+        )
+        .min_h(height);
+        if overview {
+            slot.min_w_0()
+        } else {
+            sizing(slot, host.gpus.len(), width)
+        }
+        .into_any_element()
+    }
+}
+
 pub(super) fn card(
     host: &Snapshot,
     width: f32,
-    floating: bool,
+    placement: Placement,
     app: &Fleetop,
     cx: &Context<Fleetop>,
 ) -> impl IntoElement {
@@ -38,7 +132,8 @@ pub(super) fn card(
         .hover(move |card| card.border_color(rgb(p.hover)));
     let grab = bounds.clone();
     let key = alias.clone();
-    let draggable = host.failure.is_none() && !floating;
+    let draggable = host.failure.is_none() && !matches!(placement, Placement::Floating);
+    let fill = !matches!(placement, Placement::Natural);
     let card = card
         .cursor_pointer()
         .capture_any_mouse_down(cx.listener(move |app, e: &MouseDownEvent, _, cx| {
@@ -63,13 +158,12 @@ pub(super) fn card(
     let menu = organize::menu(&host.alias, cx);
     if app.layout.mode == crate::settings::Mode::Overview {
         return super::overview::card(card, host, app, cx)
-            .when(floating, |c| c.size_full())
+            .when(fill, |c| c.size_full())
             .context_menu(menu)
             .into_any_element();
     }
     let count = host.gpus.len();
     let cols = columns(count, width);
-    let basis = 92. * cols as f32 + 6. * (cols - 1) as f32 + 26.;
     let model = host.gpus.first().map_or("—", |g| g.model.as_str());
     let title = div()
         .id("host-title")
@@ -181,17 +275,14 @@ pub(super) fn card(
     let card = card
         .flex()
         .flex_col()
-        .flex_grow(count as f32)
-        .flex_basis(dp(basis))
-        .min_w(dp(width.min(272.)))
-        .max_w(dp((basis * 1.4).max(272.)))
+        .when(!fill, |c| sizing(c, count, width))
         .line_height(dp(16.))
         .gap(dp(10.))
         .p(dp(12.))
         .rounded(dp(14.))
         .child(header)
         .child(body);
-    card.when(floating, |c| c.size_full().flex_none().max_w_full())
+    card.when(fill, |c| c.size_full().flex_none().max_w_full())
         .context_menu(menu)
         .into_any_element()
 }

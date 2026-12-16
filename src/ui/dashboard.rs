@@ -89,7 +89,8 @@ impl Fleetop {
         &self,
         width: f32,
         query: &str,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = palette(cx);
         let cards_width = cards_width(width);
@@ -177,6 +178,11 @@ impl Fleetop {
             .children(self.layout.error.clone());
         let show_empty_groups =
             query.is_empty() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
+        let columns = ((cards_width + 8.) / (194. + 8.)).floor().max(1.) as u16;
+        // Short overview grids usually fit entirely. Avoid measuring an extra
+        // card and running a separate layout pass for each visible host.
+        let short_grid = overview && self.aliases.len() <= 2 * usize::from(columns);
+        let mut heights = host_card::Heights::default();
         let mut found = false;
         for (index, section) in self.sessions.sections().iter().enumerate() {
             let (collapsed, mut hosts) = filtered(section, &self.layout, query);
@@ -272,9 +278,6 @@ impl Fleetop {
                                         .inset_0(),
                                     )
                                     .when(overview, |grid| {
-                                        let columns =
-                                            ((cards_width + 8.) / (194. + 8.)).floor().max(1.)
-                                                as u16;
                                         grid.grid()
                                             .grid_cols(columns)
                                             .gap(dp(8.))
@@ -297,8 +300,18 @@ impl Fleetop {
                                     })
                                     .children(hosts.into_iter().map(|host| {
                                         reorder.glide(host, || {
-                                            host_card::card(host, cards_width, false, self, cx)
+                                            if short_grid {
+                                                host_card::card(
+                                                    host,
+                                                    cards_width,
+                                                    host_card::Placement::Natural,
+                                                    self,
+                                                    cx,
+                                                )
                                                 .into_any_element()
+                                            } else {
+                                                heights.slot(host, cards_width, self, window, cx)
+                                            }
                                         })
                                     })),
                             ),
