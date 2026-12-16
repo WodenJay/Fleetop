@@ -1,15 +1,15 @@
 mod config;
 pub mod terminal;
+#[cfg(windows)]
+mod windows;
 
 use async_io::Timer;
-use async_process::ChildStdout;
+#[cfg(not(windows))]
+use async_process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use futures_lite::{AsyncRead, AsyncReadExt, AsyncWriteExt, future};
-use std::{
-    io,
-    pin::pin,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::{io, pin::pin, process::Command, time::Duration};
+#[cfg(windows)]
+use windows::{Reader as ChildStdout, config_output, monitor};
 
 pub fn discover() -> Vec<String> {
     if let Some(root) = crate::UI_SMOKE.get() {
@@ -78,17 +78,35 @@ async fn connecting<T>(work: impl Future<Output = io::Result<T>>) -> io::Result<
     .await
 }
 
+#[cfg(not(windows))]
+fn monitor(cmd: Command) -> io::Result<(Child, ChildStdin, ChildStdout, ChildStderr)> {
+    use std::process::Stdio;
+    let mut child = async_process::Command::from(cmd)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    Ok((child, input, output, stderr))
+}
+
+#[cfg(not(windows))]
+async fn config_output(cmd: Command) -> io::Result<std::process::Output> {
+    async_process::Command::from(cmd)
+        .kill_on_drop(true)
+        .output()
+        .await
+}
+
 pub async fn run(
     alias: &str,
     script: &str,
     consume: impl AsyncFnOnce(String, ChildStdout) -> io::Result<()>,
 ) -> io::Result<()> {
-    let config = connecting(
-        async_process::Command::from(command(alias, true))
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await?;
+    let config = connecting(config_output(command(alias, true))).await?;
     if !config.status.success() {
         return Err(io::Error::other(
             String::from_utf8_lossy(&config.stderr).trim(),
@@ -96,15 +114,8 @@ pub async fn run(
     }
     let user = login(&config.stdout)?;
     drop(config); // Don't retain ssh -G output for the lifetime of the session.
-    let mut child = async_process::Command::from(command(alias, false))
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut input = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
-    with_diagnostics(child.stderr.take().unwrap(), async move {
+    let (_child, mut input, output, stderr) = monitor(command(alias, false))?;
+    with_diagnostics(stderr, async move {
         connecting(async move {
             input
                 .write_all(script.replace("\r\n", "\n").as_bytes())
