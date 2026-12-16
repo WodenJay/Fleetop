@@ -138,8 +138,7 @@ impl Fleetop {
                     .top(dp(6. * remaining))
                     .opacity(1. - remaining)
             })
-            .pt(dp(if overview { 14. } else { 20. }))
-            .pb(dp(110.))
+            .py(dp(if overview { 14. } else { 20. }))
             .child(heading)
             .children(self.layout.error.clone());
         let show_empty_groups =
