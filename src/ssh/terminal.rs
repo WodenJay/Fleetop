@@ -209,6 +209,9 @@ pub fn check(template: &str) -> Result<(), String> {
 
 /// Open the custom template when it is usable, otherwise the platform default.
 pub fn open(alias: &str, template: Option<&str>) -> io::Result<()> {
+    if crate::UI_SMOKE.get().is_some() {
+        return Err(io::Error::other("Terminal disabled in UI smoke mode"));
+    }
     match template.map(|template| custom(template, alias)) {
         Some(Ok(command)) => async_process::Command::from(command).spawn().map(drop),
         _ => auto(alias),

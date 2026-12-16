@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# From a clean main with the version bump committed:
+# bash scripts/release.sh vX.Y.Z < notes.md   # Markdown bullets, no heading
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export GH_REPO=WodenJay/Fleetop
+
+die() { echo "$*" >&2; exit 1; }
+
+# Match the push, not a PR, rehearsal, or another commit on the same ref.
+wait_for_ci() {
+    local workflow=$1 ref=$2 run='' state failed job deadline=$((SECONDS + 180))
+    while [[ -z $run ]]; do
+        run=$(gh run list -w "$workflow" --event push --commit "$sha" \
+            --json headBranch,databaseId --jq "[.[] | select(.headBranch == \"$ref\")][0].databaseId // empty")
+        [[ -n $run ]] && break
+        (( SECONDS < deadline )) || die "Timed out locating $workflow for $ref at $sha; CI status unknown"
+        sleep 5
+    done
+    local url="https://github.com/$GH_REPO/actions/runs/$run"
+    echo "$workflow: $url"
+    deadline=$((SECONDS + 7200))
+    while (( SECONDS < deadline )); do
+        state=$(gh run view "$run" --json status,conclusion,jobs) || die "Cannot query CI; check $url"
+        failed=$(jq -r '.jobs[] | select(.status == "completed" and .conclusion != "success") |
+            "\(.name): \(.conclusion) \([.steps[]? | select(.conclusion == "failure") | .name] | join(", "))"' <<< "$state")
+        if [[ -n $failed ]] || jq -e '.status == "completed" and .conclusion != "success"' <<< "$state" >/dev/null; then
+            echo "$failed" >&2
+            # Workflow-level logs aren't available while other jobs are running.
+            for job in $(jq -r '.jobs[] | select(.conclusion == "failure") | .databaseId // empty' <<< "$state"); do
+                gh run view --job "$job" --log-failed 2>&1 | tail -60 >&2 || true
+            done
+            die "CI did not pass: $url"
+        fi
+        if jq -e '.status == "completed" and .conclusion == "success" and (.jobs | length > 0)' <<< "$state" >/dev/null; then
+            return 0
+        fi
+        sleep 20
+    done
+    die "Local wait timed out; CI may still be running: $url"
+}
+
+[[ $# == 1 && $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && ! -t 0 ]] || die 'Usage: bash scripts/release.sh vX.Y.Z < notes.md'
+tag=$1
+notes=$(tr -d '\r')
+[[ $notes == '- '* && $notes =~ [^[:space:]-] ]] || die 'Provide changelog bullets starting with "- "'
+[[ $(git branch --show-current) == main ]] || die 'Release from main only'
+[[ $(git remote get-url --push origin) =~ ^(https://github.com/|git@github.com:)WodenJay/Fleetop(\.git)?$ ]] || die 'Unexpected origin'
+sha=$(git rev-parse HEAD)
+clean() {
+    local status
+    status=$(git status --porcelain)
+    [[ -z $status && $(git rev-parse HEAD) == "$sha" ]] || die 'Expected a clean, unchanged checkout'
+}
+clean
+version=$(cargo metadata --locked --no-deps --format-version=1 | jq -er '.packages[] | select(.name == "fleetop") | .version')
+[[ $tag == "v$version" ]] || die "Expected v$version from Cargo.toml"
+remote_tag=$(git ls-remote origin "refs/tags/$tag")
+if [[ -n $remote_tag ]] || git show-ref --verify --quiet "refs/tags/$tag"; then die "Tag already exists: $tag"; fi
+gh auth status >/dev/null
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-targets --all-features
+clean
+git push --no-follow-tags origin "$sha:refs/heads/main"
+wait_for_ci desktop.yml main
+clean
+remote_main=$(git ls-remote origin refs/heads/main)
+[[ ${remote_main%%[[:space:]]*} == "$sha" ]] || die 'Remote main moved during CI'
+printf '## CHANGELOG\n\n%s\n' "$notes" | git tag -a "$tag" "$sha" --cleanup=verbatim -F -
+git push --no-follow-tags origin "refs/tags/$tag"
+wait_for_ci release.yml "$tag"
+
+gh release view "$tag" --json tagName,isDraft,assets,body,url | jq -er --arg tag "$tag" '
+    select(.tagName == $tag and (.isDraft | not) and (.assets | length > 0) and (.body | contains("## CHANGELOG"))) | .url'
+curl -fsS --max-time 30 --retry 3 -A "Fleetop release (https://github.com/$GH_REPO)" \
+    "https://crates.io/api/v1/crates/fleetop/$version" | jq -er --arg v "$version" '
+    .version | select(.num == $v and (.yanked | not)) | "https://crates.io/crates/fleetop/\(.num)"'

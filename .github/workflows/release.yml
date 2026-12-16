@@ -13,11 +13,25 @@ concurrency: release-${{ github.ref }}
 jobs:
   version:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { persist-credentials: false }
+      - name: Require Desktop CI on the tagged main commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/desktop.yml/runs?branch=main&event=push&head_sha=$sha&per_page=1" --jq '.workflow_runs[0].conclusion')
+          if [[ $result != success ]]; then
+            echo "::error::Desktop CI on main must pass for $sha before publishing. Rerun after it succeeds."
+            exit 1
+          fi
       - id: version
         run: |
           tag=v$(cargo metadata --locked --no-deps --format-version=1 | jq -r '.packages[0].version')

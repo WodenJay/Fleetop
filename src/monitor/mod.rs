@@ -19,6 +19,13 @@ enum Section {
 }
 
 pub async fn run(alias: String, updates: Sender<Snapshot>) -> io::Result<()> {
+    if let Some(root) = crate::UI_SMOKE.get() {
+        let sample = std::fs::read(root.join(format!("{alias}.sample")))?;
+        stream(&alias, "lee", sample.as_slice(), updates.clone()).await?;
+        // Keep the fixture connected until the UI drops its receiver.
+        updates.closed().await;
+        return Ok(());
+    }
     ssh::run(&alias, include_str!("sample.sh"), async |user, output| {
         stream(&alias, &user, output, updates).await
     })

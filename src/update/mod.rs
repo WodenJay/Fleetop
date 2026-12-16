@@ -69,6 +69,9 @@ fn due(path: &Path, now: u64, manual: bool) -> bool {
 }
 
 pub fn check(manual: bool) -> Result<Option<Release>> {
+    if crate::UI_SMOKE.get().is_some() {
+        return Ok(None);
+    }
     if let Some(dir) = dirs::cache_dir()
         && !due(
             &dir.join("Fleetop/last-check"),

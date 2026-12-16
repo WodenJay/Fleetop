@@ -15,27 +15,37 @@ use gpui_kit::{
     AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, component::TitleBar, px, size,
 };
 
+// Set only by the debug UI harness, before any background work starts.
+static UI_SMOKE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 fn main() {
-    if std::env::args_os()
+    match std::env::args_os()
         .nth(1)
-        .is_some_and(|arg| arg == "--version")
+        .as_deref()
+        .and_then(|arg| arg.to_str())
     {
-        println!("fleetop {}", env!("CARGO_PKG_VERSION"));
-        return;
-    }
-    #[cfg(unix)]
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--install-update")
-    {
-        if let Err(err) = update::run_helper() {
-            eprintln!("Update failed: {err:#}");
-            std::process::exit(1);
+        Some("--ui-smoke") => {
+            #[cfg(not(debug_assertions))]
+            std::process::exit(2);
+            #[cfg(debug_assertions)]
+            UI_SMOKE.set(std::env::current_dir().unwrap()).unwrap();
         }
-        return;
+        Some("--version") => {
+            println!("fleetop {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        #[cfg(unix)]
+        Some("--install-update") => {
+            if let Err(err) = update::run_helper() {
+                eprintln!("Update failed: {err:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        _ => {}
     }
     let handoff = update::restart_dir();
-    let dir = instance::directory();
+    let dir = UI_SMOKE.get().cloned().unwrap_or_else(instance::directory);
     let Some(_instance) =
         instance::acquire(&dir, handoff.is_some()).expect("lock Fleetop instance")
     else {

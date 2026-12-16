@@ -137,7 +137,11 @@ impl Fleetop {
             });
         })
         .detach();
-        let path = dirs::config_dir().map(|dir| dir.join("Fleetop/layout.json"));
+        let path = crate::UI_SMOKE
+            .get()
+            .cloned()
+            .or_else(dirs::config_dir)
+            .map(|dir| dir.join("Fleetop/layout.json"));
         let layout = Layout::open(path);
         crate::ui::theme::restyle(&layout, window, cx);
         cx.observe_window_appearance(window, |app, window, cx| {
