@@ -48,14 +48,26 @@ pub(super) fn ssh_actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> S
         ))
 }
 
-pub(super) fn actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> impl IntoElement {
+pub(super) fn actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> Stateful<Div> {
+    let view = cx.weak_entity();
+    let host = alias.to_owned();
     ssh_actions(alias, labels, cx).child(
         Button::new("host-actions")
             .icon(IconName::Ellipsis)
             .xsmall()
             .ghost()
             .dropdown_menu(menu(alias, cx))
-            .anchor(Anchor::TopRight),
+            .anchor(Anchor::TopRight)
+            .on_open_change(move |open, _, cx| {
+                let _ = view.update(cx, |app, cx| {
+                    if *open {
+                        app.menu_host = Some(host.clone());
+                    } else if app.menu_host.as_ref() == Some(&host) {
+                        app.menu_host = None;
+                    }
+                    cx.notify();
+                });
+            }),
     )
 }
 

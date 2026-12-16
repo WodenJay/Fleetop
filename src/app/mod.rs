@@ -105,6 +105,9 @@ pub struct Fleetop {
     pub motion: crate::ui::motion::Motion,
     pub aliases: Vec<String>,
     pub layout: Layout,
+    /// Host whose `…` menu is open, so its hover-only actions stay shown.
+    /// Cleared on filter and mode changes: an unmounted menu never reports closing.
+    pub menu_host: Option<String>,
 }
 
 impl Fleetop {
@@ -124,6 +127,7 @@ impl Fleetop {
         cx.subscribe(&search, |app, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 app.detail = None;
+                app.menu_host = None;
                 cx.notify();
             }
         })
@@ -189,6 +193,7 @@ impl Fleetop {
             motion: Default::default(),
             aliases: Vec::new(),
             layout,
+            menu_host: None,
         }
     }
 
@@ -201,6 +206,7 @@ impl Fleetop {
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if mode != self.layout.mode {
             self.detail = None;
+            self.menu_host = None;
             self.motion.switched = Some(std::time::Instant::now());
             if let Some(saved) = self.layout.switch_mode(mode, window_state(window))
                 && let Some(display) = window.display(cx)

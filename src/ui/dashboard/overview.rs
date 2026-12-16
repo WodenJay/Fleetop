@@ -140,7 +140,6 @@ pub(super) fn card(
     }
     let name = div()
         .id("name")
-        .flex_1()
         .min_w_0()
         .truncate()
         .child(app.layout.display_name(&host.alias).to_owned())
@@ -155,18 +154,30 @@ pub(super) fn card(
         .text_color(rgb(if live && free > 0 { p.text } else { p.muted }))
         .child(status_dot(host, p))
         .child(name)
-        .child(
-            organize::ssh_actions(&host.alias, false, cx)
-                .invisible()
-                .group_hover("overview-card", |s| s.visible()),
-        )
         .when(!empty, |r| {
-            r.child(div().font_family(MONO).child(if live {
-                free.to_string()
-            } else {
-                "stale".into()
-            }))
-        });
+            r.child(
+                div()
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(rgb(p.raised))
+                    .px(dp(6.))
+                    .font_family(MONO)
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(dp(10.5))
+                    .child(if live {
+                        free.to_string()
+                    } else {
+                        "stale".into()
+                    }),
+            )
+        })
+        .child(
+            organize::actions(&host.alias, false, cx)
+                .ml_auto()
+                .when(app.menu_host.as_ref() != Some(&host.alias), |a| {
+                    a.invisible().group_hover("overview-card", |s| s.visible())
+                }),
+        );
     let body = body();
     let body = if !empty {
         body.mx(dp(-4.))
