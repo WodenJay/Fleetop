@@ -134,10 +134,10 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verifi
     let expected = authenticate(include_bytes!("public.key"), &sums, &sig, &name)?;
     let response = get(&name)?;
     let total = response.content_length();
-    receive(response, &expected, total, progress)
+    receive_verified_package(response, &expected, total, progress)
 }
 
-fn receive(
+fn receive_verified_package(
     mut response: impl Read,
     expected: &str,
     total: Option<u64>,
@@ -177,7 +177,7 @@ mod tests {
     fn only_verified_bytes_are_ready_to_stage() {
         let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         let received = std::cell::Cell::new(0);
-        let mut package = receive(
+        let mut package = receive_verified_package(
             b"a".as_slice().chain(b"bc".as_slice()),
             expected,
             None,
@@ -188,7 +188,7 @@ mod tests {
         let mut bytes = Vec::new();
         package.0.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"abc");
-        assert!(receive(&b"abd"[..], expected, None, |_, _| {}).is_err());
+        assert!(receive_verified_package(&b"abd"[..], expected, None, |_, _| {}).is_err());
     }
 
     #[test]

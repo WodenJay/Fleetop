@@ -10,6 +10,8 @@ use crate::{
 };
 use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
 
+pub(super) const GPU_COLUMNS: u16 = 8;
+
 pub(super) fn ring(p: Colors) -> Div {
     div()
         .size(dp(13.))
@@ -92,12 +94,7 @@ fn slot(
             Tooltip::element(move |_, cx| {
                 let text = entity.upgrade().and_then(|entity| {
                     let app = entity.read(cx);
-                    let host = app
-                        .sessions
-                        .sections()
-                        .iter()
-                        .flat_map(|s| &s.hosts)
-                        .find(|host| host.alias == alias)?;
+                    let host = super::find_host(app.sessions.sections(), &alias)?;
                     app.motion
                         .gpus(host)
                         .find(|gpu| gpu.frame.index == index)
@@ -158,7 +155,7 @@ pub(super) fn card(
     let body = if !empty {
         body.mx(dp(-4.))
             .grid()
-            .grid_cols(8)
+            .grid_cols(GPU_COLUMNS)
             .opacity(if live { 1. } else { 0.4 })
             .children(app.motion.gpus(host).map(|view| slot(view, host, app, cx)))
     } else if host.failure.is_some() {

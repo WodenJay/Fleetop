@@ -15,12 +15,13 @@ pub(super) fn height_key(host: &crate::model::Snapshot, overview: bool) -> Optio
             .then_some(0);
     }
     if overview {
-        return Some(count.div_ceil(8));
+        return Some(count.div_ceil(usize::from(super::overview::GPU_COLUMNS)));
     }
     (host.live()
         && host.gpu_issue.is_none()
         && host.gpus.iter().all(|gpu| {
-            !gpu.mig_enabled
+            gpu.index < 10
+                && !gpu.mig_enabled
                 && gpu
                     .allocations
                     .as_ref()
@@ -32,6 +33,14 @@ pub(super) fn height_key(host: &crate::model::Snapshot, overview: bool) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_gpu_labels_use_their_assigned_card_width() {
+        let mut host = crate::test_support::training();
+        host.gpus[0].mig_enabled = false;
+        host.gpus[0].index = 123;
+        assert!(height_key(&host, false).is_none());
+    }
 
     #[test]
     fn connecting_hosts_can_share_a_slot_until_an_error_arrives() {

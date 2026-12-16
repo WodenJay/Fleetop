@@ -80,6 +80,13 @@ pub(super) fn card_visible(
     })
 }
 
+fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {
+    sections
+        .iter()
+        .flat_map(|s| &s.hosts)
+        .find(|h| h.alias == alias)
+}
+
 fn cards_width(width: f32) -> f32 {
     (width - 48.).min(1760.)
 }
@@ -181,7 +188,15 @@ impl Fleetop {
         let columns = ((cards_width + 8.) / (194. + 8.)).floor().max(1.) as u16;
         // Short overview grids usually fit entirely. Avoid measuring an extra
         // card and running a separate layout pass for each visible host.
-        let short_grid = overview && self.aliases.len() <= 2 * usize::from(columns);
+        let eager_overview = overview
+            && self
+                .sessions
+                .sections()
+                .iter()
+                .filter(|s| !s.hosts.is_empty())
+                .count()
+                == 1
+            && self.aliases.len() <= 2 * usize::from(columns);
         let mut heights = host_card::Heights::default();
         let mut found = false;
         for (index, section) in self.sessions.sections().iter().enumerate() {
@@ -299,8 +314,11 @@ impl Fleetop {
                                         )
                                     })
                                     .children(hosts.into_iter().map(|host| {
-                                        reorder.glide(host, || {
-                                            if short_grid {
+                                        let focus = glide::card_focus(&host.alias, window, cx);
+                                        let eager =
+                                            eager_overview || focus.contains_focused(window, cx);
+                                        reorder.glide(host, focus, || {
+                                            if eager {
                                                 host_card::card(
                                                     host,
                                                     cards_width,

@@ -59,8 +59,20 @@ impl Positions {
 
 type RecordBounds = Box<dyn Fn(&str, Bounds<Pixels>)>;
 
+// A focused action or its popup must remain mounted through scroll and reflow.
+// Track their common ancestor without introducing another tab stop.
+pub(super) fn card_focus(alias: &str, window: &mut Window, cx: &App) -> FocusHandle {
+    window.with_global_id(alias.to_owned().into(), |id, window| {
+        window.with_element_state(id, |focus: Option<FocusHandle>, _| {
+            let focus = focus.unwrap_or_else(|| cx.focus_handle());
+            (focus.clone(), focus)
+        })
+    })
+}
+
 // Keep the child's flex/grid layout; translate only its painting and hitboxes.
 pub(super) struct Glide {
+    pub focus: FocusHandle,
     pub alias: String,
     pub child: Option<AnyElement>,
     pub record: RecordBounds,
@@ -96,6 +108,7 @@ impl Element for Glide {
         window: &mut Window,
         cx: &mut App,
     ) {
+        window.set_focus_handle(&self.focus, cx);
         (self.record)(&self.alias, bounds);
         if self.gap {
             return;

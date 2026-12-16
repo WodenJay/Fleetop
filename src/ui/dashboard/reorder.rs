@@ -1,7 +1,7 @@
 use gpui_kit::{prelude::*, *};
 
 use super::{
-    Fold,
+    Fold, find_host,
     glide::{Glide, Pos, Positions},
     host_card,
 };
@@ -94,7 +94,12 @@ impl Reorder {
         .absolute()
         .inset_0()
     }
-    pub(super) fn glide(&self, host: &Snapshot, child: impl FnOnce() -> AnyElement) -> Glide {
+    pub(super) fn glide(
+        &self,
+        host: &Snapshot,
+        focus: FocusHandle,
+        child: impl FnOnce() -> AnyElement,
+    ) -> Glide {
         let grid = self.grid.clone();
         let gap = self
             .drag()
@@ -108,6 +113,7 @@ impl Reorder {
             None => child(),
         };
         Glide {
+            focus,
             alias: host.alias.clone(),
             child: Some(element),
             record: Box::new(move |alias, bounds| {
@@ -165,13 +171,6 @@ impl Reorder {
         }
         p.destination = slot;
     }
-}
-
-pub(super) fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {
-    sections
-        .iter()
-        .flat_map(|s| &s.hosts)
-        .find(|h| h.alias == alias)
 }
 
 impl Fold {

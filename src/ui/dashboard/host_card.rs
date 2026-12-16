@@ -14,6 +14,10 @@ pub(super) enum Placement {
     Floating,
 }
 
+fn subtitle(host: &Snapshot, name: &str) -> bool {
+    !host.gpus.is_empty() || name != host.alias
+}
+
 fn basis(cols: usize) -> f32 {
     92. * cols as f32 + 6. * (cols - 1) as f32 + 26.
 }
@@ -47,7 +51,7 @@ impl Heights {
         let key = super::layout::height_key(host, overview).filter(|_| {
             overview
                 || (width >= basis(columns(count, width))
-                    && (count > 0 || app.layout.display_name(&host.alias) == host.alias))
+                    && (count > 0 || !subtitle(host, app.layout.display_name(&host.alias))))
         });
         let Some(key) = key else {
             return card(host, width, Placement::Natural, app, cx).into_any_element();
@@ -75,7 +79,7 @@ impl Heights {
                     return None;
                 }
                 let mut child = entity.update(cx, |app, cx| {
-                    let host = super::reorder::find_host(app.sessions.sections(), &alias)?;
+                    let host = super::find_host(app.sessions.sections(), &alias)?;
                     Some(card(host, width, Placement::Slot, app, cx).into_any_element())
                 })?;
                 child.prepaint_as_root(
@@ -178,7 +182,7 @@ pub(super) fn card(
                 .child(status_dot(host, p))
                 .child(div().truncate().child(name.to_owned())),
         )
-        .when(count > 0 || name != host.alias, |title| {
+        .when(subtitle(host, name), |title| {
             title.child(
                 div()
                     .mt(dp(3.))
