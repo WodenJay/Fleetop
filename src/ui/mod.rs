@@ -125,7 +125,7 @@ impl Render for Fleetop {
         {
             window.request_animation_frame();
         } else {
-            self.motion.fold = None;
+            self.motion.fold.take_if(|f| !f.held(&self.motion.reorder));
         }
         for host in self.sessions.sections().iter().flat_map(|s| &s.hosts) {
             if self.motion.update(host, now) {
@@ -185,6 +185,6 @@ impl Render for Fleetop {
                     .children(layer)
                     .children(self.settings_layer(cx)),
             )
-            .child(self.drag_layer(width - 48., cx))
+            .child(self.drag_layer(width, cx))
     }
 }

@@ -22,7 +22,8 @@ pub(in crate::ui) struct Reorder {
     dt: f32,
     view: Option<(f32, Mode, bool)>,
     press: Option<Press>,
-    pub(super) suppress_click: bool,
+    suppress_click: bool,
+    hidden: std::collections::HashSet<String>,
 }
 
 struct Press {
@@ -52,7 +53,21 @@ impl Reorder {
     pub(super) fn expanded(&self, group: &str) -> bool {
         self.drag().and_then(|p| p.expanded.as_deref()) == Some(group)
     }
-    pub(super) fn begin(&mut self, alias: String, pointer: Pos, bounds: Bounds<Pixels>) {
+    pub(super) fn accepts_click(&self) -> bool {
+        !self.suppress_click
+    }
+    pub(super) fn press(
+        &mut self,
+        alias: &str,
+        pointer: Pos,
+        bounds: Bounds<Pixels>,
+        draggable: bool,
+    ) {
+        self.suppress_click = false;
+        if !draggable {
+            return;
+        }
+        let alias = alias.to_owned();
         self.press = Some(Press {
             alias,
             start: pointer,
@@ -73,14 +88,28 @@ impl Reorder {
         .absolute()
         .inset_0()
     }
-    pub(super) fn glide(&self, host: &Snapshot, child: impl IntoElement) -> Glide {
+    pub(super) fn glide(&self, host: &Snapshot, child: impl FnOnce() -> AnyElement) -> Glide {
+        let grid = self.grid.clone();
+        let gap = self
+            .drag()
+            .filter(|p| host.failure.is_none() && p.alias == host.alias);
+        let element = match gap {
+            Some(p) => div()
+                .flex_none()
+                .w(p.bounds.size.width)
+                .h(p.bounds.size.height)
+                .into_any_element(),
+            None => child(),
+        };
         Glide {
             alias: host.alias.clone(),
-            child: child.into_any_element(),
-            grid: self.grid.clone(),
+            child: Some(element),
+            record: Box::new(move |alias, bounds| {
+                grid.borrow_mut().cards.push((alias.to_owned(), bounds))
+            }),
             positions: self.positions.clone(),
             dt: self.dt,
-            gap: host.failure.is_none() && self.drag().is_some_and(|d| d.alias == host.alias),
+            gap: gap.is_some(),
         }
     }
     pub(super) fn preview<'a>(
@@ -93,6 +122,12 @@ impl Reorder {
         let Some(slot) = &drag.destination else {
             return;
         };
+        // Don't move a collapsed header out from under the pointer during the dwell.
+        if !self.expanded(&slot.group)
+            && sections.iter().any(|s| s.name == slot.group && s.collapsed)
+        {
+            return;
+        }
         let Some(host) = find_host(sections, &drag.alias).filter(|h| h.failure.is_none()) else {
             return;
         };
@@ -133,6 +168,19 @@ fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {
         .find(|h| h.alias == alias)
 }
 
+impl Fold {
+    fn close(fold: &mut Option<Self>, group: String) {
+        let previous = fold.take().filter(|f| f.group == group);
+        let from = previous.as_ref().map_or(1., |f| f.fraction(false));
+        *fold = Some(Self {
+            group,
+            height: previous.map(|f| f.height).unwrap_or_default(),
+            started: Instant::now(),
+            from,
+        });
+    }
+}
+
 impl Fleetop {
     pub(in crate::ui) fn reorder_frame(
         &mut self,
@@ -170,14 +218,7 @@ impl Fleetop {
             let hovered = p.destination.as_ref().map(|s| &s.group);
             if p.expanded.as_ref() != hovered {
                 if let Some(group) = p.expanded.take() {
-                    let previous = self.motion.fold.take().filter(|f| f.group == group);
-                    let from = previous.as_ref().map_or(1., |f| f.fraction(false));
-                    self.motion.fold = Some(Fold {
-                        group,
-                        height: previous.map(|f| f.height).unwrap_or_default(),
-                        started: now,
-                        from,
-                    });
+                    Fold::close(&mut self.motion.fold, group);
                 }
                 if let Some(group) = hovered
                     && p.hover.elapsed().as_secs_f32() >= 0.5
@@ -204,9 +245,11 @@ impl Fleetop {
             let previous = state.grid.borrow();
             state.positions.retain(|key| {
                 previous.cards.iter().any(|(alias, _)| alias == key)
+                    || state.hidden.contains(key)
                     || state.drag().is_some_and(|d| d.alias == key)
             });
         }
+        state.hidden.clone_from(&self.layout.hidden);
         state.grid = Rc::default();
     }
 
@@ -224,25 +267,32 @@ impl Fleetop {
             .as_ref()
             .is_some_and(|g| slot.as_ref().is_some_and(|s| &s.group == g));
         if !keep_open && let Some(group) = p.expanded {
-            let previous = self.motion.fold.take().filter(|f| f.group == group);
-            let from = previous.as_ref().map_or(1., |f| f.fraction(false));
-            self.motion.fold = Some(Fold {
-                group,
-                height: previous.map(|f| f.height).unwrap_or_default(),
-                started: Instant::now(),
-                from,
-            });
+            Fold::close(&mut self.motion.fold, group);
         }
         if let Some(slot) = slot {
-            self.edit_layout(
-                |layout| {
-                    if keep_open {
-                        layout.toggle(&slot.group);
-                    }
-                    layout.place_before(&p.alias, &slot.group, slot.before.as_deref());
-                },
-                cx,
-            );
+            let target = self
+                .sessions
+                .sections()
+                .iter()
+                .find(|s| s.name == slot.group);
+            let expand = target.is_some_and(|s| s.collapsed);
+            let unchanged = target.is_some_and(|s| {
+                s.hosts
+                    .iter()
+                    .position(|h| h.alias == p.alias)
+                    .is_some_and(|i| s.hosts.get(i + 1).map(|h| &h.alias) == slot.before.as_ref())
+            });
+            if !unchanged || expand {
+                self.edit_layout(
+                    |layout| {
+                        if expand {
+                            layout.toggle(&slot.group);
+                        }
+                        layout.place_before(&p.alias, &slot.group, slot.before.as_deref());
+                    },
+                    cx,
+                );
+            }
         }
         cx.notify();
         true
@@ -251,11 +301,10 @@ impl Fleetop {
     pub(in crate::ui) fn drag_layer(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let moved = cx.listener(|app, e: &MouseMoveEvent, _, cx| {
             let state = &mut app.motion.reorder;
-            if state.press.is_some()
-                && state
-                    .press
-                    .as_ref()
-                    .is_some_and(|p| p.pointer != e.position)
+            if state
+                .press
+                .as_ref()
+                .is_some_and(|p| p.pointer != e.position)
             {
                 state.aim(e.position, Pos::default());
                 if state.dragging() {
@@ -268,7 +317,7 @@ impl Fleetop {
                 return;
             }
             let state = &mut app.motion.reorder;
-            if state.drag().is_some_and(|p| p.pointer != e.position) {
+            if state.dragging() {
                 state.aim(e.position, Pos::default());
             }
             if app.finish_drag(true, cx) {
@@ -307,7 +356,13 @@ impl Fleetop {
                     .id("floating-host")
                     .flex()
                     .flex_col()
-                    .child(host_card::card(host, width.min(1760.), true, self, cx)),
+                    .child(host_card::card(
+                        host,
+                        super::cards_width(width),
+                        true,
+                        self,
+                        cx,
+                    )),
             )
         });
         div()
@@ -327,9 +382,9 @@ impl Fleetop {
 }
 
 #[derive(Default)]
-pub(super) struct Grid {
+struct Grid {
     groups: Vec<(String, Bounds<Pixels>)>,
-    pub(super) cards: Vec<(String, Bounds<Pixels>)>,
+    cards: Vec<(String, Bounds<Pixels>)>,
 }
 
 #[derive(Clone, PartialEq)]

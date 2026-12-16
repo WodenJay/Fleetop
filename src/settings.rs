@@ -163,7 +163,7 @@ impl Layout {
         self.pins.retain(|a| a != alias);
     }
 
-    /// Drop onto a card's original slot, or append on a section header.
+    /// Insert before the next visible card in the drag preview.
     // `place` takes a slot in the original order, including hidden/offline aliases.
     pub fn place_before(&mut self, alias: &str, group: &str, before: Option<&str>) {
         let order = if group == PINNED {
@@ -181,9 +181,14 @@ impl Layout {
         {
             target = Some(&order[i - 1]);
         }
-        self.place(alias, group, target.map(str::to_owned).as_deref());
+        if target == Some(alias) && group != PINNED && group != UNREACHABLE && !group.is_empty() {
+            self.unpin(alias);
+        } else {
+            self.place(alias, group, target.map(str::to_owned).as_deref());
+        }
     }
 
+    /// Drop onto a card's original slot, or append on a section header.
     pub fn place(&mut self, alias: &str, group: &str, target: Option<&str>) {
         if target == Some(alias) || group == UNREACHABLE || group.is_empty() {
             return;
@@ -330,7 +335,8 @@ mod tests {
         layout.place_before("alpha", PINNED, None);
         layout.place_before("alpha", UNREACHABLE, None);
         assert_eq!(layout.regroup(hosts())[0].hosts[0].alias, "alpha");
-        layout.unpin("alpha");
+        layout.place_before("alpha", "Hosts", Some("gamma"));
+        assert!(!layout.pinned("alpha"));
         assert_eq!(layout.regroup(hosts())[1].hosts[1].alias, "alpha");
     }
 

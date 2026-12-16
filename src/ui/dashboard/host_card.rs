@@ -42,16 +42,17 @@ pub(super) fn card(
     let card = card
         .cursor_pointer()
         .capture_any_mouse_down(cx.listener(move |app, e: &MouseDownEvent, _, cx| {
-            app.motion.reorder.suppress_click = false;
-            if e.button == MouseButton::Left && app.search.read(cx).value().is_empty() && draggable
-            {
-                app.motion
-                    .reorder
-                    .begin(key.clone(), e.position, grab.get());
-            }
+            app.motion.reorder.press(
+                &key,
+                e.position,
+                grab.get(),
+                draggable
+                    && e.button == MouseButton::Left
+                    && app.search.read(cx).value().is_empty(),
+            );
         }))
         .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
-            if !app.motion.reorder.suppress_click
+            if app.motion.reorder.accepts_click()
                 && !event.is_right_click()
                 && !event.is_middle_click()
             {

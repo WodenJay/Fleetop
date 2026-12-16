@@ -5,6 +5,7 @@ pub(super) type Pos = Point<Pixels>;
 struct Spring {
     position: Pos,
     velocity: Pos,
+    landing: bool,
 }
 
 impl Spring {
@@ -12,6 +13,7 @@ impl Spring {
         Self {
             position,
             velocity: Pos::default(),
+            landing: false,
         }
     }
 
@@ -22,10 +24,18 @@ impl Spring {
         let slope = self.velocity + delta * 40.;
         self.position = target + (delta + slope * dt) * decay;
         self.velocity = (self.velocity - slope * (40. * dt)) * decay;
+        // A closer target can lie inside the stopping distance of the old velocity.
+        if f32::from(delta.x) * f32::from(self.position.x - target.x) < 0. {
+            self.position.x = target.x;
+            self.velocity.x = px(0.);
+        }
+        if f32::from(delta.y) * f32::from(self.position.y - target.y) < 0. {
+            self.position.y = target.y;
+            self.velocity.y = px(0.);
+        }
     }
 }
 
-use super::reorder::Grid;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Default, Clone)]
@@ -33,7 +43,13 @@ pub(super) struct Positions(Rc<RefCell<HashMap<String, Spring>>>);
 
 impl Positions {
     pub(super) fn land(&self, alias: String, position: Pos) {
-        self.0.borrow_mut().insert(alias, Spring::at(position));
+        self.0.borrow_mut().insert(
+            alias,
+            Spring {
+                landing: true,
+                ..Spring::at(position)
+            },
+        );
     }
 
     pub(super) fn retain(&self, keep: impl Fn(&str) -> bool) {
@@ -41,11 +57,13 @@ impl Positions {
     }
 }
 
-// Delegate layout unchanged: even a dashed slot gets the live card's flex/grid size.
+type RecordBounds = Box<dyn Fn(&str, Bounds<Pixels>)>;
+
+// Keep the child's flex/grid layout; translate only its painting and hitboxes.
 pub(super) struct Glide {
     pub alias: String,
-    pub child: AnyElement,
-    pub grid: Rc<RefCell<Grid>>,
+    pub child: Option<AnyElement>,
+    pub record: RecordBounds,
     pub positions: Positions,
     pub dt: f32,
     pub gap: bool,
@@ -67,7 +85,7 @@ impl Element for Glide {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
+        (self.child.as_mut().unwrap().request_layout(window, cx), ())
     }
     fn prepaint(
         &mut self,
@@ -78,10 +96,7 @@ impl Element for Glide {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.grid
-            .borrow_mut()
-            .cards
-            .push((self.alias.clone(), bounds));
+        (self.record)(&self.alias, bounds);
         if self.gap {
             return;
         }
@@ -98,7 +113,17 @@ impl Element for Glide {
         } else {
             window.request_animation_frame();
         }
-        window.with_element_offset(offset, |w| self.child.prepaint(w, cx));
+        if spring.landing {
+            // Stay above the dashboard clip while returning from the title bar.
+            window.defer_draw(
+                self.child.take().unwrap(),
+                window.element_offset() + offset,
+                1,
+                None,
+            );
+        } else {
+            window.with_element_offset(offset, |w| self.child.as_mut().unwrap().prepaint(w, cx));
+        }
     }
     fn paint(
         &mut self,
@@ -120,8 +145,8 @@ impl Element for Glide {
                 rgb(p.muted),
                 BorderStyle::Dashed,
             ));
-        } else {
-            self.child.paint(window, cx);
+        } else if let Some(child) = &mut self.child {
+            child.paint(window, cx);
         }
     }
 }
@@ -141,4 +166,13 @@ fn spring_keeps_momentum_on_reversal_then_settles_without_bounce() {
         assert!(spring.position.y >= px(0.));
     }
     assert!(spring.position.x < px(1.));
+}
+
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn nearer_target_stops_a_fast_card_at_the_slot() {
+    let mut spring = Spring::at(Pos::default());
+    spring.advance(point(px(400.), px(0.)), 0.025);
+    spring.advance(point(px(125.), px(0.)), 0.016);
+    assert_eq!(spring.position.x, px(125.));
 }

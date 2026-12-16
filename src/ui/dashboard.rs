@@ -34,6 +34,10 @@ impl Fold {
         target + (self.from - target) * (1. - t).powi(3)
     }
 
+    pub(super) fn held(&self, reorder: &Reorder) -> bool {
+        reorder.expanded(&self.group)
+    }
+
     pub(super) fn active(&self) -> bool {
         self.started.elapsed().as_secs_f32() < 0.28
     }
@@ -76,6 +80,10 @@ pub(super) fn card_visible(
     })
 }
 
+fn cards_width(width: f32) -> f32 {
+    (width - 48.).min(1760.)
+}
+
 impl Fleetop {
     pub(super) fn dashboard(
         &self,
@@ -84,7 +92,14 @@ impl Fleetop {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let p = palette(cx);
-        let cards_width = (width - 48.).min(1760.);
+        let cards_width = cards_width(width);
+        let reorder = &self.motion.reorder;
+        let pin_zone = reorder.dragging()
+            && self
+                .sessions
+                .sections()
+                .iter()
+                .any(|s| s.name == PINNED && s.hosts.is_empty());
         let overview = self.layout.mode == crate::settings::Mode::Overview;
         let heading = row()
             .mb(dp(if overview { 8. } else { 10. }))
@@ -148,18 +163,28 @@ impl Fleetop {
                     .opacity(1. - remaining)
             })
             .py(dp(if overview { 14. } else { 20. }))
-            .child(heading)
+            .child(heading.when(pin_zone, |row| {
+                row.relative().child(reorder.measure(PINNED.into())).child(
+                    div()
+                        .rounded(dp(5.))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(rgb(p.muted))
+                        .px(dp(8.))
+                        .child(PINNED),
+                )
+            }))
             .children(self.layout.error.clone());
         let show_empty_groups =
             query.is_empty() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
         let mut found = false;
         for (index, section) in self.sessions.sections().iter().enumerate() {
             let (collapsed, mut hosts) = filtered(section, &self.layout, query);
-            let reorder = &self.motion.reorder;
             let collapsed = collapsed && !reorder.expanded(&section.name);
             reorder.preview(section, &mut hosts, self.sessions.sections());
             if hosts.is_empty()
-                && (!show_empty_groups || (section.name == PINNED && !reorder.dragging()))
+                && (!show_empty_groups
+                    || (section.name == PINNED && (!reorder.dragging() || pin_zone)))
             {
                 continue;
             }
@@ -271,10 +296,10 @@ impl Fleetop {
                                         )
                                     })
                                     .children(hosts.into_iter().map(|host| {
-                                        reorder.glide(
-                                            host,
-                                            host_card::card(host, cards_width, false, self, cx),
-                                        )
+                                        reorder.glide(host, || {
+                                            host_card::card(host, cards_width, false, self, cx)
+                                                .into_any_element()
+                                        })
                                     })),
                             ),
                         )
