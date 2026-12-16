@@ -66,7 +66,7 @@ pub(super) fn drop_target<E: InteractiveElement>(
         }))
 }
 
-pub(super) fn actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> impl IntoElement {
+pub(super) fn ssh_actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> Stateful<Div> {
     let action = |label: &'static str, icon: assets::IconName, change: Change| {
         let alias = alias.to_owned();
         let button = Button::new(label)
@@ -96,14 +96,17 @@ pub(super) fn actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> impl 
             assets::IconName::Terminal,
             Change::Terminal,
         ))
-        .child(
-            Button::new("host-actions")
-                .icon(IconName::Ellipsis)
-                .xsmall()
-                .ghost()
-                .dropdown_menu(menu(alias, cx))
-                .anchor(Anchor::TopRight),
-        )
+}
+
+pub(super) fn actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> impl IntoElement {
+    ssh_actions(alias, labels, cx).child(
+        Button::new("host-actions")
+            .icon(IconName::Ellipsis)
+            .xsmall()
+            .ghost()
+            .dropdown_menu(menu(alias, cx))
+            .anchor(Anchor::TopRight),
+    )
 }
 
 pub(super) fn menu(

@@ -139,6 +139,10 @@ impl Snapshot {
         self.last_seen.is_some() && self.failure.is_none()
     }
 
+    pub fn free_gpus(&self) -> usize {
+        self.gpus.iter().filter(|gpu| gpu.idle()).count()
+    }
+
     pub fn gpus_in_use(&self) -> usize {
         self.gpus.iter().filter(|gpu| self.gpu_in_use(gpu)).count()
     }

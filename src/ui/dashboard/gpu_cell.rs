@@ -31,7 +31,7 @@ pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
     let gpu = view.frame;
     let login = view.login;
     let mine = view.mine;
-    let idle = view.idle;
+    let idle = view.occupancy == crate::ui::motion::Occupancy::Free;
     let accent = view.tint(p);
     let usage = row()
         .justify_between()

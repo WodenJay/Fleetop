@@ -59,6 +59,7 @@ fn totals_follow_shared_devices_outages_and_visibility() {
     let live = Totals {
         online: 1,
         devices: 2,
+        free: 0,
         mine: 2,
         unreachable: 0,
     };
@@ -82,8 +83,19 @@ fn totals_follow_shared_devices_outages_and_visibility() {
     for gpu in &mut finished.gpus {
         gpu.allocations = Some(vec![]);
     }
+    finished.gpus[0].utilization = Some(0);
+    finished.gpus[1].utilization = None;
     sessions.update(&mut layout, &aliases[0], Ok(finished));
-    assert_eq!(totals(&sessions.sections), Totals { mine: 0, ..live });
+    assert_eq!(
+        totals(&sessions.sections),
+        Totals {
+            mine: 0,
+            free: 1,
+            ..live
+        }
+    );
+    sessions.update(&mut layout, &aliases[0], Err("offline".into()));
+    assert_eq!(totals(&sessions.sections).free, 0);
     layout.hidden.insert(aliases[0].clone());
     sessions.sync(&aliases, &mut layout, |_| ());
     assert_eq!(totals(&sessions.sections), Totals::default());

@@ -1,6 +1,7 @@
 mod gpu_cell;
 mod host_card;
 mod layout;
+mod overview;
 
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
@@ -75,8 +76,9 @@ impl Fleetop {
     ) -> impl IntoElement {
         let p = palette(cx);
         let cards_width = (width - 48.).min(1760.);
+        let overview = self.layout.mode == crate::settings::Mode::Overview;
         let heading = row()
-            .mb(dp(10.))
+            .mb(dp(if overview { 8. } else { 10. }))
             .gap(dp(8.))
             .text_color(rgb(p.muted))
             .text_size(dp(11.))
@@ -88,38 +90,55 @@ impl Fleetop {
                     .child("Servers"),
             )
             .child(div().flex_1())
-            .child(
-                div()
-                    .w(dp(18.))
-                    .h(dp(10.))
-                    .rounded(dp(3.))
-                    .border_1()
-                    .border_color(rgb(p.mine))
-                    .bg(rgb(p.highlight)),
-            )
-            .child("Your processes")
-            .child(
-                track(10., p)
-                    .ml(dp(8.))
-                    .w(dp(18.))
-                    .child(segment(0.5, p.users[1]))
-                    .child(segment(0.5, p.users[0])),
-            )
-            .child("Others")
-            .child(
-                div()
-                    .ml(dp(8.))
-                    .w(dp(18.))
-                    .h(dp(10.))
-                    .rounded(dp(3.))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(rgb(p.muted)),
-            )
-            .child("Idle");
+            .when(overview, |heading| {
+                heading
+                    .child(overview::ring(p).size(dp(9.)))
+                    .child("Free")
+                    .child(super::dot(p.mine).ml(dp(4.)))
+                    .child("You")
+                    .child(super::dot(p.users[1]).ml(dp(4.)))
+                    .child("Others")
+            })
+            .when(!overview, |heading| {
+                heading
+                    .child(
+                        div()
+                            .w(dp(18.))
+                            .h(dp(10.))
+                            .rounded(dp(3.))
+                            .border_1()
+                            .border_color(rgb(p.mine))
+                            .bg(rgb(p.highlight)),
+                    )
+                    .child("Your processes")
+                    .child(
+                        track(10., p)
+                            .ml(dp(8.))
+                            .w(dp(18.))
+                            .child(segment(0.5, p.users[1]))
+                            .child(segment(0.5, p.users[0])),
+                    )
+                    .child("Others")
+                    .child(
+                        div()
+                            .ml(dp(8.))
+                            .w(dp(18.))
+                            .h(dp(10.))
+                            .rounded(dp(3.))
+                            .border_1()
+                            .border_dashed()
+                            .border_color(rgb(p.muted)),
+                    )
+                    .child("Idle")
+            });
         let mut content = div()
             .w(dp(cards_width))
-            .pt(dp(20.))
+            .when_some(self.motion.switch_remaining(), |view, remaining| {
+                view.relative()
+                    .top(dp(6. * remaining))
+                    .opacity(1. - remaining)
+            })
+            .pt(dp(if overview { 14. } else { 20. }))
             .pb(dp(110.))
             .child(heading)
             .children(self.layout.error.clone());
@@ -151,11 +170,8 @@ impl Fleetop {
             } else {
                 IconName::ChevronDown
             };
-            let devices: usize = hosts
-                .iter()
-                .filter(|host| host.live())
-                .map(|host| host.gpus.len())
-                .sum();
+            let crate::app::Totals { devices, free, .. } =
+                crate::app::host_totals(hosts.iter().copied());
             let header = row()
                 .id(("section", index))
                 .gap(dp(8.))
@@ -188,49 +204,60 @@ impl Fleetop {
                         .text_size(dp(10.5))
                         .child(hosts.len().to_string()),
                 )
-                .child(
-                    div()
-                        .font_family(super::MONO)
-                        .text_size(dp(11.))
-                        .text_color(rgb(p.muted))
-                        .child(format!(
-                            "{devices} GPU{}",
-                            if devices == 1 { "" } else { "s" }
-                        )),
-                )
-                .child(div().flex_1().h(px(1.)).bg(rgb(p.line)));
-            let header = organize::drop_target(header, &section.name, None, cx);
-            content = content.child(div().mb(dp(14.)).child(header).when(
-                !collapsed || fold.is_some(),
-                |body| {
-                    // Clip a naturally sized grid so wrapping and card origins stay stable.
-                    let clip = div().when_some(fraction, |d, f| {
-                        d.overflow_hidden().h(measure.get() * f).opacity(f)
-                    });
-                    body.child(
-                        clip.child(
-                            div()
-                                .relative()
-                                .child(
-                                    canvas(
-                                        move |bounds, _, _| measure.set(bounds.size.height),
-                                        |_, _, _, _| {},
-                                    )
-                                    .absolute()
-                                    .inset_0(),
-                                )
-                                .flex()
-                                .flex_wrap()
-                                .gap(dp(12.))
-                                .pt(dp(8.))
-                                .pb(dp(6.))
-                                .children(hosts.into_iter().map(|host| {
-                                    host_card::card(host, cards_width, &section.name, self, cx)
-                                })),
-                        ),
+                .when(devices > 0, |header| {
+                    header.child(
+                        div()
+                            .font_family(super::MONO)
+                            .text_size(dp(11.))
+                            .text_color(rgb(p.muted))
+                            .child(format!("{free} / {devices} free")),
                     )
-                },
-            ));
+                })
+                .child(div().flex_1().h(px(1.)).bg(rgb(p.line)));
+            let header = header.when(!overview, |h| {
+                organize::drop_target(h, &section.name, None, cx)
+            });
+            content = content.child(
+                div()
+                    .mb(dp(if overview { 12. } else { 14. }))
+                    .child(header)
+                    .when(!collapsed || fold.is_some(), |body| {
+                        // Clip a naturally sized grid so wrapping and card origins stay stable.
+                        let clip = div().when_some(fraction, |d, f| {
+                            d.overflow_hidden().h(measure.get() * f).opacity(f)
+                        });
+                        body.child(
+                            clip.child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, _| measure.set(bounds.size.height),
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                    .when(overview, |grid| {
+                                        let columns =
+                                            ((cards_width + 8.) / (194. + 8.)).floor().max(1.)
+                                                as u16;
+                                        grid.grid()
+                                            .grid_cols(columns)
+                                            .gap(dp(8.))
+                                            .pt(dp(6.))
+                                            .pb(dp(4.))
+                                    })
+                                    .when(!overview, |grid| {
+                                        grid.flex().flex_wrap().gap(dp(12.)).pt(dp(8.)).pb(dp(6.))
+                                    })
+                                    .children(hosts.into_iter().map(|host| {
+                                        host_card::card(host, cards_width, &section.name, self, cx)
+                                    })),
+                            ),
+                        )
+                    }),
+            );
         }
         div()
             .id("dashboard")

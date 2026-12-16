@@ -10,13 +10,17 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
+        tooltip::Tooltip,
     },
     prelude::*,
     *,
 };
 
 use super::{Colors, MONO, dot, dp, palette, row};
-use crate::app::{Fleetop, Totals};
+use crate::{
+    app::{Fleetop, Totals},
+    settings::Mode,
+};
 
 pub(super) static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
@@ -26,11 +30,78 @@ pub(super) static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
 });
 
 impl Fleetop {
+    fn mode_switch(&self, labels: bool, cx: &Context<Self>) -> Div {
+        let p = palette(cx);
+        let segment = |mode, label: &'static str| {
+            let selected = self.layout.mode == mode;
+            let ink = rgb(if selected { p.text } else { p.muted });
+            let icon = match mode {
+                Mode::Cards => div()
+                    .flex()
+                    .flex_col()
+                    .gap(dp(2.))
+                    .children((0..2).map(|_| {
+                        div()
+                            .w(dp(12.))
+                            .h(dp(5.))
+                            .rounded(dp(1.5))
+                            .border_1()
+                            .border_color(ink)
+                    })),
+                Mode::Overview => div()
+                    .grid()
+                    .grid_cols(3)
+                    .gap(dp(1.5))
+                    .size(dp(12.))
+                    .children((0..9).map(|_| div().size(dp(3.)).rounded_full().bg(ink))),
+            };
+            row()
+                .id(label)
+                .cursor_pointer()
+                .h(dp(22.))
+                .px(dp(if labels { 8. } else { 6. }))
+                .gap(dp(5.))
+                .rounded(dp(6.))
+                .text_size(dp(12.))
+                .text_color(ink)
+                .when(selected, |s| s.bg(rgb(p.line)))
+                .hover(move |s| s.text_color(rgb(p.text)))
+                .child(icon)
+                .when(labels, |s| s.child(label))
+                .tooltip(move |window, cx| {
+                    Tooltip::new(format!(
+                        "{label} ({} O)",
+                        if cfg!(target_os = "macos") {
+                            "Cmd"
+                        } else {
+                            "Ctrl"
+                        }
+                    ))
+                    .build(window, cx)
+                })
+                .on_click(cx.listener(move |app, _, _, cx| app.set_mode(mode, cx)))
+        };
+        row()
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(dp(8.))
+            .p(dp(2.))
+            .gap(dp(2.))
+            .child(segment(Mode::Cards, "Cards"))
+            .child(segment(Mode::Overview, "Overview"))
+    }
+
     pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let totals = crate::app::totals(self.sessions.sections());
         let live = totals.online > 0;
-        let inline = width > 1220.;
+        let inline = width
+            > if self.settings.is_some() {
+                1220.
+            } else {
+                1440.
+            };
+        let labels = width >= 760.;
         let hidden: Vec<_> = self
             .aliases
             .iter()
@@ -97,13 +168,14 @@ impl Fleetop {
             .occlude()
             .gap(dp(4.))
             .when(!settings, |bar| {
-                bar.child(
-                    div().w(dp((width - 455.).clamp(70., 280.))).child(
+                let reserved = if labels { 622. } else { 519. };
+                bar.child(self.mode_switch(labels, cx)).child(
+                    div().w(dp((width - reserved).clamp(70., 280.))).child(
                         Input::new(&self.search)
                             .small()
                             .cleanable(true)
                             .when(
-                                width >= 700. && self.search.read(cx).value().is_empty(),
+                                width - reserved >= 200. && self.search.read(cx).value().is_empty(),
                                 |input| {
                                     input.suffix(
                                         div()
@@ -167,16 +239,12 @@ impl Fleetop {
                     .gap(dp(if width > 550. { 16. } else { 4. }))
                     .whitespace_nowrap()
                     .child(brand)
-                    .when(inline, |bar| bar.child(Self::summary(totals, false, p)))
+                    .when(inline, |bar| bar.child(Self::summary(totals, width, p)))
                     .child(div().flex_1())
                     .child(controls),
             );
         div().flex_shrink_0().child(bar).when(!inline, |view| {
-            view.child(
-                Self::summary(totals, width <= 600., p)
-                    .justify_center()
-                    .h(dp(30.)),
-            )
+            view.child(Self::summary(totals, width, p).justify_center().h(dp(30.)))
         })
     }
 
@@ -184,36 +252,48 @@ impl Fleetop {
         Totals {
             online,
             devices,
+            free,
             mine,
             unreachable,
         }: Totals,
-        compact: bool,
+        width: f32,
         p: Colors,
     ) -> Div {
+        let compact = width <= 600.;
+        let tight = width < 420.;
         row()
-            .text_size(dp(12.5))
+            .text_size(dp(if tight { 11. } else { 12.5 }))
             .text_color(rgb(p.secondary))
-            .gap(dp(8.))
+            .gap(dp(if tight { 3. } else { 8. }))
             .children(
                 [
-                    (online, if compact { "online" } else { "hosts online" }),
-                    (devices, "GPUs"),
-                    (mine, if compact { "yours" } else { "in use by you" }),
-                    (unreachable, "unreachable"),
+                    (
+                        online,
+                        if compact { "online" } else { "hosts online" },
+                        None,
+                    ),
+                    (devices, "GPUs", None),
+                    (free, "free", None),
+                    (
+                        mine,
+                        if compact { "yours" } else { "in use by you" },
+                        Some(p.mine),
+                    ),
+                    (unreachable, "unreachable", None),
                 ]
                 .into_iter()
                 .enumerate()
-                .map(|(i, (count, label))| {
+                .map(|(i, (count, label, accent))| {
                     row()
                         .gap(dp(4.))
                         .when(i > 0, |r| {
                             r.child(div().text_color(rgb(p.muted)).mr(dp(4.)).child("·"))
                         })
-                        .when(i == 2, |r| r.child(dot(p.mine)))
+                        .when_some(accent, |r, color| r.child(dot(color)))
                         .child(
                             div()
                                 .font_family(MONO)
-                                .text_color(rgb(if i == 2 { p.mine } else { p.text }))
+                                .text_color(rgb(accent.unwrap_or(p.text)))
                                 .child(count.to_string()),
                         )
                         .child(label)

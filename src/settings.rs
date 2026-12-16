@@ -26,6 +26,14 @@ pub enum Scale {
     Large,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Cards,
+    Overview,
+}
+
 impl Scale {
     pub fn factor(self) -> f32 {
         match self {
@@ -64,6 +72,7 @@ pub struct Layout {
     pub error: Option<String>,
     pub theme: Appearance,
     pub scale: Scale,
+    pub mode: Mode,
     pub terminal: Terminal,
     groups: Vec<Group>,
     pins: Vec<String>,
@@ -272,12 +281,15 @@ mod tests {
         let mut layout = Layout::open(Some(path.clone()));
         assert_eq!(layout.theme, Appearance::Dark);
         assert_eq!(layout.scale, Scale::Normal);
+        assert_eq!(layout.mode, Mode::Cards);
+        layout.mode = Mode::Overview;
         layout.theme = Appearance::System;
         layout.scale = Scale::Large;
         layout.save();
         let layout = Layout::open(Some(path));
         assert_eq!(layout.theme, Appearance::System);
         assert_eq!(layout.scale, Scale::Large);
+        assert_eq!(layout.mode, Mode::Overview);
     }
 
     fn hosts() -> Vec<Snapshot> {

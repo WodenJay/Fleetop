@@ -112,6 +112,11 @@ impl Render for Fleetop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let now = std::time::Instant::now();
+        if self.motion.switch_remaining().is_some() {
+            window.request_animation_frame();
+        } else {
+            self.motion.switched = None;
+        }
         if self
             .motion
             .fold

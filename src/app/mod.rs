@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    settings::{Layout, Section},
+    settings::{Layout, Mode, Section},
     ssh,
 };
 
@@ -19,16 +19,22 @@ use crate::{
 pub struct Totals {
     pub online: usize,
     pub devices: usize,
+    pub free: usize,
     pub mine: usize,
     pub unreachable: usize,
 }
 
 pub fn totals(sections: &[Section]) -> Totals {
+    host_totals(sections.iter().flat_map(|s| &s.hosts))
+}
+
+pub fn host_totals<'a>(hosts: impl Iterator<Item = &'a crate::model::Snapshot>) -> Totals {
     let mut counts = Totals::default();
-    for host in sections.iter().flat_map(|s| &s.hosts) {
+    for host in hosts {
         if host.live() {
             counts.online += 1;
             counts.devices += host.gpus.len();
+            counts.free += host.free_gpus();
             counts.mine += host.gpus_used_by_login();
         } else if host.failure.is_some() {
             counts.unreachable += 1;
@@ -49,6 +55,10 @@ fn search_shortcut(stroke: &Keystroke, editing: bool) -> bool {
             "k" => has_primary_modifier(stroke),
             _ => false,
         }
+}
+
+fn mode_shortcut(stroke: &Keystroke, settings_open: bool) -> bool {
+    !settings_open && stroke.key == "o" && has_primary_modifier(stroke)
 }
 
 fn settings_shortcut(stroke: &Keystroke) -> bool {
@@ -94,6 +104,14 @@ impl Fleetop {
             let Some(app) = view.upgrade() else { return };
             if settings_shortcut(&event.keystroke) {
                 app.update(cx, |app, cx| app.toggle_settings(window, cx));
+            } else if mode_shortcut(&event.keystroke, app.read(cx).settings.is_some()) {
+                app.update(cx, |app, cx| {
+                    let mode = match app.layout.mode {
+                        Mode::Cards => Mode::Overview,
+                        Mode::Overview => Mode::Cards,
+                    };
+                    app.set_mode(mode, cx);
+                });
             } else if app.read(cx).settings.is_none()
                 && search_shortcut(
                     &event.keystroke,
@@ -138,6 +156,14 @@ impl Fleetop {
             motion: Default::default(),
             aliases: Vec::new(),
             layout,
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if mode != self.layout.mode {
+            self.detail = None;
+            self.motion.switched = Some(std::time::Instant::now());
+            self.edit_preferences(|layout| layout.mode = mode, cx);
         }
     }
 
@@ -191,6 +217,16 @@ fn search_keys_leave_editors_and_modified_slash_alone() {
             &gpui_kit::Keystroke::parse(key).unwrap(),
             false
         ));
+    }
+}
+
+#[test]
+fn overview_key_only_switches_outside_settings() {
+    let parse = |key| Keystroke::parse(key).unwrap();
+    assert!(mode_shortcut(&parse("ctrl-o"), false));
+    assert!(!mode_shortcut(&parse("ctrl-o"), true));
+    for key in ["o", "ctrl-shift-o", "alt-o"] {
+        assert!(!mode_shortcut(&parse(key), false));
     }
 }
 

@@ -24,10 +24,23 @@ pub(super) fn card(
         .filter(|d| d.alias == alias)
         .map(|d| d.origin.clone())
         .unwrap_or_default();
-    let open = |id: &'static str| {
+    let measure = bounds.clone();
+    let card = div()
+        .id(SharedString::from(alias.clone()))
+        .relative()
+        .child(
+            canvas(move |rect, _, _| measure.set(rect), |_, _, _, _| {})
+                .absolute()
+                .inset_0(),
+        )
+        .bg(rgb(p.panel))
+        .border_1()
+        .border_color(rgb(p.line))
+        .hover(move |card| card.border_color(rgb(p.hover)));
+    let open = |element: Stateful<Div>| {
         let alias = alias.clone();
         let bounds = bounds.clone();
-        div().id(id).cursor_pointer().on_click(cx.listener(
+        element.cursor_pointer().on_click(cx.listener(
             move |app, event: &ClickEvent, window, cx| {
                 if !event.is_right_click() && !event.is_middle_click() {
                     app.open_detail(alias.clone(), bounds.clone(), window, cx);
@@ -37,11 +50,16 @@ pub(super) fn card(
     };
     let name = app.layout.display_name(&host.alias);
     let menu = organize::menu(&host.alias, cx);
+    if app.layout.mode == crate::settings::Mode::Overview {
+        return super::overview::card(open(card), host, app, cx)
+            .context_menu(menu)
+            .into_any_element();
+    }
     let count = host.gpus.len();
     let cols = columns(count, width);
     let basis = 92. * cols as f32 + 6. * (cols - 1) as f32 + 26.;
     let model = host.gpus.first().map_or("—", |g| g.model.as_str());
-    let title = open("host-title")
+    let title = open(div().id("host-title"))
         .flex_1()
         .min_w_0()
         .line_height(dp(17.))
@@ -131,7 +149,7 @@ pub(super) fn card(
                     )
                 })
         });
-    let body = open("host-body")
+    let body = open(div().id("host-body"))
         .flex()
         .flex_col()
         .gap(dp(10.))
@@ -149,14 +167,7 @@ pub(super) fn card(
                     .children(app.motion.gpus(host).map(|gpu| cell(gpu, p))),
             )
         });
-    let card = div()
-        .id(SharedString::from(alias))
-        .relative()
-        .child(
-            canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {})
-                .absolute()
-                .inset_0(),
-        )
+    let card = card
         .flex()
         .flex_col()
         .flex_grow(count as f32)
@@ -167,11 +178,9 @@ pub(super) fn card(
         .gap(dp(10.))
         .p(dp(12.))
         .rounded(dp(14.))
-        .bg(rgb(p.panel))
-        .border_1()
-        .border_color(rgb(p.line))
-        .hover(move |card| card.border_color(rgb(p.hover)))
         .child(header)
         .child(body);
-    organize::drop_target(card, group, Some(host.alias.clone()), cx).context_menu(menu)
+    organize::drop_target(card, group, Some(host.alias.clone()), cx)
+        .context_menu(menu)
+        .into_any_element()
 }

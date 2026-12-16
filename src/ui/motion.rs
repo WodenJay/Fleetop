@@ -1,25 +1,85 @@
 use crate::model::{Allocation, Gpu, Snapshot};
 use std::{collections::HashMap, time::Instant};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Occupancy {
+    Free,
+    Taken,
+    Unknown,
+}
+
+impl Occupancy {
+    fn state(host: &Snapshot, gpu: &Gpu) -> Self {
+        if gpu.idle() {
+            Self::Free
+        } else if host.gpu_in_use(gpu) {
+            Self::Taken
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
 pub(super) struct GpuDisplay<'a> {
+    pub occupancy: Occupancy,
     pub frame: &'a Gpu,
     pub owners: &'a [Allocation],
     pub login: &'a str,
     pub mine: bool,
-    pub idle: bool,
     pub fallback: Option<&'static str>,
+}
+
+impl<'a> GpuDisplay<'a> {
+    fn new(frame: &'a Gpu, gpu: &'a Gpu, login: &'a str, occupancy: Occupancy) -> Self {
+        let owners = gpu.allocations.as_deref().unwrap_or_default();
+        let fallback = owners.is_empty().then_some(match occupancy {
+            Occupancy::Free => "Idle",
+            Occupancy::Taken => "Unknown",
+            Occupancy::Unknown => "—",
+        });
+        Self {
+            frame,
+            owners,
+            login,
+            mine: gpu.used_by(login),
+            occupancy,
+            fallback,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Motion {
     hosts: HashMap<String, Transition>,
+    pub(crate) switched: Option<Instant>,
     pub(super) fold: Option<super::dashboard::Fold>,
 }
 
 struct Transition {
-    from: Snapshot,
-    shown: Snapshot,
+    from: Frame,
+    shown: Frame,
+    opacity: f32,
     started: Instant,
+}
+
+#[derive(Default)]
+struct Frame {
+    metrics: Snapshot,
+    // Metrics omit processes, so remember occupancy even for jobs without an owner.
+    occupancy: Vec<Occupancy>,
+}
+
+impl Frame {
+    fn capture(host: &Snapshot) -> Self {
+        Self {
+            metrics: metrics(host),
+            occupancy: host
+                .gpus
+                .iter()
+                .map(|gpu| Occupancy::state(host, gpu))
+                .collect(),
+        }
+    }
 }
 
 // Only copy display metrics on sample arrival. Status, search, totals and process
@@ -37,8 +97,15 @@ fn metrics(host: &Snapshot) -> Snapshot {
 }
 
 impl Motion {
+    pub(super) fn switch_remaining(&self) -> Option<f32> {
+        let elapsed = self.switched?.elapsed().as_secs_f32() / 0.26;
+        (elapsed < 1.).then(|| (1. - elapsed).powi(3))
+    }
+
     pub(super) fn display<'a>(&'a self, host: &'a Snapshot) -> &'a Snapshot {
-        self.hosts.get(&host.alias).map_or(host, |t| &t.shown)
+        self.hosts
+            .get(&host.alias)
+            .map_or(host, |t| &t.shown.metrics)
     }
 
     pub(super) fn gpus<'a>(&'a self, host: &'a Snapshot) -> impl Iterator<Item = GpuDisplay<'a>> {
@@ -47,25 +114,32 @@ impl Motion {
         // numeric readings interpolate; the frame has no process information.
         host.gpus.iter().zip(&shown.gpus).map(move |(gpu, frame)| {
             debug_assert_eq!(gpu.index, frame.index);
-            let owners = gpu.allocations.as_deref().unwrap_or_default();
-            let idle = gpu.idle();
-            let fallback = owners.is_empty().then(|| {
-                if idle {
-                    "Idle"
-                } else if host.gpu_in_use(gpu) {
-                    "Unknown"
-                } else {
-                    "—"
-                }
-            });
-            GpuDisplay {
-                frame,
-                owners,
-                login: &host.ssh_user,
-                mine: gpu.used_by(&host.ssh_user),
-                idle,
-                fallback,
-            }
+            GpuDisplay::new(frame, gpu, &host.ssh_user, Occupancy::state(host, gpu))
+        })
+    }
+
+    pub(super) fn fading<'a>(
+        &'a self,
+        host: &Snapshot,
+        view: &GpuDisplay,
+    ) -> Option<(GpuDisplay<'a>, f32)> {
+        let t = self.hosts.get(&host.alias)?;
+        let (old, &before) = t
+            .from
+            .metrics
+            .gpus
+            .iter()
+            .zip(&t.from.occupancy)
+            .find(|(g, _)| g.index == view.frame.index && g.model == view.frame.model)?;
+        (matches!(
+            (before, view.occupancy),
+            (Occupancy::Taken, Occupancy::Free) | (Occupancy::Free, Occupancy::Taken)
+        ))
+        .then(|| {
+            (
+                GpuDisplay::new(old, old, &t.from.metrics.ssh_user, before),
+                t.opacity,
+            )
         })
     }
 
@@ -82,34 +156,37 @@ impl Motion {
             self.hosts.insert(
                 host.alias.clone(),
                 Transition {
-                    from: Snapshot::default(),
-                    shown: metrics(host),
+                    from: Frame::default(),
+                    shown: Frame::capture(host),
+                    opacity: 0.,
                     started: now,
                 },
             );
             return false;
         };
         // A timestamp alone cannot distinguish two device lists after a clock reset.
-        if host.last_seen != t.shown.last_seen
+        if host.last_seen != t.shown.metrics.last_seen
             || host.gpus.iter().map(|g| (g.index, &g.model)).ne(t
                 .shown
+                .metrics
                 .gpus
                 .iter()
                 .map(|g| (g.index, &g.model)))
         {
-            t.from = std::mem::replace(&mut t.shown, metrics(host));
+            t.from = std::mem::replace(&mut t.shown, Frame::capture(host));
             t.started = now;
         }
-        if t.from.last_seen.is_none() {
+        if t.from.metrics.last_seen.is_none() {
             return false;
         }
         let elapsed = now.duration_since(t.started).as_secs_f64() / 0.7;
         if elapsed >= 1. {
-            t.shown = metrics(host);
-            t.from = Snapshot::default();
+            t.shown.metrics = metrics(host);
+            t.from = Frame::default();
             return false;
         }
         let k = 1. - (1. - elapsed).powi(3);
+        t.opacity = (1. - k) as f32;
         let mix = |a: f64, b: f64| a + (b - a) * k;
         let percent = |a: Option<u8>, b: Option<u8>| {
             a.zip(b)
@@ -117,8 +194,8 @@ impl Motion {
                 .or(b)
         };
         let mib = |a: u64, b: u64| mix(a as f64, b as f64).round() as u64;
-        let shown = &mut t.shown;
-        let old = &t.from;
+        let shown = &mut t.shown.metrics;
+        let old = &t.from.metrics;
         shown.cpu_percent = percent(old.cpu_percent, host.cpu_percent);
         if let Some((a, b)) = old.load.zip(host.load) {
             shown.load = Some(mix(a.into(), b.into()) as f32);
@@ -157,6 +234,44 @@ impl Motion {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn overview_distinguishes_zero_load_jobs_from_unknown_and_fades_to_free() {
+        let mut host = crate::test_support::section().hosts.pop().unwrap();
+        let now = Instant::now();
+        let mut motion = Motion::default();
+        motion.update(&host, now);
+        assert_eq!(
+            motion.gpus(&host).next().unwrap().occupancy,
+            Occupancy::Taken
+        );
+        host.gpus[0].allocations = None;
+        assert_eq!(
+            motion.gpus(&host).next().unwrap().occupancy,
+            Occupancy::Taken
+        );
+        host.processes = None;
+        assert_eq!(
+            motion.gpus(&host).next().unwrap().occupancy,
+            Occupancy::Unknown
+        );
+        host.last_seen = host.last_seen.map(|t| t + Duration::from_secs(1));
+        host.gpus[0].allocations = Some(vec![]);
+        motion.update(&host, now);
+        motion.update(&host, now + Duration::from_millis(350));
+        let view = motion.gpus(&host).next().unwrap();
+        assert_eq!(view.occupancy, Occupancy::Free);
+        let (old, opacity) = motion.fading(&host, &view).unwrap();
+        assert_eq!(old.occupancy, Occupancy::Taken);
+        assert_eq!(old.owners[0].user, "ehansen");
+        assert_eq!(opacity, 0.125);
+        motion.update(&host, now + Duration::from_millis(700));
+        assert!(
+            motion
+                .fading(&host, &motion.gpus(&host).next().unwrap())
+                .is_none()
+        );
+    }
 
     #[test]
     fn extra_device_memory_does_not_add_an_owner() {
