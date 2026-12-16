@@ -146,10 +146,15 @@ impl Render for Fleetop {
         {
             self.detail = None;
         }
+        self.reorder_frame(width, window, cx);
         let layer = self.detail_layer(width, window, cx);
         div()
             .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key != "escape" {
+                    return;
+                }
+                if app.finish_drag(false, cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 if app.settings.is_some() {
@@ -180,5 +185,6 @@ impl Render for Fleetop {
                     .children(layer)
                     .children(self.settings_layer(cx)),
             )
+            .child(self.drag_layer(width - 48., cx))
     }
 }

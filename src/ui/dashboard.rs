@@ -1,3 +1,6 @@
+mod glide;
+mod reorder;
+pub(super) use reorder::Reorder;
 mod gpu_cell;
 mod host_card;
 mod layout;
@@ -25,6 +28,12 @@ pub(super) struct Fold {
 }
 
 impl Fold {
+    fn fraction(&self, collapsed: bool) -> f32 {
+        let t = (self.started.elapsed().as_secs_f32() / 0.28).min(1.);
+        let target = if collapsed { 0. } else { 1. };
+        target + (self.from - target) * (1. - t).powi(3)
+    }
+
     pub(super) fn active(&self) -> bool {
         self.started.elapsed().as_secs_f32() < 0.28
     }
@@ -145,8 +154,13 @@ impl Fleetop {
             query.is_empty() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
         let mut found = false;
         for (index, section) in self.sessions.sections().iter().enumerate() {
-            let (collapsed, hosts) = filtered(section, &self.layout, query);
-            if hosts.is_empty() && (!show_empty_groups || section.name == PINNED) {
+            let (collapsed, mut hosts) = filtered(section, &self.layout, query);
+            let reorder = &self.motion.reorder;
+            let collapsed = collapsed && !reorder.expanded(&section.name);
+            reorder.preview(section, &mut hosts, self.sessions.sections());
+            if hosts.is_empty()
+                && (!show_empty_groups || (section.name == PINNED && !reorder.dragging()))
+            {
                 continue;
             }
             found = true;
@@ -158,11 +172,7 @@ impl Fleetop {
                 .filter(|f| query.is_empty() && f.group == group);
             let height = fold.map(|f| f.height.clone()).unwrap_or_default();
             let measure = height.clone();
-            let fraction = fold.map(|f| {
-                let t = (f.started.elapsed().as_secs_f32() / 0.28).min(1.);
-                let target = if collapsed { 0. } else { 1. };
-                target + (f.from - target) * (1. - t).powi(3)
-            });
+            let fraction = fold.map(|f| f.fraction(collapsed));
             let from = fraction.unwrap_or(if collapsed { 0. } else { 1. });
             let chevron = if collapsed {
                 IconName::ChevronRight
@@ -213,11 +223,10 @@ impl Fleetop {
                     )
                 })
                 .child(div().flex_1().h(px(1.)).bg(rgb(p.line)));
-            let header = header.when(!overview, |h| {
-                organize::drop_target(h, &section.name, None, cx)
-            });
             content = content.child(
                 div()
+                    .relative()
+                    .child(reorder.measure(section.name.clone()))
                     .mb(dp(if overview { 12. } else { 14. }))
                     .child(header)
                     .when(!collapsed || fold.is_some(), |body| {
@@ -250,8 +259,22 @@ impl Fleetop {
                                     .when(!overview, |grid| {
                                         grid.flex().flex_wrap().gap(dp(12.)).pt(dp(8.)).pb(dp(6.))
                                     })
+                                    .when(hosts.is_empty() && reorder.dragging(), |grid| {
+                                        grid.child(
+                                            div()
+                                                .h(dp(54.))
+                                                .w_full()
+                                                .rounded(dp(10.))
+                                                .border_1()
+                                                .border_dashed()
+                                                .border_color(rgb(p.line)),
+                                        )
+                                    })
                                     .children(hosts.into_iter().map(|host| {
-                                        host_card::card(host, cards_width, &section.name, self, cx)
+                                        reorder.glide(
+                                            host,
+                                            host_card::card(host, cards_width, false, self, cx),
+                                        )
                                     })),
                             ),
                         )
@@ -263,6 +286,7 @@ impl Fleetop {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.motion.reorder.scroll)
             .px(dp((width - cards_width) / 2.))
             .child(content.when(!found, |c| {
                 c.child(div().text_color(rgb(p.muted)).child("No matching hosts"))

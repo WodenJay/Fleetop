@@ -164,6 +164,26 @@ impl Layout {
     }
 
     /// Drop onto a card's original slot, or append on a section header.
+    // `place` takes a slot in the original order, including hidden/offline aliases.
+    pub fn place_before(&mut self, alias: &str, group: &str, before: Option<&str>) {
+        let order = if group == PINNED {
+            Some(&self.pins)
+        } else {
+            self.groups
+                .iter()
+                .find(|g| g.name == group)
+                .map(|g| &g.aliases)
+        };
+        let mut target = before;
+        if let (Some(order), Some(next)) = (order, before)
+            && let Some(i) = order.iter().position(|a| a == next)
+            && order[..i].iter().any(|a| a == alias)
+        {
+            target = Some(&order[i - 1]);
+        }
+        self.place(alias, group, target.map(str::to_owned).as_deref());
+    }
+
     pub fn place(&mut self, alias: &str, group: &str, target: Option<&str>) {
         if target == Some(alias) || group == UNREACHABLE || group.is_empty() {
             return;
@@ -299,6 +319,19 @@ mod tests {
                 ..Default::default()
             })
             .into()
+    }
+
+    #[test]
+    fn preview_slot_survives_forward_moves_pinning_and_invalid_drops() {
+        let mut layout = Layout::default();
+        layout.regroup(hosts());
+        layout.place_before("alpha", "Hosts", Some("gamma"));
+        assert_eq!(layout.regroup(hosts())[1].hosts[1].alias, "alpha");
+        layout.place_before("alpha", PINNED, None);
+        layout.place_before("alpha", UNREACHABLE, None);
+        assert_eq!(layout.regroup(hosts())[0].hosts[0].alias, "alpha");
+        layout.unpin("alpha");
+        assert_eq!(layout.regroup(hosts())[1].hosts[1].alias, "alpha");
     }
 
     #[test]

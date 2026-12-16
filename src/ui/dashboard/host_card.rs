@@ -4,7 +4,6 @@ use super::{dp, gpu_cell::cell, layout::columns, organize};
 use crate::{
     app::Fleetop,
     model::Snapshot,
-    settings::UNREACHABLE,
     ui::metrics::{memory, percent, ram_bar},
     ui::{MONO, dot, palette, row, status, status_dot},
 };
@@ -12,7 +11,7 @@ use crate::{
 pub(super) fn card(
     host: &Snapshot,
     width: f32,
-    group: &str,
+    floating: bool,
     app: &Fleetop,
     cx: &Context<Fleetop>,
 ) -> impl IntoElement {
@@ -37,21 +36,33 @@ pub(super) fn card(
         .border_1()
         .border_color(rgb(p.line))
         .hover(move |card| card.border_color(rgb(p.hover)));
-    let open = |element: Stateful<Div>| {
-        let alias = alias.clone();
-        let bounds = bounds.clone();
-        element.cursor_pointer().on_click(cx.listener(
-            move |app, event: &ClickEvent, window, cx| {
-                if !event.is_right_click() && !event.is_middle_click() {
-                    app.open_detail(alias.clone(), bounds.clone(), window, cx);
-                }
-            },
-        ))
-    };
+    let grab = bounds.clone();
+    let key = alias.clone();
+    let draggable = host.failure.is_none() && !floating;
+    let card = card
+        .cursor_pointer()
+        .capture_any_mouse_down(cx.listener(move |app, e: &MouseDownEvent, _, cx| {
+            app.motion.reorder.suppress_click = false;
+            if e.button == MouseButton::Left && app.search.read(cx).value().is_empty() && draggable
+            {
+                app.motion
+                    .reorder
+                    .begin(key.clone(), e.position, grab.get());
+            }
+        }))
+        .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
+            if !app.motion.reorder.suppress_click
+                && !event.is_right_click()
+                && !event.is_middle_click()
+            {
+                app.open_detail(alias.clone(), bounds.clone(), window, cx);
+            }
+        }));
     let name = app.layout.display_name(&host.alias);
     let menu = organize::menu(&host.alias, cx);
     if app.layout.mode == crate::settings::Mode::Overview {
-        return super::overview::card(open(card), host, app, cx)
+        return super::overview::card(card, host, app, cx)
+            .when(floating, |c| c.size_full())
             .context_menu(menu)
             .into_any_element();
     }
@@ -59,7 +70,8 @@ pub(super) fn card(
     let cols = columns(count, width);
     let basis = 92. * cols as f32 + 6. * (cols - 1) as f32 + 26.;
     let model = host.gpus.first().map_or("—", |g| g.model.as_str());
-    let title = open(div().id("host-title"))
+    let title = div()
+        .id("host-title")
         .flex_1()
         .min_w_0()
         .line_height(dp(17.))
@@ -89,9 +101,6 @@ pub(super) fn card(
         });
     let header = row()
         .gap(dp(6.))
-        .when(group != UNREACHABLE, |r| {
-            r.child(organize::grip(&host.alias, p))
-        })
         .child(title)
         .child(organize::actions(&host.alias, false, cx));
     let shown = app.motion.display(host);
@@ -149,7 +158,8 @@ pub(super) fn card(
                     )
                 })
         });
-    let body = open(div().id("host-body"))
+    let body = div()
+        .id("host-body")
         .flex()
         .flex_col()
         .gap(dp(10.))
@@ -180,7 +190,7 @@ pub(super) fn card(
         .rounded(dp(14.))
         .child(header)
         .child(body);
-    organize::drop_target(card, group, Some(host.alias.clone()), cx)
+    card.when(floating, |c| c.size_full().flex_none().max_w_full())
         .context_menu(menu)
         .into_any_element()
 }

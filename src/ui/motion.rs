@@ -50,6 +50,7 @@ impl<'a> GpuDisplay<'a> {
 
 #[derive(Default)]
 pub(crate) struct Motion {
+    pub(super) reorder: super::dashboard::Reorder,
     hosts: HashMap<String, Transition>,
     pub(crate) switched: Option<Instant>,
     pub(super) fold: Option<super::dashboard::Fold>,

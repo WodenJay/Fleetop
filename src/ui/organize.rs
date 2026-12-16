@@ -2,7 +2,7 @@ use crate::{
     app::Fleetop,
     settings::{PINNED, UNREACHABLE},
     ssh::terminal,
-    ui::{Colors, dp, palette},
+    ui::dp,
 };
 use gpui_kit::{
     component::{
@@ -15,56 +15,6 @@ use gpui_kit::{
     prelude::*,
     *,
 };
-
-struct DragHost(String);
-
-impl Render for DragHost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .rounded_md()
-            .p_2()
-            .bg(rgb(palette(cx).panel))
-            .text_color(rgb(palette(cx).text))
-            .child(self.0.clone())
-    }
-}
-
-pub(super) fn grip(alias: &str, p: Colors) -> impl IntoElement {
-    div()
-        .id("grip")
-        .cursor_grab()
-        .text_color(rgb(p.muted))
-        .py(dp(8.))
-        .child(Icon::new(assets::IconName::GripVertical).size(dp(14.)))
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .on_drag(DragHost(alias.to_owned()), |host, _, _, cx| {
-            cx.new(|_| DragHost(host.0.clone()))
-        })
-}
-
-pub(super) fn drop_target<E: InteractiveElement>(
-    element: E,
-    group: &str,
-    target: Option<String>,
-    cx: &Context<Fleetop>,
-) -> E {
-    if group == UNREACHABLE {
-        return element;
-    }
-    let group = group.to_owned();
-    element
-        .drag_over::<DragHost>(|style, _, _, cx| {
-            style
-                .bg(rgb(palette(cx).highlight))
-                .border_color(rgb(palette(cx).mine))
-        })
-        .on_drop(cx.listener(move |app, host: &DragHost, _, cx| {
-            app.edit_layout(
-                |layout| layout.place(&host.0, &group, target.as_deref()),
-                cx,
-            );
-        }))
-}
 
 pub(super) fn ssh_actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> Stateful<Div> {
     let action = |label: &'static str, icon: assets::IconName, change: Change| {
