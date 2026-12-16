@@ -179,12 +179,6 @@ impl Fleetop {
         })
         .detach();
         crate::ui::theme::restyle(&layout, window, cx);
-        cx.observe_window_appearance(window, |app, window, cx| {
-            if app.layout.theme == crate::settings::Appearance::System {
-                crate::ui::theme::restyle(&app.layout, window, cx);
-            }
-        })
-        .detach();
         Self {
             sessions: Sessions::default(),
             _shortcut: shortcut,

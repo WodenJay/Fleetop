@@ -7,16 +7,76 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[test]
+fn theme_menu_starts_with_fleetop_then_sorts_by_name() {
+    let names = Appearance::ALL.map(Appearance::name);
+    assert_eq!(names.len(), 15);
+    assert_eq!(&names[..2], &["Fleetop Dark", "Fleetop Light"]);
+    assert!(names[2..].windows(2).all(|pair| pair[0] < pair[1]));
+}
+
 pub const PINNED: &str = "Pinned";
 pub const UNREACHABLE: &str = "Unreachable";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Appearance {
-    Light,
     #[default]
-    Dark,
-    System,
+    FleetopDark,
+    FleetopLight,
+    CatppuccinLatte,
+    CatppuccinMocha,
+    Dracula,
+    GitHubDark,
+    GitHubLight,
+    GruvboxDark,
+    Nord,
+    OneDark,
+    SolarizedDark,
+    SolarizedLight,
+    TokyoNight,
+    VsCodeDarkModern,
+    VsCodeLightModern,
+}
+
+impl Appearance {
+    pub const ALL: [Self; 15] = [
+        Self::FleetopDark,
+        Self::FleetopLight,
+        Self::CatppuccinLatte,
+        Self::CatppuccinMocha,
+        Self::Dracula,
+        Self::GitHubDark,
+        Self::GitHubLight,
+        Self::GruvboxDark,
+        Self::Nord,
+        Self::OneDark,
+        Self::SolarizedDark,
+        Self::SolarizedLight,
+        Self::TokyoNight,
+        Self::VsCodeDarkModern,
+        Self::VsCodeLightModern,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FleetopDark => "Fleetop Dark",
+            Self::FleetopLight => "Fleetop Light",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::Dracula => "Dracula",
+            Self::GitHubDark => "GitHub Dark",
+            Self::GitHubLight => "GitHub Light",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::Nord => "Nord",
+            Self::OneDark => "One Dark",
+            Self::SolarizedDark => "Solarized Dark",
+            Self::SolarizedLight => "Solarized Light",
+            Self::TokyoNight => "Tokyo Night",
+            Self::VsCodeDarkModern => "VS Code Dark Modern",
+            Self::VsCodeLightModern => "VS Code Light Modern",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,15 +421,15 @@ mod tests {
         let path = dir.path().join("layout.json");
         fs::write(&path, "{}").unwrap();
         let mut layout = Layout::open(Some(path.clone()));
-        assert_eq!(layout.theme, Appearance::Dark);
+        assert_eq!(layout.theme, Appearance::FleetopDark);
         assert_eq!(layout.scale, Scale::Normal);
         assert_eq!(layout.mode, Mode::Cards);
         layout.mode = Mode::Overview;
-        layout.theme = Appearance::System;
+        layout.theme = Appearance::Nord;
         layout.scale = Scale::Large;
         layout.save();
         let layout = Layout::open(Some(path));
-        assert_eq!(layout.theme, Appearance::System);
+        assert_eq!(layout.theme, Appearance::Nord);
         assert_eq!(layout.scale, Scale::Large);
         assert_eq!(layout.mode, Mode::Overview);
     }

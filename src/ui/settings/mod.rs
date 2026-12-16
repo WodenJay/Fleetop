@@ -20,12 +20,14 @@ use crate::app::Fleetop;
 /// The open settings page and the editor it keeps across renders.
 pub(crate) struct SettingsPanel {
     focus: FocusHandle,
+    picker: appearance::Picker,
     template: Entity<InputState>,
     _template_events: Subscription,
 }
 
 impl Fleetop {
     pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_picker(false, window, cx);
         if let Some(panel) = self.settings.take() {
             let template = panel.template.read(cx).value();
             self.save_template(&template, cx);
@@ -55,6 +57,7 @@ impl Fleetop {
             });
             self.settings = Some(SettingsPanel {
                 focus,
+                picker: appearance::Picker::default(),
                 template,
                 _template_events: events,
             });

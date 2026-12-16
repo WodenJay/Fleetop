@@ -68,7 +68,7 @@ $start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", '--ui-
 $start.UseShellExecute = $false
 $start.WorkingDirectory = $root
 $start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
-foreach ($theme in 'dark','light') {
+foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
     foreach ($scale in 'normal','large') {
         @{
             mode = $Mode.ToLowerInvariant(); theme = $theme; scale = $scale

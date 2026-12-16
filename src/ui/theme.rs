@@ -1,9 +1,13 @@
+mod palettes;
+mod widgets;
+
 use crate::settings::{Appearance, Layout, Scale};
 use gpui_kit::{
-    App, Rems, Window, WindowAppearance,
+    App, Rems, Window,
     component::{Theme, ThemeMode},
     px, rems,
 };
+use std::time::{Duration, Instant};
 
 /// gpui-component sizes its widgets in rems of `Theme::font_size`, 16px by default.
 const REM: f32 = 16.;
@@ -21,8 +25,11 @@ pub(super) fn scale(window: &Window) -> f32 {
 
 /// Theme reloads may reset fonts, so the scale is always reapplied after the mode.
 pub(crate) fn restyle(layout: &Layout, window: &mut Window, cx: &mut App) {
-    layout.theme.apply(window, cx);
-    layout.scale.apply(cx);
+    let target = layout.theme.palette();
+    if !cx.has_global::<Fade>() {
+        cx.set_global(Fade::new(target, Instant::now()));
+    }
+    apply(layout.theme, layout.scale, window, cx);
 }
 
 impl Scale {
@@ -36,19 +43,45 @@ impl Scale {
 }
 
 impl Appearance {
-    fn mode(self, desktop: WindowAppearance) -> ThemeMode {
+    fn mode(self) -> ThemeMode {
         match self {
-            Self::Dark => ThemeMode::Dark,
-            Self::Light => ThemeMode::Light,
-            Self::System => desktop.into(),
+            Self::FleetopLight
+            | Self::GitHubLight
+            | Self::SolarizedLight
+            | Self::CatppuccinLatte
+            | Self::VsCodeLightModern => ThemeMode::Light,
+            _ => ThemeMode::Dark,
         }
-    }
-
-    fn apply(self, window: &mut Window, cx: &mut App) {
-        Theme::change(self.mode(window.appearance()), Some(window), cx);
     }
 }
 
+impl gpui_kit::Global for Fade {}
+
+pub(super) fn apply(theme: Appearance, scale: Scale, window: &mut Window, cx: &mut App) {
+    if Theme::global(cx).mode != theme.mode() {
+        Theme::change(theme.mode(), Some(window), cx);
+    }
+    scale.apply(cx);
+    let fade = cx.global_mut::<Fade>();
+    let running = fade.current != fade.target;
+    fade.retarget(theme.palette(), Instant::now());
+    let colors = fade.current.widgets();
+    if !running && fade.current != fade.target {
+        window.on_next_frame(frame);
+    }
+    Theme::update(cx, |theme| theme.colors = colors);
+}
+
+fn frame(window: &mut Window, cx: &mut App) {
+    let fade = cx.global_mut::<Fade>();
+    if fade.advance(Instant::now()) {
+        window.on_next_frame(frame);
+    }
+    let colors = fade.current.widgets();
+    Theme::update(cx, |theme| theme.colors = colors);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Palette {
     pub bg: u32,
     pub title: u32,
@@ -106,21 +139,87 @@ const LIGHT: Palette = Palette {
     ],
 };
 
-pub(super) type Colors = &'static Palette;
+#[test]
+fn fade_retargets_from_the_last_frame() {
+    let now = Instant::now();
+    let mut fade = Fade::new(DARK, now);
+    fade.retarget(LIGHT, now);
+    let halfway = now + Duration::from_millis(100);
+    fade.advance(halfway);
+    assert_eq!(fade.current.bg, 0xd8d9db);
+    let visible = fade.current;
+    fade.retarget(DARK, halfway);
+    fade.advance(halfway);
+    assert_eq!(fade.current, visible);
+    assert!(!fade.advance(halfway + Duration::from_millis(200)));
+    assert_eq!(fade.current, DARK);
+}
 
-pub(super) fn palette(cx: &App) -> Colors {
-    if Theme::global(cx).mode.is_dark() {
-        &DARK
-    } else {
-        &LIGHT
+struct Fade {
+    current: Palette,
+    from: Palette,
+    target: Palette,
+    started: Instant,
+}
+
+impl Fade {
+    fn new(current: Palette, started: Instant) -> Self {
+        Self {
+            current,
+            from: current,
+            target: current,
+            started,
+        }
+    }
+
+    fn retarget(&mut self, target: Palette, now: Instant) {
+        if self.target != target {
+            self.from = self.current;
+            self.target = target;
+            self.started = now;
+        }
+    }
+
+    fn advance(&mut self, now: Instant) -> bool {
+        let t = now.duration_since(self.started).as_secs_f32()
+            / Duration::from_millis(200).as_secs_f32();
+        if t >= 1. {
+            self.current = self.target;
+            return false;
+        }
+        let weight = 1. - (1. - t).powi(3);
+        let mix = |a: u32, b: u32| {
+            let channel = |shift: u32| {
+                let x = ((a >> shift) & 255) as f32;
+                let y = ((b >> shift) & 255) as f32;
+                ((x + (y - x) * weight).round() as u32) << shift
+            };
+            channel(16) | channel(8) | channel(0)
+        };
+        let (a, b) = (self.from, self.target);
+        self.current = Palette {
+            bg: mix(a.bg, b.bg),
+            title: mix(a.title, b.title),
+            panel: mix(a.panel, b.panel),
+            raised: mix(a.raised, b.raised),
+            line: mix(a.line, b.line),
+            hover: mix(a.hover, b.hover),
+            text: mix(a.text, b.text),
+            secondary: mix(a.secondary, b.secondary),
+            muted: mix(a.muted, b.muted),
+            online: mix(a.online, b.online),
+            error: mix(a.error, b.error),
+            mine: mix(a.mine, b.mine),
+            ink: mix(a.ink, b.ink),
+            highlight: mix(a.highlight, b.highlight),
+            users: std::array::from_fn(|i| mix(a.users[i], b.users[i])),
+        };
+        true
     }
 }
 
-#[test]
-fn only_system_tracks_the_desktop() {
-    use WindowAppearance::*;
-    assert!(Appearance::System.mode(VibrantDark).is_dark());
-    assert!(!Appearance::System.mode(Light).is_dark());
-    assert!(Appearance::Dark.mode(Light).is_dark());
-    assert!(!Appearance::Light.mode(Dark).is_dark());
+pub(super) type Colors = Palette;
+
+pub(super) fn palette(cx: &App) -> Colors {
+    cx.global::<Fade>().current
 }

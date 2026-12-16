@@ -150,6 +150,10 @@ impl Render for Fleetop {
         let layer = self.detail_layer(width, window, cx);
         div()
             .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
+                if app.picker_key(&event.keystroke.key, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key != "escape" {
                     return;
                 }
