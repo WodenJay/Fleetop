@@ -1,17 +1,14 @@
 mod glide;
 mod reorder;
 pub(super) use reorder::Reorder;
-mod gpu_cell;
-mod host_card;
-mod layout;
-mod overview;
+mod cards;
 
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
 use super::{
     dp,
     metrics::{segment, track},
-    organize, palette, row,
+    palette, row,
 };
 use crate::{
     app::Fleetop,
@@ -80,7 +77,7 @@ pub(super) fn card_visible(
     })
 }
 
-fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {
+pub(super) fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {
     sections
         .iter()
         .flat_map(|s| &s.hosts)
@@ -124,7 +121,7 @@ impl Fleetop {
             .child(div().flex_1())
             .when(overview, |heading| {
                 heading
-                    .child(overview::ring(p).size(dp(9.)))
+                    .child(cards::ring(p).size(dp(9.)))
                     .child("Free")
                     .child(super::dot(p.mine).ml(dp(4.)))
                     .child("You")
@@ -186,18 +183,7 @@ impl Fleetop {
         let show_empty_groups =
             query.is_empty() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
         let columns = ((cards_width + 8.) / (194. + 8.)).floor().max(1.) as u16;
-        // Short overview grids usually fit entirely. Avoid measuring an extra
-        // card and running a separate layout pass for each visible host.
-        let eager_overview = overview
-            && self
-                .sessions
-                .sections()
-                .iter()
-                .filter(|s| !s.hosts.is_empty())
-                .count()
-                == 1
-            && self.aliases.len() <= 2 * usize::from(columns);
-        let mut heights = host_card::Heights::default();
+        let mut cards = cards::Cards::new(cards_width, columns, self);
         let mut found = false;
         for (index, section) in self.sessions.sections().iter().enumerate() {
             let (collapsed, mut hosts) = filtered(section, &self.layout, query);
@@ -315,21 +301,8 @@ impl Fleetop {
                                     })
                                     .children(hosts.into_iter().map(|host| {
                                         let focus = glide::card_focus(&host.alias, window, cx);
-                                        let eager =
-                                            eager_overview || focus.contains_focused(window, cx);
-                                        reorder.glide(host, focus, || {
-                                            if eager {
-                                                host_card::card(
-                                                    host,
-                                                    cards_width,
-                                                    host_card::Placement::Natural,
-                                                    self,
-                                                    cx,
-                                                )
-                                                .into_any_element()
-                                            } else {
-                                                heights.slot(host, cards_width, self, window, cx)
-                                            }
+                                        reorder.glide(host, focus.clone(), || {
+                                            cards.card(host, &focus, self, window, cx)
                                         })
                                     })),
                             ),

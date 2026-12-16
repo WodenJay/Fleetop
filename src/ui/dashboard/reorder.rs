@@ -1,9 +1,8 @@
 use gpui_kit::{prelude::*, *};
 
 use super::{
-    Fold, find_host,
+    Fold, cards, find_host,
     glide::{Glide, Pos, Positions},
-    host_card,
 };
 use crate::{
     app::Fleetop,
@@ -361,13 +360,7 @@ impl Fleetop {
                     .id("floating-host")
                     .flex()
                     .flex_col()
-                    .child(host_card::card(
-                        host,
-                        super::cards_width(width),
-                        host_card::Placement::Floating,
-                        self,
-                        cx,
-                    )),
+                    .child(cards::floating(host, super::cards_width(width), self, cx)),
             )
         });
         div()

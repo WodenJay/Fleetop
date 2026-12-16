@@ -12,7 +12,7 @@ use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
 
 pub(super) const GPU_COLUMNS: u16 = 8;
 
-pub(super) fn ring(p: Colors) -> Div {
+pub(in crate::ui::dashboard) fn ring(p: Colors) -> Div {
     div()
         .size(dp(13.))
         .rounded_full()
@@ -94,7 +94,7 @@ fn slot(
             Tooltip::element(move |_, cx| {
                 let text = entity.upgrade().and_then(|entity| {
                     let app = entity.read(cx);
-                    let host = super::find_host(app.sessions.sections(), &alias)?;
+                    let host = crate::ui::dashboard::find_host(app.sessions.sections(), &alias)?;
                     app.motion
                         .gpus(host)
                         .find(|gpu| gpu.frame.index == index)
