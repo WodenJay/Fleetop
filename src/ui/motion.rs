@@ -25,13 +25,13 @@ pub(super) struct GpuDisplay<'a> {
     pub frame: &'a Gpu,
     pub observed: &'a Gpu,
     pub owners: &'a [Allocation],
-    pub login: &'a str,
+    pub host: &'a Snapshot,
     pub mine: bool,
     pub fallback: Option<&'static str>,
 }
 
 impl<'a> GpuDisplay<'a> {
-    fn new(frame: &'a Gpu, gpu: &'a Gpu, login: &'a str, occupancy: Occupancy) -> Self {
+    fn new(frame: &'a Gpu, gpu: &'a Gpu, host: &'a Snapshot, occupancy: Occupancy) -> Self {
         let owners = gpu.allocations.as_deref().unwrap_or_default();
         let fallback = owners.is_empty().then_some(match occupancy {
             Occupancy::Free => "Idle",
@@ -42,8 +42,8 @@ impl<'a> GpuDisplay<'a> {
             frame,
             observed: gpu,
             owners,
-            login,
-            mine: gpu.used_by(login),
+            host,
+            mine: gpu.used_by(&host.ssh_user),
             occupancy,
             fallback,
         }
@@ -132,13 +132,13 @@ impl Motion {
         // numeric readings interpolate; the frame has no process information.
         host.gpus.iter().zip(&shown.gpus).map(move |(gpu, frame)| {
             debug_assert_eq!(gpu.index, frame.index);
-            GpuDisplay::new(frame, gpu, &host.ssh_user, Occupancy::state(host, gpu))
+            GpuDisplay::new(frame, gpu, host, Occupancy::state(host, gpu))
         })
     }
 
     pub(super) fn fading<'a>(
         &'a self,
-        host: &Snapshot,
+        host: &'a Snapshot,
         view: &GpuDisplay,
     ) -> Option<(GpuDisplay<'a>, f32)> {
         let t = self.hosts.get(&host.alias)?;
@@ -153,12 +153,7 @@ impl Motion {
             (before, view.occupancy),
             (Occupancy::Taken, Occupancy::Free) | (Occupancy::Free, Occupancy::Taken)
         ))
-        .then(|| {
-            (
-                GpuDisplay::new(old, old, &t.from.metrics.ssh_user, before),
-                t.opacity,
-            )
-        })
+        .then(|| (GpuDisplay::new(old, old, host, before), t.opacity))
     }
 
     pub(crate) fn retain_visible(&mut self, layout: &crate::settings::Layout) {

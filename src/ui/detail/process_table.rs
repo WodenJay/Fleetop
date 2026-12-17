@@ -152,7 +152,7 @@ impl Table {
             .children(
                 self.rows(jobs)
                     .into_iter()
-                    .map(|(p, open)| process(p, open, &host.ssh_user, cx)),
+                    .map(|(p, open)| process(p, open, host, cx)),
             );
         div()
             .child(title.child("Click a row for the full command and memory by GPU"))
@@ -160,7 +160,7 @@ impl Table {
     }
 }
 
-fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl IntoElement {
+fn process(p: &Process, open: bool, host: &Snapshot, cx: &Context<Fleetop>) -> impl IntoElement {
     let colors = palette(cx);
     let id = p.identity();
     let command = p.command.clone().unwrap_or_else(|| "—".into());
@@ -176,7 +176,7 @@ fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl 
         .font_family(MONO)
         .text_size(dp(12.))
         .child(cell(0).flex().child(match &p.user {
-            Some(name) => user(name, login, colors),
+            Some(name) => user(name, host, colors),
             None => div().text_color(rgb(colors.muted)).child("—"),
         }))
         .child(
@@ -200,7 +200,7 @@ fn process(p: &Process, open: bool, login: &str, cx: &Context<Fleetop>) -> impl 
         .px(dp(14.))
         .border_t_1()
         .border_color(rgb(colors.line))
-        .when(p.user.as_deref() == Some(login), |r| {
+        .when(p.user.as_deref() == Some(host.ssh_user.as_str()), |r| {
             r.bg(rgb(colors.highlight))
                 .border_l_2()
                 .border_color(rgb(colors.mine))

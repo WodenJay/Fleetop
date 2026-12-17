@@ -1,6 +1,7 @@
 use super::{Colors, dp, row};
-use crate::model::Memory;
+use crate::model::{Memory, Snapshot};
 use gpui_kit::{prelude::*, *};
+use std::collections::BTreeSet;
 
 pub(super) fn percent(value: Option<u8>) -> String {
     value.map_or_else(|| "—".into(), |n| format!("{n}%"))
@@ -33,14 +34,45 @@ pub(super) fn ram_bar(ram: &Memory, height: f32, p: Colors) -> Div {
     })
 }
 
-pub(super) fn color(user: &str, login: &str, p: Colors) -> u32 {
-    if user == login {
+/// Users keep their hashed color unless someone sorted earlier on the same host
+/// already holds it; then they take the next free one. Colors repeat past 7 users.
+pub(super) fn color(user: &str, host: &Snapshot, p: Colors) -> u32 {
+    if user == host.ssh_user {
         return p.mine;
     }
-    let hash = user
-        .bytes()
-        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
-    p.users[hash as usize % p.users.len()]
+    let home = |name: &str| {
+        name.bytes()
+            .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) as usize
+            % p.users.len()
+    };
+    let mut others: BTreeSet<&str> = host
+        .gpus
+        .iter()
+        .flat_map(|gpu| gpu.allocations.iter().flatten())
+        .map(|a| a.user.as_str())
+        .chain(host.logged_in.iter().flatten().map(String::as_str))
+        .chain(
+            host.processes
+                .iter()
+                .flatten()
+                .filter_map(|j| j.user.as_deref()),
+        )
+        .filter(|name| *name != host.ssh_user)
+        .collect();
+    others.insert(user);
+    let mut taken = p.users.map(|_| false);
+    for name in others {
+        let start = home(name);
+        let slot = (start..start + taken.len())
+            .map(|i| i % taken.len())
+            .find(|&i| !taken[i])
+            .unwrap_or(start);
+        if name == user {
+            return p.users[slot];
+        }
+        taken[slot] = true;
+    }
+    unreachable!("user is in the set")
 }
 
 impl super::motion::GpuDisplay<'_> {
@@ -50,17 +82,32 @@ impl super::motion::GpuDisplay<'_> {
         }
         self.owners
             .first()
-            .map_or(p.muted, |a| color(&a.user, self.login, p))
+            .map_or(p.muted, |a| color(&a.user, self.host, p))
     }
 }
 
-pub(super) fn memory_segment(fraction: f32, name: Option<&str>, login: &str, p: Colors) -> Div {
-    let tint = name.map_or(p.muted, |name| color(name, login, p));
-    segment(fraction, tint).when(name == Some(login), |bar| {
+pub(super) fn memory_segment(fraction: f32, name: Option<&str>, host: &Snapshot, p: Colors) -> Div {
+    let tint = name.map_or(p.muted, |name| color(name, host, p));
+    segment(fraction, tint).when(name == Some(host.ssh_user.as_str()), |bar| {
         bar.child(
             div()
                 .size_full()
                 .bg(pattern_slash(rgba(p.panel << 8 | 0x70), 2.5, 5.)),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::color;
+    use crate::settings::Appearance;
+
+    #[test]
+    fn users_on_one_host_get_distinct_colors() {
+        let p = Appearance::ALL[0].palette();
+        let mut host = crate::test_support::training();
+        host.ssh_user = "me".into();
+        host.logged_in = Some(vec!["kqian10".into(), "rcampbe2".into()]);
+        assert_ne!(color("kqian10", &host, p), color("rcampbe2", &host, p));
+    }
 }

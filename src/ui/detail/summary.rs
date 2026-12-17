@@ -51,7 +51,7 @@ pub(super) fn summary(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) 
             Some(users) => row()
                 .flex_wrap()
                 .gap(dp(4.))
-                .children(users.iter().map(|name| user(name, &host.ssh_user, p))),
+                .children(users.iter().map(|name| user(name, host, p))),
         });
     div()
         .grid()
@@ -80,9 +80,11 @@ fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
         .child(value(memory(&sum)))
         .child(
             track(6., p).when_some(sum.total_mib.filter(|t| *t > 0), |bar, total| {
-                bar.children(users.iter().map(|(name, mib)| {
-                    memory_segment(*mib as f32 / total as f32, *name, &host.ssh_user, p)
-                }))
+                bar.children(
+                    users.iter().map(|(name, mib)| {
+                        memory_segment(*mib as f32 / total as f32, *name, host, p)
+                    }),
+                )
             }),
         )
         .child(row().flex_wrap().gap(dp(6.)).text_size(dp(10.5)).children(
@@ -90,7 +92,7 @@ fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
                 let name = name?;
                 Some(
                     div()
-                        .text_color(rgb(color(name, &host.ssh_user, p)))
+                        .text_color(rgb(color(name, host, p)))
                         .child(format!("{name} {}", gb(Some(mib)))),
                 )
             }),

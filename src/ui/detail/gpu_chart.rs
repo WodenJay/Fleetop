@@ -35,7 +35,7 @@ pub(super) fn devices(host: &Snapshot, motion: &Motion, width: f32, p: Colors) -
 
 fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
     let gpu = view.frame;
-    let login = view.login;
+    let host = view.host;
     let mine = view.mine;
     let tint = view.tint(p);
     let title = row()
@@ -52,7 +52,7 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
                 .when_some(view.fallback, |r, label| {
                     r.text_color(rgb(p.muted)).child(label)
                 })
-                .children(view.owners.iter().map(|a| user(&a.user, login, p))),
+                .children(view.owners.iter().map(|a| user(&a.user, host, p))),
         )
         .child(
             div()

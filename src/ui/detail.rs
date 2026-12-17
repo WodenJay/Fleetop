@@ -5,7 +5,7 @@ mod summary;
 use super::{
     Colors, MONO, chart, dot, dp, metrics::color, palette, row, scale, status, status_dot,
 };
-use crate::app::Fleetop;
+use crate::{app::Fleetop, model::Snapshot};
 use gpui_kit::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -226,8 +226,9 @@ fn heading(text: &'static str, p: Colors) -> Div {
                 .child(text),
         )
 }
-fn user(name: &str, login: &str, p: Colors) -> Div {
-    let tint = color(name, login, p);
+fn user(name: &str, host: &Snapshot, p: Colors) -> Div {
+    let login = host.ssh_user.as_str();
+    let tint = color(name, host, p);
     row()
         .gap(dp(4.))
         .min_w_0()
