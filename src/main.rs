@@ -99,7 +99,7 @@ fn window_options(layout: &settings::Layout, cx: &gpui_kit::App) -> WindowOption
                 .filter(|_| layout.tile)
                 .unwrap_or_else(|| Bounds::centered(None, initial.max(&app::MIN_WINDOW_SIZE), cx)),
         )),
-        window_min_size: Some(app::MIN_WINDOW_SIZE),
+        // No window_min_size: a tile may be resized freely.
         app_id: Some("fleetop".into()),
         #[cfg(target_os = "linux")]
         icon: Some(

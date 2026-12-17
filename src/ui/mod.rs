@@ -128,7 +128,7 @@ impl Fleetop {
         self.motion.restore_hover = false;
         let to = self
             .layout
-            .toggle_tile(from, removed, crate::app::MIN_WINDOW_SIZE.height);
+            .toggle_tile(from, removed, px(26. * scale(window)));
         self.motion.tile = Some(TileTransition {
             started: std::time::Instant::now(),
             from,
