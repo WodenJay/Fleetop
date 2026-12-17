@@ -14,4 +14,3 @@
 
 - Issue tracker: GitHub Issues in `WodenJay/Fleetop`. See `docs/agents/issue-tracker.md`.
 - Triage labels: Use the default triage labels. See `docs/agents/triage-labels.md`.
-- Domain docs: Single-context, with root `GLOSSARY.md` and `docs/adr/`. See `docs/agents/domain.md`.
