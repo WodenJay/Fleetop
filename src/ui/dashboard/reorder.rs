@@ -203,8 +203,9 @@ impl Fleetop {
             if e.button != MouseButton::Left {
                 return;
             }
+            // Re-aiming against the reflowed preview could drop elsewhere than shown.
             let state = &mut app.motion.reorder;
-            if state.dragging() {
+            if state.drag().is_some_and(|p| p.pointer() != e.position) {
                 state.aim(e.position, Pos::default());
             }
             if app.finish_drag(true, cx) {

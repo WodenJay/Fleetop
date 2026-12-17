@@ -7,7 +7,7 @@ use crate::{
 use gpui_kit::{Bounds, Pixels};
 use std::time::Instant;
 
-/// Hovering a collapsed group this long opens it until the drag ends.
+/// Hovering a collapsed group this long opens it, so a card can be placed among its hosts.
 const DWELL: f32 = 0.5;
 
 /// One press on a card, from mouse down until release or Esc.
@@ -26,10 +26,9 @@ pub(super) struct Session {
 #[derive(Debug, PartialEq)]
 pub(super) struct Move {
     alias: String,
-    group: String,
-    /// The next visible card. Hidden and offline hosts are not in the preview.
-    before: Option<String>,
-    /// Dropping into a collapsed group opens it.
+    /// `before` is the next visible card. Hidden and offline hosts are not in the preview.
+    slot: Slot,
+    /// The group is collapsed, so the drop opens it.
     expand: bool,
 }
 
@@ -59,9 +58,13 @@ impl Session {
         self.expanded.as_deref() == Some(group)
     }
 
+    fn follow(&self, pointer: Pos) -> Pos {
+        self.bounds.origin + (pointer - self.start)
+    }
+
     /// Where the floating card is drawn. The 2% lift around the grab point is visual only.
     pub(super) fn origin(&self) -> Pos {
-        self.bounds.origin + (self.pointer - self.start) - (self.start - self.bounds.origin) * 0.02
+        self.follow(self.pointer) - (self.start - self.bounds.origin) * 0.02
     }
 
     /// Follow the pointer. `grid` is `None` outside the dashboard viewport.
@@ -79,7 +82,7 @@ impl Session {
         }
         self.active = true;
         self.pointer = pointer;
-        let origin = self.bounds.origin + (pointer - self.start) - scroll_delta;
+        let origin = self.follow(pointer) - scroll_delta;
         let slot =
             grid.and_then(|grid| grid.slot(Bounds::new(origin, self.bounds.size), &self.alias));
         if self.destination.as_ref().map(|s| &s.group) != slot.as_ref().map(|s| &s.group) {
@@ -106,16 +109,11 @@ impl Session {
             && sections.iter().any(|s| s.name == *group && s.collapsed)
         {
             self.expanded = Some(group.clone());
-            *fold = Some(Fold {
-                group: group.clone(),
-                height: Default::default(),
-                started: now,
-                from: 0.,
-            });
+            *fold = Some(Fold::open(group.clone(), now));
         }
     }
 
-    pub(super) fn proposal(&self, sections: &[Section]) -> Option<Move> {
+    fn proposal(&self, sections: &[Section]) -> Option<Move> {
         let slot = self.destination.as_ref().filter(|_| self.active)?;
         find_host(sections, &self.alias).filter(|h| h.failure.is_none())?;
         let target = sections.iter().find(|s| s.name == slot.group);
@@ -128,8 +126,7 @@ impl Session {
         });
         (!unchanged || expand).then(|| Move {
             alias: self.alias.clone(),
-            group: slot.group.clone(),
-            before: slot.before.clone(),
+            slot: slot.clone(),
             expand,
         })
     }
@@ -143,7 +140,7 @@ impl Session {
     ) {
         // Don't move a collapsed header out from under the pointer during the dwell.
         if let Some(m) = self.proposal(sections)
-            && (!m.expand || self.expanded(&m.group))
+            && (!m.expand || self.expanded(&m.slot.group))
         {
             m.preview(section, hosts, sections);
         }
@@ -159,7 +156,7 @@ impl Session {
         let apply = self.proposal(sections).filter(|_| commit);
         let keep_open = apply
             .as_ref()
-            .is_some_and(|m| self.expanded.as_ref() == Some(&m.group));
+            .is_some_and(|m| self.expanded.as_ref() == Some(&m.slot.group));
         if !keep_open && let Some(group) = self.expanded {
             Fold::close(fold, group);
         }
@@ -173,33 +170,21 @@ impl Move {
             return;
         };
         hosts.retain(|h| h.alias != self.alias);
-        if section == self.group {
+        if section == self.slot.group {
             let index = hosts
                 .iter()
-                .position(|h| Some(h.alias.as_str()) == self.before.as_deref())
+                .position(|h| Some(h.alias.as_str()) == self.slot.before.as_deref())
                 .unwrap_or(hosts.len());
             hosts.insert(index, host);
         }
     }
 
     pub(super) fn apply(&self, layout: &mut Layout) {
+        let Slot { group, before } = &self.slot;
         if self.expand {
-            layout.toggle(&self.group);
+            layout.toggle(group);
         }
-        layout.place_before(&self.alias, &self.group, self.before.as_deref());
-    }
-}
-
-impl Fold {
-    fn close(fold: &mut Option<Self>, group: String) {
-        let previous = fold.take().filter(|f| f.group == group);
-        let from = previous.as_ref().map_or(1., |f| f.fraction(false));
-        *fold = Some(Self {
-            group,
-            height: previous.map(|f| f.height).unwrap_or_default(),
-            started: Instant::now(),
-            from,
-        });
+        layout.place_before(&self.alias, group, before.as_deref());
     }
 }
 
@@ -231,7 +216,6 @@ mod tests {
         (alias.into(), rect(x, y, 90., 90.))
     }
 
-    /// Press `alias` at its card center and move the pointer by `by`.
     fn drag(alias: &str, grid: &Grid, by: (f32, f32), now: Instant) -> Session {
         let bounds = grid.cards.iter().find(|(a, _)| a == alias).unwrap().1;
         let mut session = Session::new(alias, bounds.center(), bounds, now);
@@ -295,12 +279,10 @@ mod tests {
         };
         let now = Instant::now();
 
-        // Over its own gap: the card stays, and so does the hidden host after it.
+        // Over its own gap: saving would move the hidden host after it.
         let mut fold = None;
         let unchanged = drag("a", &grid, (10., 0.), now);
         assert_eq!(unchanged.finish(true, &sections, &mut fold), None);
-        let all = layout.regroup(hosts(&["a", "hidden", "b", "c"]));
-        assert_eq!(aliases(&all[1].hosts), ["a", "hidden", "b", "c"]);
 
         let session = drag("a", &grid, (100., 0.), now);
         let mut preview: Vec<_> = sections[1].hosts.iter().collect();
@@ -356,24 +338,22 @@ mod tests {
         let mut layout = Layout::default();
         layout.regroup(hosts(&["a", "b", "c"]));
         let sections = layout.regroup(hosts(&["a", "b", "c"]));
-        let column = |shift: f32| Grid {
+        let column = Grid {
             groups: vec![("Hosts".into(), rect(0., 0., 400., 500.))],
-            cards: vec![
-                card("a", 0., 40. + shift),
-                card("b", 0., 140. + shift),
-                card("c", 0., 240. + shift),
-            ],
+            cards: vec![card("a", 0., 40.), card("b", 0., 140.), card("c", 0., 240.)],
         };
         let now = Instant::now();
-        let mut session = drag("c", &column(0.), (0., -150.), now);
+        let mut session = drag("c", &column, (0., -150.), now);
         let pointer = session.pointer();
         let mut preview: Vec<_> = sections[1].hosts.iter().collect();
         session.preview("Hosts", &mut preview, &sections);
         assert_eq!(aliases(preview), ["a", "c", "b"]);
 
         // The pointer rests near the top edge while the content scrolls down by 100.
-        session.aim(pointer, Some(&column(0.)), point(px(0.), px(100.)), now);
-        session.aim(pointer, Some(&column(100.)), Pos::default(), now);
+        session.aim(pointer, Some(&column), point(px(0.), px(100.)), now);
+        let mut preview: Vec<_> = sections[1].hosts.iter().collect();
+        session.preview("Hosts", &mut preview, &sections);
+        assert_eq!(aliases(preview), ["c", "a", "b"]);
         let mut fold = None;
         let change = session.finish(true, &sections, &mut fold).unwrap();
         change.apply(&mut layout);

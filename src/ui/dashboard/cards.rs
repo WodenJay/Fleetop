@@ -190,7 +190,6 @@ impl Cards {
     }
 }
 
-/// The card that follows the pointer while it is dragged.
 pub(super) fn floating(
     host: &Snapshot,
     width: f32,

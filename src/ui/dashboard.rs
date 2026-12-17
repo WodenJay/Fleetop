@@ -38,6 +38,26 @@ impl Fold {
     pub(super) fn active(&self) -> bool {
         self.started.elapsed().as_secs_f32() < 0.28
     }
+
+    fn open(group: String, now: Instant) -> Self {
+        Self {
+            group,
+            height: Default::default(),
+            started: now,
+            from: 0.,
+        }
+    }
+
+    fn close(fold: &mut Option<Self>, group: String) {
+        let previous = fold.take().filter(|f| f.group == group);
+        let from = previous.as_ref().map_or(1., |f| f.fraction(false));
+        *fold = Some(Self {
+            group,
+            height: previous.map(|f| f.height).unwrap_or_default(),
+            started: Instant::now(),
+            from,
+        });
+    }
 }
 
 fn filtered<'a>(section: &'a Section, layout: &Layout, query: &str) -> (bool, Vec<&'a Snapshot>) {
@@ -77,7 +97,7 @@ pub(super) fn card_visible(
     })
 }
 
-pub(super) fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {
+fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {
     sections
         .iter()
         .flat_map(|s| &s.hosts)
