@@ -233,7 +233,7 @@ impl Render for Fleetop {
             .flex_col()
             .bg(rgb(p.bg))
             .when(self.layout.tile, |root| {
-                root.bg(rgb(0x101318)).rounded(dp(10.)).overflow_hidden()
+                root.rounded(dp(10.)).overflow_hidden()
             })
             .text_color(rgb(p.text))
             .text_size(dp(13.))

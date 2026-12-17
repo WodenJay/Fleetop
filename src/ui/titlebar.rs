@@ -119,7 +119,7 @@ impl Fleetop {
             .overflow_hidden()
             .opacity(tile)
             .text_size(dp(11.))
-            .text_color(rgb(0xa0a9b6))
+            .text_color(rgb(palette(cx).muted))
             .child(format!(
                 "{}/{} free · {} yours",
                 counts.free, counts.devices, counts.mine

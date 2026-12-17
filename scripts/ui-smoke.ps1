@@ -153,6 +153,12 @@ function Test-Interaction($process) {
             Capture pinned
             $tile = Get-Bounds $window
             if ($tile[3] -ge $before[3] -or ($tile[0..2] -join ',') -ne ($before[0..2] -join ',')) { throw "Unexpected tile bounds: $tile" }
+            # The tile keeps the theme background and shrinks by exactly the chrome above the bottom edge.
+            $a = [Drawing.Bitmap]::new("$shots\before.png")
+            $b = [Drawing.Bitmap]::new("$shots\pinned.png")
+            try {
+                if ($a.GetPixel([int](700*$dpi),[int](125*$dpi)) -ne $b.GetPixel([int](700*$dpi),[int](13*$dpi))) { throw 'Tile background left the theme' }
+            } finally { $a.Dispose(); $b.Dispose() }
             Click 1060 14
             Capture restored
         }
