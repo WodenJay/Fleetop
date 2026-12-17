@@ -2,6 +2,55 @@ use super::*;
 use crate::app::{Totals, totals};
 
 #[test]
+fn hiding_or_cancelling_only_disarms_that_host() {
+    let mut sessions = Sessions::<()>::default();
+    let mut layout = Layout::default();
+    let aliases = ["a".into(), "b".into()];
+    sessions.sync(&aliases, &mut layout, |_| ());
+    sessions.set_alert("a", true);
+    sessions.set_alert("b", true);
+    layout.hidden.insert("a".into());
+    sessions.sync(&aliases, &mut layout, |_| ());
+    assert!(!sessions.alert_armed("a"));
+    assert!(sessions.alert_armed("b"));
+    sessions.set_alert("b", false);
+    assert!(!sessions.alert_armed("b"));
+}
+
+#[test]
+fn gpu_alert_requires_two_consecutive_free_samples_and_fires_once() {
+    let mut sessions = Sessions::<()>::default();
+    let mut layout = Layout::default();
+    sessions.sync(&["a".into()], &mut layout, |_| ());
+    let free = || {
+        Ok(Snapshot {
+            alias: "a".into(),
+            gpus: vec![crate::model::Gpu {
+                utilization: Some(0),
+                allocations: Some(vec![]),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    };
+    assert!(!sessions.update(&mut layout, "a", free()).alert_fired);
+    sessions.set_alert("a", true);
+    let busy = Ok(Snapshot {
+        alias: "a".into(),
+        ..Default::default()
+    });
+    for reading in [free(), busy, free(), Err("offline".into()), free()] {
+        assert!(!sessions.update(&mut layout, "a", reading).alert_fired);
+        assert!(sessions.alert_armed("a"));
+    }
+    assert!(sessions.update(&mut layout, "a", free()).alert_fired);
+    assert!(!sessions.alert_armed("a"));
+    sessions.set_alert("a", false);
+    assert!(!sessions.alert_armed("a"));
+    assert!(!sessions.update(&mut layout, "a", free()).alert_fired);
+}
+
+#[test]
 fn hidden_sessions_stop_and_stay_stopped_until_restored() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("layout.json");
@@ -113,13 +162,26 @@ fn only_two_retries_are_scheduled_per_outage() {
     let failure = || Err("offline".into());
     for _ in 0..2 {
         let now = Instant::now();
-        let retry = sessions.update(&mut layout, &alias, failure()).unwrap();
+        let retry = sessions
+            .update(&mut layout, &alias, failure())
+            .retry_at
+            .unwrap();
         assert!(retry >= now + Duration::from_secs(30));
         assert!(retry <= Instant::now() + Duration::from_secs(30));
     }
-    assert!(sessions.update(&mut layout, &alias, failure()).is_none());
+    assert!(
+        sessions
+            .update(&mut layout, &alias, failure())
+            .retry_at
+            .is_none()
+    );
     sessions.update(&mut layout, &alias, Ok(crate::test_support::training()));
-    assert!(sessions.update(&mut layout, &alias, failure()).is_some());
+    assert!(
+        sessions
+            .update(&mut layout, &alias, failure())
+            .retry_at
+            .is_some()
+    );
 }
 
 #[test]
@@ -307,6 +369,7 @@ fn regrouping_does_not_restart_an_exhausted_session() {
     assert!(
         sessions
             .update(&mut layout, "lab", Err("offline".into()))
+            .retry_at
             .is_some()
     );
 }

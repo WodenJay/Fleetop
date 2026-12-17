@@ -16,6 +16,12 @@ use gpui_kit::{
     *,
 };
 
+pub(super) fn alert_bell(app: &Fleetop, alias: &str) -> Option<Icon> {
+    app.sessions
+        .alert_armed(alias)
+        .then(|| Icon::new(assets::IconName::Bell).size(dp(13.)))
+}
+
 pub(super) fn ssh_actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> Stateful<Div> {
     let action = |label: &'static str, icon: assets::IconName, change: Change| {
         let alias = alias.to_owned();
@@ -81,6 +87,16 @@ pub(super) fn menu(
         let Some(entity) = view.upgrade() else {
             return menu;
         };
+        let armed = entity.read(cx).sessions.alert_armed(&alias);
+        if armed {
+            let host = alias.clone();
+            cx.observe(&entity, move |_, app, cx| {
+                if !app.read(cx).sessions.alert_armed(&host) {
+                    cx.emit(DismissEvent);
+                }
+            })
+            .detach();
+        }
         let layout = &entity.read(cx).layout;
         let pinned = layout.pinned(&alias);
         let action = |label: &str, change: Change| {
@@ -94,6 +110,14 @@ pub(super) fn menu(
             .scrollable(true)
             .item(action("Copy SSH command", Change::Copy))
             .item(action("Open terminal", Change::Terminal))
+            .item(action(
+                if armed {
+                    "Cancel GPU alert"
+                } else {
+                    "Notify when a GPU frees"
+                },
+                Change::Alert(!armed),
+            ))
             .separator()
             .item(action(
                 if pinned { "Unpin" } else { "Pin to top" },
@@ -114,6 +138,7 @@ pub(super) fn menu(
 enum Change {
     Copy,
     Terminal,
+    Alert(bool),
     Hide,
     Pin,
     Move(String),
@@ -167,6 +192,10 @@ impl Change {
                         cx,
                     );
                 }
+            }
+            Self::Alert(armed) => {
+                app.sessions.set_alert(alias, *armed);
+                cx.notify();
             }
             Self::Hide => {
                 app.edit_layout(

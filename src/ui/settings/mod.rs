@@ -1,4 +1,5 @@
 mod about;
+mod alerts;
 mod appearance;
 mod terminal;
 
@@ -21,6 +22,7 @@ use crate::app::Fleetop;
 pub(crate) struct SettingsPanel {
     focus: FocusHandle,
     picker: appearance::Picker,
+    preview: Option<(crate::settings::AlertSound, Task<()>)>,
     template: Entity<InputState>,
     _template_events: Subscription,
 }
@@ -58,6 +60,7 @@ impl Fleetop {
             self.settings = Some(SettingsPanel {
                 focus,
                 picker: appearance::Picker::default(),
+                preview: None,
                 template,
                 _template_events: events,
             });
@@ -93,10 +96,11 @@ impl Fleetop {
                             .searchable(false)
                             .page(appearance::page(view.clone()))
                             .page(terminal::page(
-                                view,
+                                view.clone(),
                                 panel.template.clone(),
                                 self.layout.terminal.custom,
                             ))
+                            .page(alerts::page(view))
                             .page(about::page(self.updates.clone())),
                     ),
                 ),
@@ -109,7 +113,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
     options: &[(T, Option<IconName>, &'static str)],
     current: T,
     p: Colors,
-    select: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    configure: impl Fn(Button, T) -> Button,
 ) -> Div {
     row()
         .rounded(dp(8.))
@@ -121,14 +125,13 @@ fn segmented<T: Copy + PartialEq + 'static>(
                 .iter()
                 .enumerate()
                 .map(|(i, &(value, icon, label))| {
-                    let select = select.clone();
-                    Button::new((id, i))
+                    let button = Button::new((id, i))
                         .ghost()
                         .small()
                         .when_some(icon, |button, icon| button.icon(Icon::new(icon)))
                         .label(label)
-                        .when(value == current, |button| button.bg(rgb(p.highlight)))
-                        .on_click(move |_, window, cx| select(value, window, cx))
+                        .when(value == current, |button| button.bg(rgb(p.highlight)));
+                    configure(button, value)
                 }),
         )
 }
@@ -151,8 +154,11 @@ fn choice<T: Copy + PartialEq + 'static>(
             options,
             get(app.read(cx)),
             palette(cx),
-            move |value, window, cx| {
-                let _ = view.update(cx, |app, cx| set(app, value, window, cx));
+            |button, value| {
+                let view = view.clone();
+                button.on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |app, cx| set(app, value, window, cx));
+                })
             },
         )
     })

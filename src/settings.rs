@@ -40,6 +40,16 @@ pub enum Appearance {
     FleetopDark,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertSound {
+    Chime,
+    Glass,
+    #[default]
+    #[serde(other)]
+    Marimba,
+}
+
 impl Appearance {
     pub const ALL: [Self; 15] = [
         Self::FleetopDark,
@@ -133,6 +143,7 @@ pub struct Layout {
     #[serde(skip)]
     pub error: Option<String>,
     pub theme: Appearance,
+    pub alert_sound: AlertSound,
     pub scale: Scale,
     pub mode: Mode,
     window_sizes: HashMap<Mode, Size<Pixels>>,
@@ -414,6 +425,20 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(json.get("path").is_none() && json.get("error").is_none());
         assert_eq!(Layout::open(Some(path)).display_name("lab"), "Training");
+    }
+
+    #[test]
+    fn alert_sound_defaults_and_round_trips() {
+        for json in ["{}", r#"{"alert_sound":"future"}"#] {
+            let mut layout: Layout = serde_json::from_str(json).unwrap();
+            assert_eq!(layout.alert_sound, AlertSound::Marimba);
+            layout.alert_sound = AlertSound::Glass;
+            let saved = serde_json::to_string(&layout).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Layout>(&saved).unwrap().alert_sound,
+                AlertSound::Glass
+            );
+        }
     }
 
     #[test]

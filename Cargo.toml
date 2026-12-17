@@ -27,7 +27,7 @@ time = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 blocking = "1"
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_Security", "Win32_System_Threading"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

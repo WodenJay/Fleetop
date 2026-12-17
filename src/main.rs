@@ -7,6 +7,7 @@ mod monitor;
 #[cfg(windows)]
 mod process;
 mod settings;
+mod sound;
 mod ssh;
 #[cfg(test)]
 mod test_support;

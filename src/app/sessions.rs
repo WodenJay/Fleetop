@@ -14,6 +14,14 @@ pub(crate) struct Sessions<T> {
     sections: Vec<Section>,
     // Keep the handle after retry exhaustion: regrouping must not restart the host.
     tasks: HashMap<String, T>,
+    // Remember one free sample to ignore brief idle gaps between jobs.
+    alerts: HashMap<String, bool>,
+}
+
+#[derive(Default)]
+struct Outcome {
+    retry_at: Option<Instant>,
+    alert_fired: bool,
 }
 
 impl<T> Default for Sessions<T> {
@@ -21,6 +29,7 @@ impl<T> Default for Sessions<T> {
         Self {
             sections: Vec::new(),
             tasks: HashMap::new(),
+            alerts: HashMap::new(),
         }
     }
 }
@@ -30,6 +39,31 @@ impl<T> Sessions<T> {
         &self.sections
     }
 
+    pub(crate) fn alert_armed(&self, alias: &str) -> bool {
+        self.alerts.contains_key(alias)
+    }
+
+    pub(crate) fn set_alert(&mut self, alias: &str, armed: bool) {
+        if armed {
+            self.alerts.entry(alias.into()).or_default();
+        } else {
+            self.alerts.remove(alias);
+        }
+    }
+
+    fn take_ready_alert(&mut self, alias: &str, reading: Option<&Snapshot>) -> bool {
+        let Some(previous_free) = self.alerts.get_mut(alias) else {
+            return false;
+        };
+        let free = reading.is_some_and(|host| host.free_gpus() > 0);
+        if free && *previous_free {
+            self.alerts.remove(alias);
+            return true;
+        }
+        *previous_free = free;
+        false
+    }
+
     pub(super) fn sync(
         &mut self,
         aliases: &[String],
@@ -37,6 +71,8 @@ impl<T> Sessions<T> {
         mut start: impl FnMut(&str) -> T,
     ) {
         self.tasks.retain(|alias, _| !layout.hidden.contains(alias));
+        self.alerts
+            .retain(|alias, _| self.tasks.contains_key(alias));
         let mut hosts: Vec<_> = self
             .sections
             .drain(..)
@@ -80,8 +116,11 @@ impl<T> Sessions<T> {
         layout: &mut Layout,
         alias: &str,
         update: Result<Snapshot, String>,
-    ) -> Option<Instant> {
-        let host = self.host_mut(alias)?;
+    ) -> Outcome {
+        let alert_fired = self.take_ready_alert(alias, update.as_ref().ok());
+        let Some(host) = self.host_mut(alias) else {
+            return Outcome::default();
+        };
         let moved = host.failure.is_some() != update.is_err();
         let retry_at = match update {
             Ok(reading) => {
@@ -94,7 +133,10 @@ impl<T> Sessions<T> {
             let hosts = self.sections.drain(..).flat_map(|s| s.hosts).collect();
             self.sections = layout.regroup(hosts);
         }
-        retry_at
+        Outcome {
+            retry_at,
+            alert_fired,
+        }
     }
 }
 
@@ -108,7 +150,13 @@ impl Fleetop {
                 while let Ok(reading) = rx.recv().await {
                     if this
                         .update(cx, |app, cx| {
-                            app.sessions.update(&mut app.layout, &name, Ok(reading));
+                            if app
+                                .sessions
+                                .update(&mut app.layout, &name, Ok(reading))
+                                .alert_fired
+                            {
+                                crate::sound::play(app.layout.alert_sound);
+                            }
                             cx.notify();
                         })
                         .is_err()
@@ -118,11 +166,11 @@ impl Fleetop {
                 }
                 let Err(error) = worker.await else { return };
                 let Ok(Some(retry_at)) = this.update(cx, |app, cx| {
-                    let retry_at =
+                    let outcome =
                         app.sessions
                             .update(&mut app.layout, &name, Err(error.to_string()));
                     cx.notify();
-                    retry_at
+                    outcome.retry_at
                 }) else {
                     return;
                 };

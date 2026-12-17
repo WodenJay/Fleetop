@@ -106,6 +106,7 @@ pub(super) fn card(
                 .text_size(dp(13.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(status_dot(host, p))
+                .children(organize::alert_bell(app, &host.alias))
                 .child(div().truncate().child(name.to_owned())),
         )
         .when(subtitle(host, name), |title| {

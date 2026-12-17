@@ -153,6 +153,7 @@ pub(super) fn card(
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(if live && free > 0 { p.text } else { p.muted }))
         .child(status_dot(host, p))
+        .children(organize::alert_bell(app, &host.alias))
         .child(name)
         .when(!empty, |r| {
             r.child(
