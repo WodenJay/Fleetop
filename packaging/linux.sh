@@ -10,6 +10,8 @@ printf '%s  %s\n' "$sha" "$work/runtime" | sha256sum --check
 # ELF e_machine must match the pinned native runtime.
 cmp -i 18 -n 2 "$work/runtime" "$binary"
 
+# tray-icon's ksni backend uses the desktop's D-Bus StatusNotifier host.
+# It links no GTK or AppIndicator libraries into the AppImage.
 app=$work/AppDir
 install -Dm755 "$binary" "$app/usr/bin/fleetop"
 install -Dm644 docs/assets/icon.png "$app/usr/share/icons/hicolor/512x512/apps/fleetop.png"

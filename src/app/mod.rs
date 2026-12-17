@@ -97,6 +97,8 @@ fn fit_size(
 
 pub struct Fleetop {
     _shortcut: Subscription,
+    pub window: gpui_kit::AnyWindowHandle,
+    pub last_bounds: Option<WindowBounds>,
     pub sessions: Sessions<Task<()>>,
     pub search: Entity<InputState>,
     pub updates: Entity<crate::ui::updates::Updates>,
@@ -111,12 +113,22 @@ pub struct Fleetop {
 }
 
 impl Fleetop {
-    pub fn new(layout: Layout, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn reattach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window = window.window_handle();
+        crate::ui::theme::restyle(&self.layout, window, cx);
+        Self::watch_close(window, cx);
+    }
+
+    fn watch_close(window: &Window, cx: &Context<Self>) {
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = view.update(cx, |app, _| app.save_window_size(window));
             true
         });
+    }
+
+    pub fn new(layout: Layout, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::watch_close(window, cx);
         let updates = cx.new(crate::ui::updates::Updates::new);
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| {
@@ -136,17 +148,19 @@ impl Fleetop {
         let handle = window.window_handle();
         // An update can quit the app without a native close request.
         cx.on_app_quit(move |app, cx| {
-            let _ = handle.update(cx, |_, window, _| app.save_window_size(window));
+            let _ = app
+                .window
+                .update(cx, |_, window, _| app.save_window_size(window));
             std::future::ready(())
         })
         .detach();
         let input = search.clone();
         let view = cx.weak_entity();
         let shortcut = cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle() != handle || window.has_active_dialog(cx) {
+            let Some(app) = view.upgrade() else { return };
+            if window.window_handle() != app.read(cx).window || window.has_active_dialog(cx) {
                 return;
             }
-            let Some(app) = view.upgrade() else { return };
             if settings_shortcut(&event.keystroke) {
                 app.update(cx, |app, cx| app.toggle_settings(window, cx));
             } else if mode_shortcut(&event.keystroke, app.read(cx).settings.is_some()) {
@@ -186,6 +200,8 @@ impl Fleetop {
         Self {
             sessions: Sessions::default(),
             _shortcut: shortcut,
+            window: handle,
+            last_bounds: None,
             updates,
             settings: None,
             search,
@@ -198,7 +214,9 @@ impl Fleetop {
     }
 
     pub fn save_window_size(&mut self, window: &Window) {
-        if self.layout.remember_windowed_size(window_state(window)) {
+        let state = window_state(window);
+        self.last_bounds = Some(state);
+        if self.layout.remember_windowed_size(state) {
             self.layout.save();
         }
     }

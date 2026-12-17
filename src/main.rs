@@ -11,6 +11,7 @@ mod sound;
 mod ssh;
 #[cfg(test)]
 mod test_support;
+mod tray;
 mod ui;
 mod update;
 
@@ -58,43 +59,50 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
             let path = UI_SMOKE
                 .get()
                 .cloned()
                 .or_else(dirs::config_dir)
                 .map(|dir| dir.join("Fleetop/layout.json"));
             let layout = settings::Layout::open(path);
-            let initial = layout.window_size().unwrap_or(size(px(1280.), px(800.)));
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    initial.max(&app::MIN_WINDOW_SIZE),
-                    cx,
-                ))),
-                window_min_size: Some(app::MIN_WINDOW_SIZE),
-                app_id: Some("fleetop".into()),
-                #[cfg(target_os = "linux")]
-                icon: Some(
-                    image::load_from_memory(include_bytes!("../docs/assets/icon.png"))
-                        .expect("decode Fleetop window icon")
-                        .into_rgba8()
-                        .into(),
-                ),
-                ..TitleBar::window_options()
-            };
+            let options = window_options(&layout, cx);
             let opening = gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Fleetop");
                 cx.new(|cx| app::Fleetop::new(layout, window, cx))
             });
-            cx.spawn(async move |_| {
-                opening.await?;
+            cx.spawn(async move |cx| {
+                let (_, view) = opening.await?;
                 if let Some(work) = handoff {
                     update::window_opened(work);
+                }
+                if UI_SMOKE.get().is_none() {
+                    tray::run(view, cx).await?;
                 }
                 anyhow::Ok(())
             })
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+fn window_options(layout: &settings::Layout, cx: &gpui_kit::App) -> WindowOptions {
+    let initial = layout.window_size().unwrap_or(size(px(1280.), px(800.)));
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            initial.max(&app::MIN_WINDOW_SIZE),
+            cx,
+        ))),
+        window_min_size: Some(app::MIN_WINDOW_SIZE),
+        app_id: Some("fleetop".into()),
+        #[cfg(target_os = "linux")]
+        icon: Some(
+            image::load_from_memory(include_bytes!("../docs/assets/icon.png"))
+                .expect("decode Fleetop window icon")
+                .into_rgba8()
+                .into(),
+        ),
+        ..TitleBar::window_options()
+    }
 }
