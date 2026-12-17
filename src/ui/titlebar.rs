@@ -91,16 +91,62 @@ impl Fleetop {
             .child(segment(Mode::Overview, "Overview"))
     }
 
-    pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let totals = crate::app::totals(self.sessions.sections());
-        let live = totals.online > 0;
-        let inline = width
+    pub(super) fn bar_height(&self, width: f32) -> f32 {
+        if width
             > if self.settings.is_some() {
                 1220.
             } else {
                 1440.
-            };
+            }
+        {
+            50.
+        } else {
+            80.
+        }
+    }
+
+    pub(super) fn tile_summary(&self, tile: f32, cx: &Context<Self>) -> impl IntoElement {
+        let counts = crate::app::totals(self.sessions.sections());
+        row()
+            .id("tile-summary")
+            .flex_shrink_0()
+            .h(dp(26. * tile))
+            .px(dp(12.))
+            .overflow_hidden()
+            .opacity(tile)
+            .text_size(dp(11.))
+            .text_color(rgb(0xa0a9b6))
+            .child(format!(
+                "{}/{} free · {} yours",
+                counts.free, counts.devices, counts.mine
+            ))
+            .child(div().flex_1())
+            .on_hover(cx.listener(|app, hovered, _, cx| {
+                app.motion.restore_hover = *hovered;
+                cx.notify();
+            }))
+            .when(self.motion.restore_hover, |row| {
+                row.child(
+                    Button::new("restore-tile")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Maximize))
+                        .tooltip("Exit tile")
+                        .on_click(cx.listener(|app, _, window, cx| app.toggle_tile(window, cx)))
+                        .with_animation(
+                            "restore-fade",
+                            Animation::new(Duration::from_millis(120)),
+                            |button, t| button.opacity(t),
+                        ),
+                )
+            })
+    }
+
+    pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let totals = crate::app::totals(self.sessions.sections());
+        let live = totals.online > 0;
+        let inline = self.bar_height(width) == 50.;
         let labels = width >= 760.;
         let hidden: Vec<_> = self
             .aliases
@@ -224,6 +270,16 @@ impl Fleetop {
                                 }))
                         })
                         .anchor(Anchor::TopRight),
+                )
+            })
+            .when(!settings && self.detail.is_none(), |bar| {
+                bar.child(
+                    Button::new("tile")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(IconName::Pin))
+                        .tooltip("Pin as tile")
+                        .on_click(cx.listener(|app, _, window, cx| app.toggle_tile(window, cx))),
                 )
             })
             .child(gear);

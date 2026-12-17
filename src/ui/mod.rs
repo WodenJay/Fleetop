@@ -108,9 +108,66 @@ fn status(host: &Snapshot, p: Colors) -> Option<Div> {
     Some(message.child(label))
 }
 
+struct TileTransition {
+    started: std::time::Instant,
+    from: Pixels,
+    to: Pixels,
+    detail: Option<(String, detail::Origin)>,
+}
+
+impl Fleetop {
+    fn toggle_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.motion.tile.is_some() {
+            return;
+        }
+        let from = window.viewport_size().height;
+        let width = f32::from(window.viewport_size().width) / scale(window);
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let removed =
+            px((self.bar_height(width) + self.dashboard_chrome(&query) - 26.) * scale(window));
+        self.save_window_size(window);
+        self.motion.restore_hover = false;
+        let to = self
+            .layout
+            .toggle_tile(from, removed, crate::app::MIN_WINDOW_SIZE.height);
+        self.motion.tile = Some(TileTransition {
+            started: std::time::Instant::now(),
+            from,
+            to,
+            detail: None,
+        });
+        window.blur(cx);
+        cx.notify();
+    }
+
+    fn tile_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let Some(animation) = &self.motion.tile else {
+            return if self.layout.tile { 1. } else { 0. };
+        };
+        let t = (animation.started.elapsed().as_secs_f32() / 0.18).min(1.);
+        let t = t * t * (3. - 2. * t);
+        let mut target = window.viewport_size();
+        target.height = animation.from + (animation.to - animation.from) * t;
+        if target != window.viewport_size() {
+            window.resize(target);
+        }
+        if t < 1. {
+            window.request_animation_frame();
+        } else {
+            let pending = self.motion.tile.take().and_then(|a| a.detail);
+            self.save_window_bounds(window, Some(target));
+            if let Some((alias, origin)) = pending {
+                self.open_detail(alias, origin, window, cx);
+            }
+        }
+        if self.layout.tile { t } else { 1. - t }
+    }
+}
+
 impl Render for Fleetop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let tile = self.tile_frame(window, cx);
         let now = std::time::Instant::now();
         if self.motion.switch_remaining().is_some() {
             window.request_animation_frame();
@@ -174,9 +231,22 @@ impl Render for Fleetop {
             .flex()
             .flex_col()
             .bg(rgb(p.bg))
+            .when(self.layout.tile, |root| {
+                root.bg(rgb(0x101318)).rounded(dp(10.)).overflow_hidden()
+            })
             .text_color(rgb(p.text))
             .text_size(dp(13.))
-            .child(self.titlebar(width, cx))
+            .when(tile < 1., |root| {
+                root.child(
+                    div()
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .h(dp(self.bar_height(width) * (1. - tile)))
+                        .opacity(1. - tile)
+                        .child(self.titlebar(width, cx)),
+                )
+            })
+            .when(tile > 0., |root| root.child(self.tile_summary(tile, cx)))
             .child(
                 div()
                     .relative()
@@ -185,7 +255,7 @@ impl Render for Fleetop {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.dashboard(width, &query, window, cx))
+                    .child(self.dashboard(width, &query, tile, window, cx))
                     .children(layer)
                     .children(self.settings_layer(cx)),
             )

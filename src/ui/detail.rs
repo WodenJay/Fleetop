@@ -27,6 +27,13 @@ impl Fleetop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.layout.tile {
+            self.toggle_tile(window, cx);
+            if let Some(animation) = &mut self.motion.tile {
+                animation.detail = Some((alias, origin));
+            }
+            return;
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.detail = Some(Detail {

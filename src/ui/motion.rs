@@ -53,6 +53,8 @@ impl<'a> GpuDisplay<'a> {
 #[derive(Default)]
 pub(crate) struct Motion {
     pub(super) reorder: super::dashboard::Reorder,
+    pub(super) tile: Option<super::TileTransition>,
+    pub(super) restore_hover: bool,
     hosts: HashMap<String, Transition>,
     pub(crate) switched: Option<Instant>,
     pub(super) fold: Option<super::dashboard::Fold>,

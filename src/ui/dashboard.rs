@@ -108,11 +108,37 @@ fn cards_width(width: f32) -> f32 {
     (width - 48.).min(1760.)
 }
 
+const GROUP_HEIGHT: f32 = 30.;
+const HEADING_HEIGHT: f32 = 22.;
+
+fn heading_gap(overview: bool) -> f32 {
+    if overview { 8. } else { 10. }
+}
+
 impl Fleetop {
+    fn show_empty_groups(&self, query: &str) -> bool {
+        query.is_empty() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty())
+    }
+
+    pub(super) fn dashboard_chrome(&self, query: &str) -> f32 {
+        let sections = self.sessions.sections();
+        let show_empty = self.show_empty_groups(query);
+        let groups = sections
+            .iter()
+            .filter(|s| {
+                (show_empty && s.name != PINNED) || !filtered(s, &self.layout, query).1.is_empty()
+            })
+            .count();
+        HEADING_HEIGHT
+            + heading_gap(self.layout.mode == crate::settings::Mode::Overview)
+            + GROUP_HEIGHT * groups as f32
+    }
+
     pub(super) fn dashboard(
         &self,
         width: f32,
         query: &str,
+        tile_progress: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -126,8 +152,12 @@ impl Fleetop {
                 .iter()
                 .any(|s| s.name == PINNED && s.hosts.is_empty());
         let overview = self.layout.mode == crate::settings::Mode::Overview;
+        let chrome = 1. - tile_progress;
         let heading = row()
-            .mb(dp(if overview { 8. } else { 10. }))
+            .h(dp(HEADING_HEIGHT * chrome))
+            .overflow_hidden()
+            .opacity(chrome)
+            .mb(dp(heading_gap(overview) * chrome))
             .gap(dp(8.))
             .text_color(rgb(p.muted))
             .text_size(dp(11.))
@@ -200,8 +230,7 @@ impl Fleetop {
                 )
             }))
             .children(self.layout.error.clone());
-        let show_empty_groups =
-            query.is_empty() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
+        let show_empty_groups = self.show_empty_groups(query);
         let columns = ((cards_width + 8.) / (194. + 8.)).floor().max(1.) as u16;
         let mut cards = cards::Cards::new(cards_width, columns, self);
         let mut found = false;
@@ -236,7 +265,9 @@ impl Fleetop {
             let header = row()
                 .id(("section", index))
                 .gap(dp(8.))
-                .h(dp(30.))
+                .h(dp(GROUP_HEIGHT * chrome))
+                .overflow_hidden()
+                .opacity(chrome)
                 .text_size(dp(12.))
                 .text_color(rgb(p.secondary))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -280,7 +311,7 @@ impl Fleetop {
                     .relative()
                     .child(reorder.measure(section.name.clone()))
                     .mb(dp(if overview { 12. } else { 14. }))
-                    .child(header)
+                    .when(chrome > 0., |section| section.child(header))
                     .when(!collapsed || fold.is_some(), |body| {
                         // Clip a naturally sized grid so wrapping and card origins stay stable.
                         let clip = div().when_some(fraction, |d, f| {
@@ -334,12 +365,20 @@ impl Fleetop {
             .id("dashboard")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.motion.reorder.scroll)
+            .when(chrome > 0., |d| {
+                d.overflow_y_scroll().track_scroll(&reorder.scroll)
+            })
+            .when(chrome == 0., |d| d.overflow_hidden())
             .px(dp((width - cards_width) / 2.))
-            .child(content.when(!found, |c| {
-                c.child(div().text_color(rgb(p.muted)).child("No matching hosts"))
-            }))
+            .child(
+                content
+                    .when(chrome == 0., |c| {
+                        c.relative().top(reorder.scroll.offset().y)
+                    })
+                    .when(!found, |c| {
+                        c.child(div().text_color(rgb(p.muted)).child("No matching hosts"))
+                    }),
+            )
     }
 }
 

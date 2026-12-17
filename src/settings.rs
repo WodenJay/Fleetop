@@ -147,6 +147,9 @@ pub struct Layout {
     pub scale: Scale,
     pub mode: Mode,
     window_sizes: HashMap<Mode, Size<Pixels>>,
+    pub tile: bool,
+    pub tile_bounds: Option<gpui_kit::Bounds<Pixels>>,
+    tile_shrink: Option<Pixels>,
     pub terminal: Terminal,
     groups: Vec<Group>,
     pins: Vec<String>,
@@ -188,6 +191,17 @@ impl Layout {
         }
     }
 
+    pub fn toggle_tile(&mut self, height: Pixels, chrome: Pixels, minimum: Pixels) -> Pixels {
+        self.tile = !self.tile;
+        if self.tile {
+            let target = (height - chrome).max(minimum);
+            self.tile_shrink = Some(height - target);
+            target
+        } else {
+            height + self.tile_shrink.take().unwrap_or(chrome)
+        }
+    }
+
     pub fn window_size(&self) -> Option<Size<Pixels>> {
         self.window_sizes.get(&self.mode).copied()
     }
@@ -196,7 +210,11 @@ impl Layout {
         let WindowBounds::Windowed(bounds) = bounds else {
             return false;
         };
-        self.window_sizes.insert(self.mode, bounds.size);
+        if self.tile {
+            self.tile_bounds = Some(bounds);
+        } else {
+            self.window_sizes.insert(self.mode, bounds.size);
+        }
         true
     }
 
@@ -374,6 +392,35 @@ mod tests {
             layout.switch_mode(Mode::Cards, Windowed(big)),
             Some(cards.size)
         );
+    }
+
+    #[test]
+    fn tile_reverses_only_the_height_it_could_remove() {
+        use gpui_kit::px;
+        let mut layout = Layout::default();
+        assert_eq!(layout.toggle_tile(px(350.), px(120.), px(320.)), px(320.));
+        assert_eq!(layout.toggle_tile(px(400.), px(120.), px(320.)), px(430.));
+    }
+
+    #[test]
+    fn tile_restores_position_and_size_without_overwriting_normal_size() {
+        use gpui_kit::{Bounds, point, px, size};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        let mut layout = Layout::open(Some(path.clone()));
+        let normal = size(px(940.), px(730.));
+        layout.remember_windowed_size(WindowBounds::Windowed(Bounds::new(
+            Default::default(),
+            normal,
+        )));
+        layout.tile = true;
+        let tile = Bounds::new(point(px(-920.), px(60.)), size(px(800.), px(422.)));
+        layout.remember_windowed_size(WindowBounds::Windowed(tile));
+        layout.save();
+        let layout = Layout::open(Some(path));
+        assert!(layout.tile);
+        assert_eq!(layout.tile_bounds, Some(tile));
+        assert_eq!(layout.window_size(), Some(normal));
     }
 
     #[test]

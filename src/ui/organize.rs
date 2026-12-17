@@ -98,6 +98,16 @@ pub(super) fn menu(
             .detach();
         }
         let layout = &entity.read(cx).layout;
+        if layout.tile {
+            let view = view.clone();
+            menu = menu
+                .item(
+                    PopupMenuItem::new("Exit tile").on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |app, cx| app.toggle_tile(window, cx));
+                    }),
+                )
+                .separator();
+        }
         let pinned = layout.pinned(&alias);
         let action = |label: &str, change: Change| {
             let view = view.clone();

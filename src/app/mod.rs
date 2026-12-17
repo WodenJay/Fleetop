@@ -161,6 +161,9 @@ impl Fleetop {
             if window.window_handle() != app.read(cx).window || window.has_active_dialog(cx) {
                 return;
             }
+            if app.read(cx).layout.tile {
+                return;
+            }
             if settings_shortcut(&event.keystroke) {
                 app.update(cx, |app, cx| app.toggle_settings(window, cx));
             } else if mode_shortcut(&event.keystroke, app.read(cx).settings.is_some()) {
@@ -214,9 +217,17 @@ impl Fleetop {
     }
 
     pub fn save_window_size(&mut self, window: &Window) {
-        let state = window_state(window);
+        self.save_window_bounds(window, None);
+    }
+
+    pub fn save_window_bounds(&mut self, window: &Window, target: Option<Size<Pixels>>) {
+        let mut state = window_state(window);
+        // Native resize can complete after the final animation frame.
+        if let (WindowBounds::Windowed(bounds), Some(size)) = (&mut state, target) {
+            bounds.size = size;
+        }
         self.last_bounds = Some(state);
-        if self.layout.remember_windowed_size(state) {
+        if self.layout.remember_windowed_size(state) || target.is_some() {
             self.layout.save();
         }
     }
