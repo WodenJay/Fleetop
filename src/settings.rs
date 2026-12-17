@@ -1,5 +1,5 @@
 use crate::model::Snapshot;
-use gpui_kit::{Pixels, Size, WindowBounds};
+use gpui_kit::{Bounds, Pixels, Point, Size, WindowBounds};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -147,6 +147,7 @@ pub struct Layout {
     pub scale: Scale,
     pub mode: Mode,
     window_sizes: HashMap<Mode, Size<Pixels>>,
+    window_origin: Option<Point<Pixels>>,
     pub tile: bool,
     pub tile_bounds: Option<gpui_kit::Bounds<Pixels>>,
     tile_shrink: Option<Pixels>,
@@ -214,8 +215,27 @@ impl Layout {
             self.tile_bounds = Some(bounds);
         } else {
             self.window_sizes.insert(self.mode, bounds.size);
+            self.window_origin = Some(bounds.origin);
         }
         true
+    }
+
+    /// Saved bounds to reopen at and the display that holds them, or `None` to center the window.
+    /// Windows reads window bounds in the given display's own logical pixels.
+    pub fn launch_bounds<D: Copy>(
+        &self,
+        displays: &[(D, Bounds<Pixels>)],
+    ) -> Option<(D, Bounds<Pixels>)> {
+        let bounds = if self.tile {
+            self.tile_bounds?
+        } else {
+            Bounds::new(self.window_origin?, self.window_size()?)
+        };
+        // A display may have been unplugged since the last run.
+        displays
+            .iter()
+            .find(|(_, area)| area.contains(&bounds.origin))
+            .map(|&(id, _)| (id, bounds))
     }
 
     pub fn switch_mode(&mut self, mode: Mode, bounds: WindowBounds) -> Option<Size<Pixels>> {
@@ -392,6 +412,25 @@ mod tests {
             layout.switch_mode(Mode::Cards, Windowed(big)),
             Some(cards.size)
         );
+    }
+
+    #[test]
+    fn normal_window_reopens_where_it_was_left_while_its_display_exists() {
+        use gpui_kit::{Bounds, point, px, size};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        let mut layout = Layout::open(Some(path.clone()));
+        let left = Bounds::new(point(px(-1500.), px(200.)), size(px(900.), px(700.)));
+        layout.remember_windowed_size(WindowBounds::Windowed(left));
+        layout.save();
+        let layout = Layout::open(Some(path));
+        let primary = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        let second = Bounds::new(point(px(-1920.), px(0.)), size(px(1920.), px(1080.)));
+        assert_eq!(
+            layout.launch_bounds(&[(1, primary), (2, second)]),
+            Some((2, left))
+        );
+        assert_eq!(layout.launch_bounds(&[(1, primary)]), None);
     }
 
     #[test]

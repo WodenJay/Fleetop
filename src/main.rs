@@ -104,13 +104,17 @@ fn main() {
 
 fn window_options(layout: &settings::Layout, cx: &gpui_kit::App) -> WindowOptions {
     let initial = layout.window_size().unwrap_or(size(px(1280.), px(800.)));
+    let displays: Vec<_> = cx.displays().iter().map(|d| (d.id(), d.bounds())).collect();
+    let (display_id, bounds) = match layout.launch_bounds(&displays) {
+        Some((id, bounds)) => (Some(id), bounds),
+        None => (
+            None,
+            Bounds::centered(None, initial.max(&app::MIN_WINDOW_SIZE), cx),
+        ),
+    };
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(
-            layout
-                .tile_bounds
-                .filter(|_| layout.tile)
-                .unwrap_or_else(|| Bounds::centered(None, initial.max(&app::MIN_WINDOW_SIZE), cx)),
-        )),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
         // No window_min_size: a tile may be resized freely.
         app_id: Some("fleetop".into()),
         #[cfg(target_os = "linux")]
