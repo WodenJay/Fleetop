@@ -53,8 +53,20 @@ fn main() {
     let Some(_instance) =
         instance::acquire(&dir, handoff.is_some()).expect("lock Fleetop instance")
     else {
+        // A relaunch, e.g. double-clicking the app while it sits in the tray.
+        #[cfg(windows)]
+        // SAFETY: plain Win32 call; lets the running instance take the foreground.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+                windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+            );
+        }
+        let _ = instance::show(&dir);
         return;
     };
+    let relaunches = instance::listen(&dir)
+        .inspect_err(|err| eprintln!("Cannot listen for relaunches: {err}"))
+        .ok();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
@@ -81,7 +93,7 @@ fn main() {
                         .nth(2)
                         .is_some_and(|arg| arg == "--tray")
                 {
-                    tray::run(view, cx).await?;
+                    tray::run(view, relaunches, cx).await?;
                 }
                 anyhow::Ok(())
             })

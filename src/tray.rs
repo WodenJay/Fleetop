@@ -13,7 +13,11 @@ enum Command {
 
 // Keep the view (including its polling tasks) alive independently of the native
 // window. GPUI's application hide is a no-op on Windows and Linux.
-pub async fn run(view: Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+pub async fn run(
+    view: Entity<Fleetop>,
+    relaunches: Option<std::net::TcpListener>,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
     let image = image::load_from_memory(include_bytes!("../docs/assets/icon.png"))?.into_rgba8();
     let (width, height) = image.dimensions();
     let menu = Menu::new();
@@ -25,6 +29,16 @@ pub async fn run(view: Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()>
         .with_tooltip("Fleetop")
         .build()?;
     let (send, events) = async_channel::unbounded();
+    if let Some(listener) = relaunches {
+        let show = send.clone();
+        std::thread::spawn(move || {
+            for _ in listener.incoming() {
+                if show.try_send(Command::Show).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     let show = send.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
         if matches!(

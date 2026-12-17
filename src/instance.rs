@@ -1,7 +1,9 @@
 use std::{
     fs::{self, File},
     io,
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::Path,
+    time::Duration,
 };
 
 pub fn directory() -> std::path::PathBuf {
@@ -44,9 +46,38 @@ pub fn acquire(dir: &Path, restarting: bool) -> io::Result<Option<File>> {
     Ok(Some(active))
 }
 
+/// Accepts show requests from later launches. Loopback only, so no firewall prompt.
+pub fn listen(dir: &Path) -> io::Result<TcpListener> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    fs::write(
+        dir.join("instance.port"),
+        listener.local_addr()?.port().to_string(),
+    )?;
+    Ok(listener)
+}
+
+/// Asks the running instance to show its window; a connection is the whole request.
+pub fn show(dir: &Path) -> io::Result<()> {
+    let port = fs::read_to_string(dir.join("instance.port"))?
+        .trim()
+        .parse()
+        .map_err(io::Error::other)?;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    TcpStream::connect_timeout(&address, Duration::from_secs(1)).map(drop)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn later_launch_reaches_the_listener() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let listener = listen(dir.path())?;
+        show(dir.path())?;
+        listener.accept()?;
+        Ok(())
+    }
 
     #[test]
     fn only_replacement_can_start_while_helper_holds_gate() -> io::Result<()> {

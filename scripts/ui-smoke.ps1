@@ -133,10 +133,13 @@ function Test-Interaction($process) {
     switch ($Scenario) {
         'tray' {
             $tray = [Shot]::Tray($process.Id)
-            if (!$process.CloseMainWindow()) { throw 'Close request failed' }
-            foreach ($visible in $false,$true) {
+            foreach ($step in 'close','click','close','relaunch') {
+                $visible = $step -notin 'close'
+                if ($step -eq 'close' -and !$process.CloseMainWindow()) { throw 'Close request failed' }
                 # Simulate Explorer's left-button-up notification to tray-icon 0.28.
-                if ($visible) { Send-Input $tray 6002 0 0x202 }
+                if ($step -eq 'click') { Send-Input $tray 6002 0 0x202 }
+                # A second launch must show the running instance, then exit.
+                if ($step -eq 'relaunch' -and !([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Relaunch did not exit' }
                 for ($i=0; $i -lt 50; $i++) {
                     Start-Sleep -Milliseconds 100
                     $process.Refresh()
@@ -144,7 +147,7 @@ function Test-Interaction($process) {
                     $window = $process.MainWindowHandle
                     if (($window -ne [IntPtr]::Zero) -eq $visible) { break }
                 }
-                if ($i -eq 50) { throw "Expected window visible: $visible" }
+                if ($i -eq 50) { throw "Expected window visible after $step" }
             }
             Capture restored
         }
