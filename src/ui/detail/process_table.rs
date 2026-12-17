@@ -96,7 +96,13 @@ fn cell(index: usize) -> Div {
 }
 
 impl Table {
-    pub(super) fn render(&self, host: &Snapshot, width: f32, cx: &Context<Fleetop>) -> Div {
+    pub(super) fn render(
+        &self,
+        host: &Snapshot,
+        users: &metrics::UserColors,
+        width: f32,
+        cx: &Context<Fleetop>,
+    ) -> Div {
         let colors = palette(cx);
         let mut title = heading("Processes", colors);
         let Some(jobs) = host.processes.as_deref() else {
@@ -152,7 +158,7 @@ impl Table {
             .children(
                 self.rows(jobs)
                     .into_iter()
-                    .map(|(p, open)| process(p, open, host, cx)),
+                    .map(|(p, open)| process(p, open, host, users, cx)),
             );
         div()
             .child(title.child("Click a row for the full command and memory by GPU"))
@@ -160,7 +166,13 @@ impl Table {
     }
 }
 
-fn process(p: &Process, open: bool, host: &Snapshot, cx: &Context<Fleetop>) -> impl IntoElement {
+fn process(
+    p: &Process,
+    open: bool,
+    host: &Snapshot,
+    users: &metrics::UserColors,
+    cx: &Context<Fleetop>,
+) -> impl IntoElement {
     let colors = palette(cx);
     let id = p.identity();
     let command = p.command.clone().unwrap_or_else(|| "—".into());
@@ -176,7 +188,7 @@ fn process(p: &Process, open: bool, host: &Snapshot, cx: &Context<Fleetop>) -> i
         .font_family(MONO)
         .text_size(dp(12.))
         .child(cell(0).flex().child(match &p.user {
-            Some(name) => user(name, host, colors),
+            Some(name) => user(name, host, users, colors),
             None => div().text_color(rgb(colors.muted)).child("—"),
         }))
         .child(

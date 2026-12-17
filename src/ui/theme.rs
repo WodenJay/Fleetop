@@ -95,7 +95,7 @@ pub(super) struct Palette {
     pub mine: u32,
     pub ink: u32,
     pub highlight: u32,
-    pub users: [u32; 7],
+    pub users: [u32; USER_COLORS],
 }
 
 const DARK: Palette = Palette {
@@ -221,6 +221,7 @@ impl Fade {
 }
 
 pub(super) type Colors = Palette;
+pub(super) const USER_COLORS: usize = 7;
 
 pub(super) fn palette(cx: &App) -> Colors {
     cx.global::<Fade>().current

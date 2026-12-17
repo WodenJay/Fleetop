@@ -1,7 +1,7 @@
-use super::{Colors, dp, row};
+use super::{Colors, dp, row, theme::USER_COLORS};
 use crate::model::{Memory, Snapshot};
 use gpui_kit::{prelude::*, *};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 pub(super) fn percent(value: Option<u8>) -> String {
     value.map_or_else(|| "—".into(), |n| format!("{n}%"))
@@ -34,45 +34,59 @@ pub(super) fn ram_bar(ram: &Memory, height: f32, p: Colors) -> Div {
     })
 }
 
-/// Users keep their hashed color unless someone sorted earlier on the same host
-/// already holds it; then they take the next free one. Colors repeat past 7 users.
-pub(super) fn color(user: &str, host: &Snapshot, p: Colors) -> u32 {
-    if user == host.ssh_user {
-        return p.mine;
+/// Palette slots for every user in the fleet, so one user has one color on
+/// every host. Each user takes their hashed slot, or the next free one when
+/// someone sorted earlier holds it. Slots repeat only past the palette size.
+#[derive(Default)]
+pub(crate) struct UserColors(HashMap<String, usize>);
+
+impl UserColors {
+    pub(super) fn new<'a>(hosts: impl IntoIterator<Item = &'a Snapshot>) -> Self {
+        let users: BTreeSet<&str> = hosts
+            .into_iter()
+            .flat_map(|host| {
+                host.gpus
+                    .iter()
+                    .flat_map(|gpu| gpu.allocations.iter().flatten())
+                    .map(|a| a.user.as_str())
+                    .chain(host.logged_in.iter().flatten().map(String::as_str))
+                    .chain(
+                        host.processes
+                            .iter()
+                            .flatten()
+                            .filter_map(|j| j.user.as_deref()),
+                    )
+                    .filter(|name| *name != host.ssh_user)
+            })
+            .collect();
+        let mut taken = [false; USER_COLORS];
+        let slots = users
+            .into_iter()
+            .map(|name| {
+                let start = home(name);
+                let slot = (start..start + USER_COLORS)
+                    .map(|i| i % USER_COLORS)
+                    .find(|&i| !taken[i])
+                    .unwrap_or(start);
+                taken[slot] = true;
+                (name.to_owned(), slot)
+            })
+            .collect();
+        Self(slots)
     }
-    let home = |name: &str| {
-        name.bytes()
-            .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) as usize
-            % p.users.len()
-    };
-    let mut others: BTreeSet<&str> = host
-        .gpus
-        .iter()
-        .flat_map(|gpu| gpu.allocations.iter().flatten())
-        .map(|a| a.user.as_str())
-        .chain(host.logged_in.iter().flatten().map(String::as_str))
-        .chain(
-            host.processes
-                .iter()
-                .flatten()
-                .filter_map(|j| j.user.as_deref()),
-        )
-        .filter(|name| *name != host.ssh_user)
-        .collect();
-    others.insert(user);
-    let mut taken = p.users.map(|_| false);
-    for name in others {
-        let start = home(name);
-        let slot = (start..start + taken.len())
-            .map(|i| i % taken.len())
-            .find(|&i| !taken[i])
-            .unwrap_or(start);
-        if name == user {
-            return p.users[slot];
+
+    pub(super) fn color(&self, user: &str, login: &str, p: Colors) -> u32 {
+        if user == login {
+            return p.mine;
         }
-        taken[slot] = true;
+        p.users[self.0.get(user).copied().unwrap_or_else(|| home(user))]
     }
-    unreachable!("user is in the set")
+}
+
+fn home(name: &str) -> usize {
+    name.bytes()
+        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) as usize
+        % USER_COLORS
 }
 
 impl super::motion::GpuDisplay<'_> {
@@ -80,15 +94,21 @@ impl super::motion::GpuDisplay<'_> {
         if self.mine {
             return p.mine;
         }
-        self.owners
-            .first()
-            .map_or(p.muted, |a| color(&a.user, self.host, p))
+        self.owners.first().map_or(p.muted, |a| {
+            self.users.color(&a.user, &self.host.ssh_user, p)
+        })
     }
 }
 
-pub(super) fn memory_segment(fraction: f32, name: Option<&str>, host: &Snapshot, p: Colors) -> Div {
-    let tint = name.map_or(p.muted, |name| color(name, host, p));
-    segment(fraction, tint).when(name == Some(host.ssh_user.as_str()), |bar| {
+pub(super) fn memory_segment(
+    fraction: f32,
+    name: Option<&str>,
+    login: &str,
+    users: &UserColors,
+    p: Colors,
+) -> Div {
+    let tint = name.map_or(p.muted, |name| users.color(name, login, p));
+    segment(fraction, tint).when(name == Some(login), |bar| {
         bar.child(
             div()
                 .size_full()
@@ -99,15 +119,22 @@ pub(super) fn memory_segment(fraction: f32, name: Option<&str>, host: &Snapshot,
 
 #[cfg(test)]
 mod tests {
-    use super::color;
+    use super::UserColors;
     use crate::settings::Appearance;
 
     #[test]
-    fn users_on_one_host_get_distinct_colors() {
+    fn users_get_distinct_colors_across_the_fleet() {
         let p = Appearance::ALL[0].palette();
-        let mut host = crate::test_support::training();
-        host.ssh_user = "me".into();
-        host.logged_in = Some(vec!["kqian10".into(), "rcampbe2".into()]);
-        assert_ne!(color("kqian10", &host, p), color("rcampbe2", &host, p));
+        let host = |users: &[&str]| crate::model::Snapshot {
+            ssh_user: "me".into(),
+            logged_in: Some(users.iter().map(|u| u.to_string()).collect()),
+            ..Default::default()
+        };
+        // kqian10 and rcampbe2 share a hashed slot; gchen111 hashes to the slot rcampbe2 moves to.
+        let hosts = [host(&["kqian10", "rcampbe2"]), host(&["gchen111", "me"])];
+        let users = UserColors::new(&hosts);
+        let colors = ["kqian10", "rcampbe2", "gchen111"].map(|u| users.color(u, "me", p));
+        assert!(colors[0] != colors[1] && colors[1] != colors[2] && colors[0] != colors[2]);
+        assert_eq!(users.color("me", "me", p), p.mine);
     }
 }

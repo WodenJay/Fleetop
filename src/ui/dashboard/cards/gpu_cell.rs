@@ -1,9 +1,9 @@
 use gpui_kit::{prelude::*, *};
 
 use crate::ui::dp;
-use crate::ui::metrics::{color, memory, memory_segment, percent, segment, track};
+use crate::ui::metrics::{memory, memory_segment, percent, segment, track};
 use crate::{
-    model::{Allocation, Snapshot},
+    model::Allocation,
     ui::{Colors, MONO, dot, motion::GpuDisplay, row},
 };
 
@@ -17,9 +17,9 @@ fn chip_frame(mine: bool) -> Div {
         .when(mine, |c| c.flex_shrink_0())
 }
 
-fn chip(owner: &Allocation, host: &Snapshot, p: Colors) -> Div {
-    let mine = owner.user == host.ssh_user;
-    let tint = color(&owner.user, host, p);
+fn chip(owner: &Allocation, view: &GpuDisplay<'_>, p: Colors) -> Div {
+    let mine = owner.user == view.host.ssh_user;
+    let tint = view.users.color(&owner.user, &view.host.ssh_user, p);
     chip_frame(mine)
         .px(dp(5.))
         .gap(dp(4.))
@@ -108,7 +108,7 @@ impl Measurements {
             let key = (!mine).then(|| owner.user.clone());
             let width = *self.chips.entry(key).or_insert_with(|| {
                 owners(&view, p)
-                    .child(chip(owner, view.host, p))
+                    .child(chip(owner, &view, p))
                     .into_any_element()
                     .layout_as_root(
                         size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
@@ -148,8 +148,7 @@ impl Measurements {
 pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
     let mine = view.mine;
     let idle = view.occupancy == crate::ui::motion::Occupancy::Free;
-    let chips =
-        owners(&view, p).children(view.owners.iter().map(|owner| chip(owner, view.host, p)));
+    let chips = owners(&view, p).children(view.owners.iter().map(|owner| chip(owner, &view, p)));
     let cell = frame()
         .rounded(dp(9.))
         .bg(rgb(p.raised))
@@ -163,7 +162,7 @@ pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
 
 fn readings(column: Div, view: &GpuDisplay<'_>, p: Colors, include_usage: bool) -> Div {
     let gpu = view.frame;
-    let host = view.host;
+    let login = &view.host.ssh_user;
     let accent = view.tint(p);
     column
         .when(include_usage, |cell| cell.child(usage(view, p)))
@@ -181,11 +180,9 @@ fn readings(column: Div, view: &GpuDisplay<'_>, p: Colors, include_usage: bool) 
         )
         .child(
             track(6., p).when_some(gpu.memory.total_mib.filter(|t| *t > 0), |bar, total| {
-                bar.children(
-                    gpu.memory_by_user().map(|(name, mib)| {
-                        memory_segment(mib as f32 / total as f32, name, host, p)
-                    }),
-                )
+                bar.children(gpu.memory_by_user().map(|(name, mib)| {
+                    memory_segment(mib as f32 / total as f32, name, login, view.users, p)
+                }))
             }),
         )
 }

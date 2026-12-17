@@ -26,12 +26,19 @@ pub(super) struct GpuDisplay<'a> {
     pub observed: &'a Gpu,
     pub owners: &'a [Allocation],
     pub host: &'a Snapshot,
+    pub users: &'a super::metrics::UserColors,
     pub mine: bool,
     pub fallback: Option<&'static str>,
 }
 
 impl<'a> GpuDisplay<'a> {
-    fn new(frame: &'a Gpu, gpu: &'a Gpu, host: &'a Snapshot, occupancy: Occupancy) -> Self {
+    fn new(
+        frame: &'a Gpu,
+        gpu: &'a Gpu,
+        host: &'a Snapshot,
+        users: &'a super::metrics::UserColors,
+        occupancy: Occupancy,
+    ) -> Self {
         let owners = gpu.allocations.as_deref().unwrap_or_default();
         let fallback = owners.is_empty().then_some(match occupancy {
             Occupancy::Free => "Idle",
@@ -43,6 +50,7 @@ impl<'a> GpuDisplay<'a> {
             observed: gpu,
             owners,
             host,
+            users,
             mine: gpu.used_by(&host.ssh_user),
             occupancy,
             fallback,
@@ -59,6 +67,7 @@ pub(crate) struct Motion {
     pub(super) search_frame: Option<Instant>,
     hosts: HashMap<String, Transition>,
     pub(crate) switched: Option<Instant>,
+    pub(super) users: super::metrics::UserColors,
     pub(super) fold: Option<super::dashboard::Fold>,
 }
 
@@ -132,7 +141,7 @@ impl Motion {
         // numeric readings interpolate; the frame has no process information.
         host.gpus.iter().zip(&shown.gpus).map(move |(gpu, frame)| {
             debug_assert_eq!(gpu.index, frame.index);
-            GpuDisplay::new(frame, gpu, host, Occupancy::state(host, gpu))
+            GpuDisplay::new(frame, gpu, host, &self.users, Occupancy::state(host, gpu))
         })
     }
 
@@ -153,7 +162,12 @@ impl Motion {
             (before, view.occupancy),
             (Occupancy::Taken, Occupancy::Free) | (Occupancy::Free, Occupancy::Taken)
         ))
-        .then(|| (GpuDisplay::new(old, old, host, before), t.opacity))
+        .then(|| {
+            (
+                GpuDisplay::new(old, old, host, &self.users, before),
+                t.opacity,
+            )
+        })
     }
 
     pub(crate) fn retain_visible(&mut self, layout: &crate::settings::Layout) {

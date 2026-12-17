@@ -2,9 +2,7 @@ mod gpu_chart;
 mod process_table;
 mod summary;
 
-use super::{
-    Colors, MONO, chart, dot, dp, metrics::color, palette, row, scale, status, status_dot,
-};
+use super::{Colors, MONO, chart, dot, dp, metrics, palette, row, scale, status, status_dot};
 use crate::{app::Fleetop, model::Snapshot};
 use gpui_kit::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -135,9 +133,19 @@ impl Fleetop {
                 body.child(
                     div()
                         .opacity(if host.live() { 1. } else { 0.5 })
-                        .child(summary::summary(host, shown, content_width, p))
+                        .child(summary::summary(
+                            host,
+                            shown,
+                            &self.motion.users,
+                            content_width,
+                            p,
+                        ))
                         .child(gpu_chart::devices(host, &self.motion, content_width, p))
-                        .child(detail.table.render(host, content_width, cx)),
+                        .child(
+                            detail
+                                .table
+                                .render(host, &self.motion.users, content_width, cx),
+                        ),
                 )
             });
         let mut layer = div()
@@ -226,9 +234,9 @@ fn heading(text: &'static str, p: Colors) -> Div {
                 .child(text),
         )
 }
-fn user(name: &str, host: &Snapshot, p: Colors) -> Div {
+fn user(name: &str, host: &Snapshot, users: &metrics::UserColors, p: Colors) -> Div {
     let login = host.ssh_user.as_str();
-    let tint = color(name, host, p);
+    let tint = users.color(name, login, p);
     row()
         .gap(dp(4.))
         .min_w_0()

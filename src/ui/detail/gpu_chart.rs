@@ -52,7 +52,11 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
                 .when_some(view.fallback, |r, label| {
                     r.text_color(rgb(p.muted)).child(label)
                 })
-                .children(view.owners.iter().map(|a| user(&a.user, host, p))),
+                .children(
+                    view.owners
+                        .iter()
+                        .map(|a| user(&a.user, host, view.users, p)),
+                ),
         )
         .child(
             div()

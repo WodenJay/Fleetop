@@ -184,7 +184,9 @@ impl Render for Fleetop {
         } else {
             self.motion.fold.take_if(|f| !f.held(&self.motion.reorder));
         }
-        for host in self.sessions.sections().iter().flat_map(|s| &s.hosts) {
+        let hosts = || self.sessions.sections().iter().flat_map(|s| &s.hosts);
+        self.motion.users = metrics::UserColors::new(hosts());
+        for host in hosts() {
             if self.motion.update(host, now) {
                 window.request_animation_frame();
             }

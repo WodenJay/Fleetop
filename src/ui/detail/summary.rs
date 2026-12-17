@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     model::{Memory, Snapshot},
-    ui::metrics::{memory, memory_segment, percent, ram_bar, track},
+    ui::metrics::{UserColors, memory, memory_segment, percent, ram_bar, track},
 };
 use std::collections::BTreeMap;
 
@@ -13,7 +13,13 @@ fn value(text: String) -> Div {
         .child(text)
 }
 
-pub(super) fn summary(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) -> Div {
+pub(super) fn summary(
+    host: &Snapshot,
+    shown: &Snapshot,
+    colors: &UserColors,
+    width: f32,
+    p: Colors,
+) -> Div {
     let load = shown.load.map_or_else(|| "—".into(), |n| format!("{n:.2}"));
     let cores = host
         .cores
@@ -51,16 +57,16 @@ pub(super) fn summary(host: &Snapshot, shown: &Snapshot, width: f32, p: Colors) 
             Some(users) => row()
                 .flex_wrap()
                 .gap(dp(4.))
-                .children(users.iter().map(|name| user(name, host, p))),
+                .children(users.iter().map(|name| user(name, host, colors, p))),
         });
     div()
         .grid()
         .grid_cols((((width + 10.) / 200.) as u16).min(5))
         .gap(dp(10.))
-        .children([cpu, ram, gpu_memory(shown, p), uptime, logged])
+        .children([cpu, ram, gpu_memory(shown, colors, p), uptime, logged])
 }
 
-fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
+fn gpu_memory(host: &Snapshot, colors: &UserColors, p: Colors) -> Div {
     let sum = if host.gpus.is_empty() {
         Memory::default()
     } else {
@@ -80,11 +86,9 @@ fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
         .child(value(memory(&sum)))
         .child(
             track(6., p).when_some(sum.total_mib.filter(|t| *t > 0), |bar, total| {
-                bar.children(
-                    users.iter().map(|(name, mib)| {
-                        memory_segment(*mib as f32 / total as f32, *name, host, p)
-                    }),
-                )
+                bar.children(users.iter().map(|(name, mib)| {
+                    memory_segment(*mib as f32 / total as f32, *name, &host.ssh_user, colors, p)
+                }))
             }),
         )
         .child(row().flex_wrap().gap(dp(6.)).text_size(dp(10.5)).children(
@@ -92,7 +96,7 @@ fn gpu_memory(host: &Snapshot, p: Colors) -> Div {
                 let name = name?;
                 Some(
                     div()
-                        .text_color(rgb(color(name, host, p)))
+                        .text_color(rgb(colors.color(name, &host.ssh_user, p)))
                         .child(format!("{name} {}", gb(Some(mib)))),
                 )
             }),
