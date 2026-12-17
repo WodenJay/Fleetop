@@ -55,6 +55,8 @@ pub(crate) struct Motion {
     pub(super) reorder: super::dashboard::Reorder,
     pub(super) tile: Option<super::TileTransition>,
     pub(super) restore_hover: bool,
+    pub(super) search: f32,
+    pub(super) search_frame: Option<Instant>,
     hosts: HashMap<String, Transition>,
     pub(crate) switched: Option<Instant>,
     pub(super) fold: Option<super::dashboard::Fold>,

@@ -140,8 +140,8 @@ impl Fleetop {
             if matches!(event, InputEvent::Change) {
                 app.detail = None;
                 app.menu_host = None;
-                cx.notify();
             }
+            cx.notify();
         })
         .detach();
         // No dashboard focus path is guaranteed after dismissing a menu or detail.
@@ -164,7 +164,14 @@ impl Fleetop {
             if app.read(cx).layout.tile {
                 return;
             }
-            if settings_shortcut(&event.keystroke) {
+            if event.keystroke.key == "escape"
+                && app.read(cx).settings.is_none()
+                && (input.focus_handle(cx).is_focused(window)
+                    || (app.read(cx).detail.is_none() && !input.read(cx).value().is_empty()))
+            {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+                window.blur(cx);
+            } else if settings_shortcut(&event.keystroke) {
                 app.update(cx, |app, cx| app.toggle_settings(window, cx));
             } else if mode_shortcut(&event.keystroke, app.read(cx).settings.is_some()) {
                 app.update(cx, |app, cx| {
@@ -180,10 +187,7 @@ impl Fleetop {
                     input.focus_handle(cx).is_focused(window) || window.has_focused_input(cx),
                 )
             {
-                input.update(cx, |state, cx| {
-                    state.focus(window, cx);
-                    state.select_all(window, cx);
-                });
+                app.update(cx, |app, cx| app.focus_search(window, cx));
             } else {
                 return;
             }
@@ -214,6 +218,14 @@ impl Fleetop {
             layout,
             menu_host: None,
         }
+    }
+
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        cx.notify();
     }
 
     pub fn save_window_size(&mut self, window: &Window) {

@@ -22,6 +22,10 @@ use crate::{
     settings::Mode,
 };
 
+fn search_expanded(focused: bool, text: &str) -> bool {
+    focused || !text.is_empty()
+}
+
 pub(super) static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
         ImageFormat::Png,
@@ -142,6 +146,24 @@ impl Fleetop {
             })
     }
 
+    pub(super) fn animate_search(&mut self, window: &mut Window, cx: &Context<Self>) {
+        let focused = self.search.focus_handle(cx).is_focused(window);
+        let expanded = search_expanded(focused, &self.search.read(cx).value());
+        let target = if expanded { 1. } else { 0. };
+        let now = std::time::Instant::now();
+        let step = self
+            .motion
+            .search_frame
+            .take()
+            .map_or(0., |last| (now - last).as_secs_f32() / 0.15);
+        let current = &mut self.motion.search;
+        *current += (target - *current).clamp(-step, step);
+        if *current != target {
+            self.motion.search_frame = Some(now);
+            window.request_animation_frame();
+        }
+    }
+
     pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let totals = crate::app::totals(self.sessions.sections());
@@ -214,26 +236,44 @@ impl Fleetop {
             .occlude()
             .gap(dp(4.))
             .when(!settings, |bar| {
-                let reserved = if labels { 622. } else { 519. };
-                bar.child(self.mode_switch(labels, cx)).child(
-                    div().w(dp((width - reserved).clamp(70., 280.))).child(
-                        Input::new(&self.search)
-                            .small()
-                            .cleanable(true)
-                            .when(
-                                width - reserved >= 200. && self.search.read(cx).value().is_empty(),
-                                |input| {
-                                    input.suffix(
-                                        div()
-                                            .text_size(dp(10.))
-                                            .text_color(rgb(p.muted))
-                                            .child("Ctrl K"),
-                                    )
-                                },
-                            )
-                            .prefix(Icon::new(IconName::Search).small()),
-                    ),
-                )
+                let reserved = if labels { 656. } else { 553. };
+                let full = (width - reserved).clamp(70., 260.);
+                let t = self.motion.search;
+                let search = div()
+                    .w(dp(26. + (full - 26.) * t))
+                    .min_w_0()
+                    .overflow_hidden();
+                bar.child(self.mode_switch(labels, cx).flex_shrink_0())
+                    .child(if t == 0. && self.motion.search_frame.is_none() {
+                        search.child(
+                            Button::new("search")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(IconName::Search))
+                                .tooltip("Filter hosts (Ctrl K)")
+                                .on_click(
+                                    cx.listener(|app, _, window, cx| app.focus_search(window, cx)),
+                                ),
+                        )
+                    } else {
+                        search.child(
+                            Input::new(&self.search)
+                                .small()
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).small())
+                                .when(
+                                    full >= 200. && self.search.read(cx).value().is_empty(),
+                                    |input| {
+                                        input.suffix(
+                                            div()
+                                                .text_size(dp(10.))
+                                                .text_color(rgb(p.muted))
+                                                .child("Ctrl K"),
+                                        )
+                                    },
+                                ),
+                        )
+                    })
             })
             .when(!settings && !hidden.is_empty(), |bar| {
                 bar.child(
@@ -360,5 +400,16 @@ impl Fleetop {
                         .child(label)
                 }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::search_expanded;
+    #[test]
+    fn search_stays_visible_until_empty_and_unfocused() {
+        assert!(search_expanded(true, ""));
+        assert!(search_expanded(false, "lab-01"));
+        assert!(!search_expanded(false, ""));
     }
 }
