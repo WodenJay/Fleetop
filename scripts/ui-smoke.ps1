@@ -1,5 +1,9 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-param([ValidateSet('overview','cards')][string]$Mode = 'overview')
+# -Scenario tray|tile|drag|search runs one interaction at normal scale instead of the screenshot matrix.
+param(
+    [ValidateSet('overview','cards')][string]$Mode = 'overview',
+    [ValidateSet('tray','tile','drag','search')][string]$Scenario
+)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $target = Join-Path $repo 'target'
@@ -43,6 +47,20 @@ public class Shot {
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, [Out] int[] rect);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int msg,int w,int l);
+    [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
+    public static IntPtr Tray(int pid) {
+        IntPtr h = IntPtr.Zero;
+        // tray-icon 0.28: target only this smoke process, including hidden icons.
+        while ((h = FindWindowEx(IntPtr.Zero,h,"tray_icon_app",null)) != IntPtr.Zero) {
+            int owner;
+            GetWindowThreadProcessId(h,out owner);
+            if (owner == pid) return h;
+        }
+        throw new Exception("No smoke tray window");
+    }
 }
 '@
 [void][Shot]::SetThreadDpiAwarenessContext([IntPtr](-4))
@@ -53,6 +71,15 @@ function Save-Window($process, $width, $file) {
     $h = [int](800 * $dpi)
     if (![Shot]::MoveWindow($handle,10,10,$w,$h,$true)) { throw 'Resize failed' }
     Start-Sleep -Milliseconds 1500
+    Save-Frame $handle $file
+}
+function Get-Bounds($handle) {
+    $r = [int[]]::new(4)
+    if (![Shot]::GetWindowRect($handle,$r)) { throw 'Cannot read window bounds' }
+    $r[0],$r[1],($r[2]-$r[0]),($r[3]-$r[1])
+}
+function Save-Frame($handle, $file) {
+    $x,$y,$w,$h = Get-Bounds $handle
     $bitmap = [Drawing.Bitmap]::new($w,$h)
     try {
         $graphics = [Drawing.Graphics]::FromImage($bitmap)
@@ -64,7 +91,108 @@ function Save-Window($process, $width, $file) {
     } finally { $bitmap.Dispose() }
 }
 
+function Send-Input($handle, $msg, $w, $l) {
+    if (![Shot]::PostMessage($handle,$msg,$w,$l)) { throw "Cannot post message $msg" }
+}
+function Move-Pointer($x, $y, $held = 0) {
+    $point = ([int]($y*$dpi) -shl 16) + [int]($x*$dpi)
+    Send-Input $window 0x200 $held $point
+    Start-Sleep -Milliseconds 120
+    $point
+}
+function Click($x,$y) {
+    $point = Move-Pointer $x $y
+    Send-Input $window 0x201 1 $point
+    Send-Input $window 0x202 0 $point
+}
+function Capture($name) {
+    Start-Sleep -Milliseconds 650
+    Save-Frame $window "$shots\$name.png"
+}
+# Count visibly changed samples in a logical-pixel region, ignoring subtle shading.
+function Changes($from,$to,$x,$y,$width,$height) {
+    $a = [Drawing.Bitmap]::new("$shots\$from.png")
+    $b = [Drawing.Bitmap]::new("$shots\$to.png")
+    $count = 0
+    try {
+        for ($i = $x; $i -lt $x+$width; $i+=2) {
+            for ($j = $y; $j -lt $y+$height; $j+=2) {
+                $u = [int]($i*$dpi); $v = [int]($j*$dpi)
+                if ([Math]::Abs([int]$a.GetPixel($u,$v).B - $b.GetPixel($u,$v).B) -gt 40) { $count++ }
+            }
+        }
+    } finally { $a.Dispose(); $b.Dispose() }
+    $count
+}
+function Test-Interaction($process) {
+    $window = $process.MainWindowHandle
+    $dpi = [Shot]::GetDpiForWindow($window) / 96.0
+    $shots = "$root\screenshots"
+    Save-Window $process 1100 "$shots\before.png"
+    $before = Get-Bounds $window
+    switch ($Scenario) {
+        'tray' {
+            $tray = [Shot]::Tray($process.Id)
+            if (!$process.CloseMainWindow()) { throw 'Close request failed' }
+            foreach ($visible in $false,$true) {
+                # Simulate Explorer's left-button-up notification to tray-icon 0.28.
+                if ($visible) { Send-Input $tray 6002 0 0x202 }
+                for ($i=0; $i -lt 50; $i++) {
+                    Start-Sleep -Milliseconds 100
+                    $process.Refresh()
+                    if ($process.HasExited) { throw 'Tray process exited' }
+                    $window = $process.MainWindowHandle
+                    if (($window -ne [IntPtr]::Zero) -eq $visible) { break }
+                }
+                if ($i -eq 50) { throw "Expected window visible: $visible" }
+            }
+            Capture restored
+        }
+        'tile' {
+            Click 932 24
+            Capture pinned
+            $tile = Get-Bounds $window
+            if ($tile[3] -ge $before[3] -or ($tile[0..2] -join ',') -ne ($before[0..2] -join ',')) { throw "Unexpected tile bounds: $tile" }
+            Click 1060 14
+            Capture restored
+        }
+        'search' {
+            Click 805 24
+            Capture expanded
+            foreach ($ch in 'lab-02'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Capture filtered
+            Send-Input $window 0x100 27 1
+            Send-Input $window 0x101 27 1
+            Capture cleared
+            if ((Changes before expanded 520 8 260 35) -lt 60 -or (Changes before cleared 520 8 260 35) -gt 30) { throw 'Search did not expand and collapse' }
+            if ((Changes before filtered 50 180 400 170) -lt 150 -or (Changes before cleared 50 180 400 170) -gt 50) { throw 'Search did not filter and restore hosts' }
+        }
+        'drag' {
+            # GPUI cancels inactive drags. Send WM_ACTIVATE to the fixture only.
+            Send-Input $window 0x006 1 0
+            # Move lab-01 past lab-02. Overview flows horizontally; Cards stacks vertically.
+            $point = Move-Pointer 90 190
+            Send-Input $window 0x201 1 $point
+            $null = Move-Pointer 115 195 1
+            if ($Mode -eq 'overview') { $point = Move-Pointer 395 200 1 }
+            else { $point = Move-Pointer 110 425 1 }
+            Capture preview
+            Send-Input $window 0x202 0 $point
+            Capture dropped
+            $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
+            $order = $layout.groups[0].aliases -join ','
+            if ($order -ne ($aliases[1,0,2,3,4,5,6,7] -join ',')) { throw "Unexpected saved order: $order" }
+            $height = if ($Mode -eq 'overview') { 65 } else { 170 }
+            if ((Changes before preview 40 170 180 $height) -lt 50 -or (Changes preview dropped 40 170 180 $height) -gt 30) { throw 'First card did not move in preview or changed on release' }
+        }
+    }
+    $after = Get-Bounds $window
+    if (($after -join ',') -ne ($before -join ',')) { throw "Bounds changed: $before -> $after" }
+    Write-Output "PASS: $Mode $Scenario"
+}
+
 $start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", '--ui-smoke')
+if ($Scenario -eq 'tray') { $start.Arguments += ' --tray' }
 $start.UseShellExecute = $false
 $start.WorkingDirectory = $root
 $start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
@@ -84,10 +212,11 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                 Start-Sleep -Milliseconds 200
             }
             if ($p.MainWindowTitle -ne 'Fleetop') { throw 'No Fleetop window' }
+            if ($Scenario) { Test-Interaction $p; return }
             Save-Window $p 1100 "$root\screenshots\$theme-$scale-wide.png"
             Save-Window $p 440 "$root\screenshots\$theme-$scale-narrow.png"
         } finally {
-            if (!$p.HasExited -and (!$p.CloseMainWindow() -or !$p.WaitForExit(5000))) { $p.Kill() }
+            if (!$p.HasExited -and ($Scenario -eq 'tray' -or !$p.CloseMainWindow() -or !$p.WaitForExit(5000))) { $p.Kill() }
             $p.Dispose()
         }
     }

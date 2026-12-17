@@ -76,7 +76,11 @@ fn main() {
                 if let Some(work) = handoff {
                     update::window_opened(work);
                 }
-                if UI_SMOKE.get().is_none() {
+                if UI_SMOKE.get().is_none()
+                    || std::env::args_os()
+                        .nth(2)
+                        .is_some_and(|arg| arg == "--tray")
+                {
                     tray::run(view, cx).await?;
                 }
                 anyhow::Ok(())
