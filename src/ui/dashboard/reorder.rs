@@ -55,6 +55,11 @@ impl Reorder {
         }
         self.press = Some(Session::new(alias, pointer, bounds, Instant::now()));
     }
+    /// Groups whose header started above `y` in the last frame.
+    pub(super) fn groups_above(&self, y: Pixels) -> usize {
+        let grid = self.grid.borrow();
+        grid.groups.iter().filter(|(_, b)| b.origin.y < y).count()
+    }
     pub(super) fn measure(&self, group: String) -> impl IntoElement {
         let grid = self.grid.clone();
         canvas(

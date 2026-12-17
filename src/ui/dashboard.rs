@@ -116,19 +116,9 @@ fn heading_gap(overview: bool) -> f32 {
 }
 
 impl Fleetop {
-    fn show_empty_groups(&self, query: &str) -> bool {
-        query.is_empty() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty())
-    }
-
-    pub(super) fn dashboard_chrome(&self, query: &str) -> f32 {
-        let sections = self.sessions.sections();
-        let show_empty = self.show_empty_groups(query);
-        let groups = sections
-            .iter()
-            .filter(|s| {
-                (show_empty && s.name != PINNED) || !filtered(s, &self.layout, query).1.is_empty()
-            })
-            .count();
+    /// Chrome that tiling removes above `bottom`, so the bottom card stays at the edge.
+    pub(super) fn dashboard_chrome(&self, bottom: Pixels) -> f32 {
+        let groups = self.motion.reorder.groups_above(bottom);
         HEADING_HEIGHT
             + heading_gap(self.layout.mode == crate::settings::Mode::Overview)
             + GROUP_HEIGHT * groups as f32
@@ -230,7 +220,8 @@ impl Fleetop {
                 )
             }))
             .children(self.layout.error.clone());
-        let show_empty_groups = self.show_empty_groups(query);
+        let show_empty_groups =
+            query.is_empty() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
         let columns = ((cards_width + 8.) / (194. + 8.)).floor().max(1.) as u16;
         let mut cards = cards::Cards::new(cards_width, columns, self);
         let mut found = false;

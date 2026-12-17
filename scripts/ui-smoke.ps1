@@ -158,6 +158,14 @@ function Test-Interaction($process) {
             $b = [Drawing.Bitmap]::new("$shots\pinned.png")
             try {
                 if ($a.GetPixel([int](700*$dpi),[int](125*$dpi)) -ne $b.GetPixel([int](700*$dpi),[int](13*$dpi))) { throw 'Tile background left the theme' }
+                $moved = 0
+                for ($i = 40; $i -lt 1060; $i += 3) {
+                    for ($j = 4; $j -lt 40; $j += 3) {
+                        $u = [int]($i*$dpi); $v = [int]($j*$dpi) + 1
+                        if ([Math]::Abs([int]$a.GetPixel($u,$a.Height-$v).G - $b.GetPixel($u,$b.Height-$v).G) -gt 40) { $moved++ }
+                    }
+                }
+                if ($moved -gt 20) { throw "Bottom edge content moved: $moved" }
             } finally { $a.Dispose(); $b.Dispose() }
             Click 1060 14
             Capture restored

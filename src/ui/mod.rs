@@ -122,9 +122,8 @@ impl Fleetop {
         }
         let from = window.viewport_size().height;
         let width = f32::from(window.viewport_size().width) / scale(window);
-        let query = self.search.read(cx).value().trim().to_lowercase();
         let removed =
-            px((self.bar_height(width) + self.dashboard_chrome(&query) - 26.) * scale(window));
+            px((self.bar_height(width) + self.dashboard_chrome(from) - 26.) * scale(window));
         self.save_window_size(window);
         self.motion.restore_hover = false;
         let to = self
