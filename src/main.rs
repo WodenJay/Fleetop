@@ -15,9 +15,7 @@ mod tray;
 mod ui;
 mod update;
 
-use gpui_kit::{
-    AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, component::TitleBar, px, size,
-};
+use gpui_kit::{AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, component::TitleBar};
 
 // Set only by the debug UI harness, before any background work starts.
 static UI_SMOKE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -78,7 +76,7 @@ fn main() {
                 .or_else(dirs::config_dir)
                 .map(|dir| dir.join("Fleetop/layout.json"));
             let layout = settings::Layout::open(path);
-            let options = window_options(&layout, cx);
+            let options = window_options(&layout, None, cx);
             let opening = gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Fleetop");
                 park(window);
@@ -137,20 +135,20 @@ fn park(window: &gpui_kit::Window) {
     let _ = window;
 }
 
-fn window_options(layout: &settings::Layout, cx: &gpui_kit::App) -> WindowOptions {
-    let initial = layout.window_size().unwrap_or(size(px(1280.), px(800.)));
-    let displays: Vec<_> = cx.displays().iter().map(|d| (d.id(), d.bounds())).collect();
-    let (display_id, bounds) = match layout.launch_bounds(&displays) {
-        Some((id, bounds)) => (Some(id), bounds),
-        None => (
-            None,
-            Bounds::centered(None, initial.max(&app::MIN_WINDOW_SIZE), cx),
-        ),
-    };
+fn window_options(
+    layout: &settings::Layout,
+    last: Option<WindowBounds>,
+    cx: &gpui_kit::App,
+) -> WindowOptions {
+    let (display_id, bounds) = layout.launch_bounds(
+        last,
+        cx.displays().iter().map(|d| (d.id(), d.bounds())),
+        |size| Bounds::centered(None, size, cx),
+    );
     WindowOptions {
         // The UI harness must not take the foreground from the desktop.
         focus: UI_SMOKE.get().is_none(),
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(bounds),
         display_id,
         // No window_min_size: a tile may be resized freely.
         app_id: Some("fleetop".into()),

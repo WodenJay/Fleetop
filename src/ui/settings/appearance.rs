@@ -74,29 +74,22 @@ fn only_confirming_a_preview_changes_the_saved_theme() {
 }
 
 impl Fleetop {
-    pub(in crate::ui) fn picker_key(
+    pub(in crate::ui) fn picker_open(&self) -> bool {
+        self.settings
+            .as_ref()
+            .is_some_and(|panel| panel.picker.highlighted.is_some())
+    }
+
+    pub(in crate::ui) fn step_picker(
         &mut self,
-        key: &str,
+        delta: isize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(panel) = &mut self.settings else {
-            return false;
-        };
-        if panel.picker.highlighted.is_none() {
-            return false;
+    ) {
+        if let Some(panel) = &mut self.settings {
+            panel.picker.step(delta);
+            self.preview(window, cx);
         }
-        match key {
-            "up" => panel.picker.step(-1),
-            "down" => panel.picker.step(1),
-            "enter" | "escape" => {
-                self.close_picker(key == "enter", window, cx);
-                return true;
-            }
-            _ => return false,
-        }
-        self.preview(window, cx);
-        true
     }
 
     fn preview(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -111,7 +104,7 @@ impl Fleetop {
         }
     }
 
-    pub(super) fn close_picker(
+    pub(in crate::ui) fn close_picker(
         &mut self,
         confirm: bool,
         window: &mut Window,

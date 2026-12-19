@@ -1,4 +1,4 @@
-use gpui_kit::{AsyncApp, Entity, QuitMode, WindowBounds};
+use gpui_kit::{AsyncApp, Entity, QuitMode};
 use tray_icon::{
     MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem},
@@ -77,14 +77,7 @@ pub async fn run(
             let view = view.clone();
             let opening = cx.update(|cx| {
                 let app = view.read(cx);
-                let mut options = crate::window_options(&app.layout, cx);
-                options.window_bounds = app.last_bounds.or(options.window_bounds);
-                // GPUI drops the size of off-display bounds; `park` moves the window again.
-                if crate::UI_SMOKE.get().is_some()
-                    && let Some(WindowBounds::Windowed(bounds)) = &mut options.window_bounds
-                {
-                    bounds.origin = Default::default();
-                }
+                let options = crate::window_options(&app.layout, app.last_bounds, cx);
                 gpui_kit::open_window(options, cx, move |window, cx| {
                     window.set_window_title("Fleetop");
                     crate::park(window);

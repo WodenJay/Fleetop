@@ -95,21 +95,7 @@ impl Fleetop {
         true
     }
 
-    /// Esc clears the selection once no drag, detail or settings layer claims it.
-    pub(crate) fn escape_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.selection.is_empty()
-            || self.settings.is_some()
-            || self.detail.is_some()
-            || self.motion.reorder.dragging()
-        {
-            return false;
-        }
-        self.selection.clear();
-        cx.notify();
-        true
-    }
-
-    pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
         let visible = visible_cards(self.sessions.sections(), &self.layout, &query);
         self.selection

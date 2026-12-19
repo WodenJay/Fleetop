@@ -36,6 +36,9 @@ impl Reorder {
     pub(in crate::ui) fn dragging(&self) -> bool {
         self.drag().is_some()
     }
+    pub(in crate::ui) fn cancel_pending_press(&mut self) {
+        self.press.take_if(|p| !p.active());
+    }
     pub(super) fn expanded(&self, group: &str) -> bool {
         self.drag().is_some_and(|p| p.expanded(group))
     }

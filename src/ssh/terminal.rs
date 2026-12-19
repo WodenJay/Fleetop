@@ -45,24 +45,7 @@ pub fn clipboard(alias: &str) -> io::Result<String> {
 
 #[cfg(windows)]
 fn windows_ssh_args(alias: &str) -> String {
-    format!("-- {}", quote_arg(alias))
-}
-
-#[cfg(windows)]
-pub(super) fn quote_arg(alias: &str) -> String {
-    // Double backslashes preceding a quote, including the closing delimiter.
-    let mut args = String::from("\"");
-    let mut slashes = 0;
-    for c in alias.chars() {
-        if c == '"' {
-            args.extend(std::iter::repeat_n('\\', slashes + 1));
-        }
-        args.push(c);
-        slashes = if c == '\\' { slashes + 1 } else { 0 };
-    }
-    args.extend(std::iter::repeat_n('\\', slashes));
-    args.push('"');
-    args
+    format!("-- {}", super::windows::quote_arg(alias))
 }
 
 #[cfg(windows)]

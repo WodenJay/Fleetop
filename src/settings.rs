@@ -1,19 +1,13 @@
+pub(crate) mod window;
+
 use crate::model::Snapshot;
-use gpui_kit::{Bounds, Pixels, Point, Size, WindowBounds};
+use gpui_kit::{Bounds, Pixels, Point, Size};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
 };
-
-#[test]
-fn theme_menu_starts_with_fleetop_then_sorts_by_name() {
-    let names = Appearance::ALL.map(Appearance::name);
-    assert_eq!(names.len(), 15);
-    assert_eq!(&names[..2], &["Fleetop Dark", "Fleetop Light"]);
-    assert!(names[2..].windows(2).all(|pair| pair[0] < pair[1]));
-}
 
 pub const PINNED: &str = "Pinned";
 pub const UNREACHABLE: &str = "Unreachable";
@@ -57,46 +51,6 @@ pub enum CloseAction {
     #[default]
     #[serde(other)]
     Hide,
-}
-
-impl Appearance {
-    pub const ALL: [Self; 15] = [
-        Self::FleetopDark,
-        Self::FleetopLight,
-        Self::CatppuccinLatte,
-        Self::CatppuccinMocha,
-        Self::Dracula,
-        Self::GitHubDark,
-        Self::GitHubLight,
-        Self::GruvboxDark,
-        Self::Nord,
-        Self::OneDark,
-        Self::SolarizedDark,
-        Self::SolarizedLight,
-        Self::TokyoNight,
-        Self::VsCodeDarkModern,
-        Self::VsCodeLightModern,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::FleetopDark => "Fleetop Dark",
-            Self::FleetopLight => "Fleetop Light",
-            Self::CatppuccinLatte => "Catppuccin Latte",
-            Self::CatppuccinMocha => "Catppuccin Mocha",
-            Self::Dracula => "Dracula",
-            Self::GitHubDark => "GitHub Dark",
-            Self::GitHubLight => "GitHub Light",
-            Self::GruvboxDark => "Gruvbox Dark",
-            Self::Nord => "Nord",
-            Self::OneDark => "One Dark",
-            Self::SolarizedDark => "Solarized Dark",
-            Self::SolarizedLight => "Solarized Light",
-            Self::TokyoNight => "Tokyo Night",
-            Self::VsCodeDarkModern => "VS Code Dark Modern",
-            Self::VsCodeLightModern => "VS Code Light Modern",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,7 +119,7 @@ pub struct Layout {
     window_sizes: HashMap<Mode, Size<Pixels>>,
     window_origin: Option<Point<Pixels>>,
     pub tile: bool,
-    pub tile_bounds: Option<gpui_kit::Bounds<Pixels>>,
+    tile_bounds: Option<Bounds<Pixels>>,
     tile_shrink: Option<Pixels>,
     pub terminal: Terminal,
     groups: Vec<Group>,
@@ -207,58 +161,6 @@ impl Layout {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
         }
-    }
-
-    pub fn toggle_tile(&mut self, height: Pixels, chrome: Pixels, minimum: Pixels) -> Pixels {
-        self.tile = !self.tile;
-        if self.tile {
-            let target = (height - chrome).max(minimum);
-            self.tile_shrink = Some(height - target);
-            target
-        } else {
-            height + self.tile_shrink.take().unwrap_or(chrome)
-        }
-    }
-
-    pub fn window_size(&self) -> Option<Size<Pixels>> {
-        self.window_sizes.get(&self.mode).copied()
-    }
-
-    pub fn remember_windowed_size(&mut self, bounds: WindowBounds) -> bool {
-        let WindowBounds::Windowed(bounds) = bounds else {
-            return false;
-        };
-        if self.tile {
-            self.tile_bounds = Some(bounds);
-        } else {
-            self.window_sizes.insert(self.mode, bounds.size);
-            self.window_origin = Some(bounds.origin);
-        }
-        true
-    }
-
-    /// Saved bounds to reopen at and the display that holds them, or `None` to center the window.
-    /// Windows reads window bounds in the given display's own logical pixels.
-    pub fn launch_bounds<D: Copy>(
-        &self,
-        displays: &[(D, Bounds<Pixels>)],
-    ) -> Option<(D, Bounds<Pixels>)> {
-        let bounds = if self.tile {
-            self.tile_bounds?
-        } else {
-            Bounds::new(self.window_origin?, self.window_size()?)
-        };
-        // A display may have been unplugged since the last run.
-        displays
-            .iter()
-            .find(|(_, area)| area.contains(&bounds.origin))
-            .map(|&(id, _)| (id, bounds))
-    }
-
-    pub fn switch_mode(&mut self, mode: Mode, bounds: WindowBounds) -> Option<Size<Pixels>> {
-        let windowed = self.remember_windowed_size(bounds);
-        self.mode = mode;
-        if windowed { self.window_size() } else { None }
     }
 
     pub fn save(&mut self) {
@@ -470,91 +372,6 @@ mod tests {
         assert_eq!(note.text, "training\nGPU 2");
         assert_eq!(note.updated, 42);
         assert!(loaded.note("other").is_none());
-    }
-
-    #[test]
-    fn switching_modes_only_records_and_restores_normal_windows() {
-        use gpui_kit::{Bounds, WindowBounds::*, point, px, size};
-        let mut layout = Layout::default();
-        let cards = Bounds::new(point(px(50.), px(80.)), size(px(900.), px(700.)));
-        let big = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
-        assert_eq!(layout.switch_mode(Mode::Overview, Windowed(cards)), None);
-        assert_eq!(layout.switch_mode(Mode::Cards, Maximized(big)), None);
-        assert_eq!(layout.mode, Mode::Cards);
-        assert_eq!(layout.switch_mode(Mode::Overview, Fullscreen(big)), None);
-        assert_eq!(layout.window_size(), None);
-        assert_eq!(
-            layout.switch_mode(Mode::Cards, Windowed(big)),
-            Some(cards.size)
-        );
-    }
-
-    #[test]
-    fn normal_window_reopens_where_it_was_left_while_its_display_exists() {
-        use gpui_kit::{Bounds, point, px, size};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("layout.json");
-        let mut layout = Layout::open(Some(path.clone()));
-        let left = Bounds::new(point(px(-1500.), px(200.)), size(px(900.), px(700.)));
-        layout.remember_windowed_size(WindowBounds::Windowed(left));
-        layout.save();
-        let layout = Layout::open(Some(path));
-        let primary = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
-        let second = Bounds::new(point(px(-1920.), px(0.)), size(px(1920.), px(1080.)));
-        assert_eq!(
-            layout.launch_bounds(&[(1, primary), (2, second)]),
-            Some((2, left))
-        );
-        assert_eq!(layout.launch_bounds(&[(1, primary)]), None);
-    }
-
-    #[test]
-    fn tile_reverses_only_the_height_it_could_remove() {
-        use gpui_kit::px;
-        let mut layout = Layout::default();
-        assert_eq!(layout.toggle_tile(px(350.), px(120.), px(320.)), px(320.));
-        assert_eq!(layout.toggle_tile(px(400.), px(120.), px(320.)), px(430.));
-    }
-
-    #[test]
-    fn tile_restores_position_and_size_without_overwriting_normal_size() {
-        use gpui_kit::{Bounds, point, px, size};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("layout.json");
-        let mut layout = Layout::open(Some(path.clone()));
-        let normal = size(px(940.), px(730.));
-        layout.remember_windowed_size(WindowBounds::Windowed(Bounds::new(
-            Default::default(),
-            normal,
-        )));
-        layout.tile = true;
-        let tile = Bounds::new(point(px(-920.), px(60.)), size(px(800.), px(422.)));
-        layout.remember_windowed_size(WindowBounds::Windowed(tile));
-        layout.save();
-        let layout = Layout::open(Some(path));
-        assert!(layout.tile);
-        assert_eq!(layout.tile_bounds, Some(tile));
-        assert_eq!(layout.window_size(), Some(normal));
-    }
-
-    #[test]
-    fn older_layouts_remember_each_modes_window_size_independently() {
-        use gpui_kit::{Bounds, px, size};
-        let normal = |size| WindowBounds::Windowed(Bounds::new(Default::default(), size));
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("layout.json");
-        fs::write(&path, r#"{"mode":"overview"}"#).unwrap();
-        let mut layout = Layout::open(Some(path.clone()));
-        assert_eq!(layout.window_size(), None);
-        layout.remember_windowed_size(normal(size(px(640.5), px(480.))));
-        layout.mode = Mode::Cards;
-        assert_eq!(layout.window_size(), None);
-        layout.remember_windowed_size(normal(size(px(900.), px(700.))));
-        layout.save();
-        let mut layout = Layout::open(Some(path));
-        assert_eq!(layout.window_size(), Some(size(px(900.), px(700.))));
-        layout.mode = Mode::Overview;
-        assert_eq!(layout.window_size(), Some(size(px(640.5), px(480.))));
     }
 
     #[test]

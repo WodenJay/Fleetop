@@ -7,6 +7,7 @@ pub(crate) mod notes;
 mod organize;
 pub(crate) mod selection;
 pub(crate) mod settings;
+mod shortcuts;
 pub(crate) mod theme;
 mod titlebar;
 pub(crate) mod updates;
@@ -219,27 +220,7 @@ impl Render for Fleetop {
         self.reorder_frame(width, window, cx);
         let layer = self.detail_layer(width, window, cx);
         div()
-            .capture_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
-                if app.picker_key(&event.keystroke.key, window, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                if app.finish_drag(false, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if app.settings.is_some() {
-                    app.toggle_settings(window, cx);
-                } else if app.detail.is_some() {
-                    app.close_detail(cx);
-                } else {
-                    return;
-                }
-                cx.stop_propagation();
-            }))
+            .capture_key_down(cx.listener(Self::capture_shortcut))
             .size_full()
             .flex()
             .flex_col()

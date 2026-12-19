@@ -1,10 +1,109 @@
-use super::{Appearance, DARK, LIGHT, Palette};
+use super::{Appearance, Palette};
+use gpui_kit::component::ThemeMode;
 
 impl Appearance {
+    pub(in crate::ui) const ALL: [Self; 15] = [
+        Self::FleetopDark,
+        Self::FleetopLight,
+        Self::CatppuccinLatte,
+        Self::CatppuccinMocha,
+        Self::Dracula,
+        Self::GitHubDark,
+        Self::GitHubLight,
+        Self::GruvboxDark,
+        Self::Nord,
+        Self::OneDark,
+        Self::SolarizedDark,
+        Self::SolarizedLight,
+        Self::TokyoNight,
+        Self::VsCodeDarkModern,
+        Self::VsCodeLightModern,
+    ];
+
+    pub(in crate::ui) fn name(self) -> &'static str {
+        match self {
+            Self::FleetopDark => "Fleetop Dark",
+            Self::FleetopLight => "Fleetop Light",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::Dracula => "Dracula",
+            Self::GitHubDark => "GitHub Dark",
+            Self::GitHubLight => "GitHub Light",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::Nord => "Nord",
+            Self::OneDark => "One Dark",
+            Self::SolarizedDark => "Solarized Dark",
+            Self::SolarizedLight => "Solarized Light",
+            Self::TokyoNight => "Tokyo Night",
+            Self::VsCodeDarkModern => "VS Code Dark Modern",
+            Self::VsCodeLightModern => "VS Code Light Modern",
+        }
+    }
+
+    pub(super) fn mode(self) -> ThemeMode {
+        match self {
+            Self::FleetopLight
+            | Self::CatppuccinLatte
+            | Self::GitHubLight
+            | Self::SolarizedLight
+            | Self::VsCodeLightModern => ThemeMode::Light,
+            Self::FleetopDark
+            | Self::CatppuccinMocha
+            | Self::Dracula
+            | Self::GitHubDark
+            | Self::GruvboxDark
+            | Self::Nord
+            | Self::OneDark
+            | Self::SolarizedDark
+            | Self::TokyoNight
+            | Self::VsCodeDarkModern => ThemeMode::Dark,
+        }
+    }
+
     pub(in crate::ui) fn palette(self) -> Palette {
         match self {
-            Self::FleetopDark => DARK,
-            Self::FleetopLight => LIGHT,
+            Self::FleetopDark => Palette {
+                bg: 0x0b0c0e,
+                title: 0x0e0f12,
+                panel: 0x131418,
+                raised: 0x181a1f,
+                line: 0x292b31,
+                hover: 0x454851,
+                text: 0xededef,
+                secondary: 0xa0a3aa,
+                muted: 0x9497a0,
+                online: 0x56d6a0,
+                error: 0xf29b91,
+                mine: 0x9da5ff,
+                note: 0xf2c46d,
+                ink: 0x0d0e1a,
+                highlight: 0x232537,
+                selected: 0x4cc2ff,
+                users: [
+                    0x61c6b3, 0xf2ae78, 0xe497c4, 0xc0cc73, 0x75bceb, 0xcd98ed, 0xf39490,
+                ],
+            },
+            Self::FleetopLight => Palette {
+                bg: 0xf5f6f8,
+                title: 0xfafbfc,
+                panel: 0xffffff,
+                raised: 0xf7f8fa,
+                line: 0xe3e5ea,
+                hover: 0xb5b9c1,
+                text: 0x16181d,
+                secondary: 0x555a65,
+                muted: 0x606572,
+                online: 0x159662,
+                error: 0xb72c30,
+                mine: 0x484acb,
+                note: 0xb7791f,
+                ink: 0xffffff,
+                highlight: 0xebedff,
+                selected: 0x0a84c6,
+                users: [
+                    0x00675a, 0x914410, 0x923163, 0x526300, 0x125c88, 0x793399, 0xa32f31,
+                ],
+            },
             Self::CatppuccinLatte => Palette {
                 bg: 0xeff1f5,
                 title: 0xdce0e8,
@@ -284,7 +383,31 @@ impl Appearance {
 
 #[cfg(test)]
 mod tests {
-    use super::Appearance;
+    use super::{Appearance, ThemeMode};
+
+    #[test]
+    fn menu_lists_every_theme_once_with_fleetop_first() {
+        let names = Appearance::ALL.map(Appearance::name);
+        // Serde requires the catch-all variant to be last.
+        assert_eq!(names.len(), Appearance::FleetopDark as usize + 1);
+        assert_eq!(&names[..2], &["Fleetop Dark", "Fleetop Light"]);
+        assert!(names[2..].windows(2).all(|pair| pair[0] < pair[1]));
+        for (i, theme) in Appearance::ALL.iter().enumerate() {
+            assert!(!Appearance::ALL[..i].contains(theme), "duplicate {theme:?}");
+        }
+    }
+
+    #[test]
+    fn widget_mode_matches_the_palette() {
+        for theme in Appearance::ALL {
+            let p = theme.palette();
+            assert_eq!(
+                theme.mode() == ThemeMode::Light,
+                luminance(p.bg) > luminance(p.text),
+                "{theme:?}"
+            );
+        }
+    }
 
     fn luminance(rgb: u32) -> f64 {
         let linear = |byte: u8| {

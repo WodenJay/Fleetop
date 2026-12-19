@@ -71,7 +71,7 @@ impl Fleetop {
             return;
         }
         self.motion.note_saved = Some((alias.into(), Instant::now()));
-        self.edit_layout(
+        self.edit_preferences(
             |layout| layout.set_note(alias, text, OffsetDateTime::now_utc().unix_timestamp()),
             cx,
         );

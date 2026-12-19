@@ -303,16 +303,11 @@ fn prompt(alias: &str, current: Option<&str>, window: &mut Window, cx: &mut Cont
                     return false;
                 }
                 let _ = view.update(cx, |app, cx| {
-                    app.edit_layout(
-                        |layout| {
-                            if rename {
-                                layout.rename(&alias, name)
-                            } else {
-                                layout.place(&alias, name, None)
-                            }
-                        },
-                        cx,
-                    )
+                    if rename {
+                        app.edit_preferences(|layout| layout.rename(&alias, name), cx);
+                    } else {
+                        app.edit_layout(|layout| layout.place(&alias, name, None), cx);
+                    }
                 });
                 true
             })

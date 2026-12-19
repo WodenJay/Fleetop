@@ -431,6 +431,19 @@ mod tests {
     }
 
     #[test]
+    fn search_follows_renames_without_regrouping() {
+        let mut layout = crate::settings::Layout::default();
+        let sections = layout.regroup(crate::test_support::section().hosts);
+        let matches =
+            |layout: &super::Layout| super::card_visible(&sections, layout, "studio", "titan");
+        assert!(!matches(&layout));
+        layout.rename("titan", "Studio");
+        assert!(matches(&layout));
+        layout.rename("titan", "");
+        assert!(!matches(&layout));
+    }
+
+    #[test]
     fn filtering_reveals_jobs_without_changing_order_or_collapse() {
         let mut section = crate::test_support::section();
         section.collapsed = true;

@@ -1,7 +1,7 @@
 //! Give each long-lived monitor its own small hidden console. Sharing one
 //! would also share input, code pages and broadcasts from proxy commands.
 //! `CommandExt` cannot request STARTF_USECOUNTCHARS.
-use super::super::terminal::quote_arg;
+use super::quote_arg;
 use async_process::{Child, Command};
 use std::{
     env,
