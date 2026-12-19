@@ -124,6 +124,22 @@ function Changes($from,$to,$x,$y,$width,$height) {
     } finally { $a.Dispose(); $b.Dispose() }
     $count
 }
+# Drag lab-01 past lab-02 and return the saved Training order.
+function Drag-FirstCard {
+    # GPUI cancels inactive drags. Send WM_ACTIVATE to the fixture only.
+    Send-Input $window 0x006 1 0
+    # Overview flows horizontally; Cards stacks vertically.
+    $point = Move-Pointer 90 190
+    Send-Input $window 0x201 1 $point
+    $null = Move-Pointer 115 195 1
+    if ($Mode -eq 'overview') { $point = Move-Pointer 395 200 1 }
+    else { $point = Move-Pointer 110 425 1 }
+    Capture preview
+    Send-Input $window 0x202 0 $point
+    Capture dropped
+    $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
+    $layout.groups[0].aliases -join ','
+}
 function Test-Interaction($process) {
     $window = $process.MainWindowHandle
     $dpi = [Shot]::GetDpiForWindow($window) / 96.0
@@ -210,52 +226,33 @@ function Test-Interaction($process) {
         'select' {
             # Corner checkboxes appear on hover, then on every card once one is checked.
             # Overview picks lab-04 in the first row. Cards picks lab-03 below lab-02.
-            if ($Mode -eq 'overview') { $first = 163; $second = 655,163,'lab-04: GPU2 3',3,2 }
-            else { $first = 173; $second = 28,571,'lab-03: GPU3 4 9 10',2,3 }
+            $pick = if ($Mode -eq 'overview') {
+                @{ first = 163; x = 655; y = 163; gpus = 'lab-04: GPU2 3'; order = 1,0,3,2 }
+            } else {
+                @{ first = 173; x = 28; y = 571; gpus = 'lab-03: GPU3 4 9 10'; order = 1,0,2,3 }
+            }
             Click 400 105
             $null = Move-Pointer 90 190
             Capture hover
-            Click 27 $first
-            $null = Move-Pointer 90 ($second[1] + 30)
-            Click $second[0] $second[1]
+            Click 27 $pick.first
+            $null = Move-Pointer 90 ($pick.y + 30)
+            Click $pick.x $pick.y
             Capture selected
             Set-Clipboard -Value 'unchanged'
             Click 567 752
             Capture copied
             $copied = Get-Clipboard -Raw
-            if ($copied -ne "Available GPU: lab-01: GPU0 1 2 3 4 5 6 7, $($second[2])") { throw "Unexpected clipboard: $copied" }
-            # Dragging lab-01 past lab-02 carries the second pick along.
-            Send-Input $window 0x006 1 0
-            $point = Move-Pointer 90 190
-            Send-Input $window 0x201 1 $point
-            $null = Move-Pointer 115 195 1
-            if ($Mode -eq 'overview') { $point = Move-Pointer 395 200 1 }
-            else { $point = Move-Pointer 110 425 1 }
-            Capture preview
-            Send-Input $window 0x202 0 $point
-            Capture dropped
-            $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
-            $order = $layout.groups[0].aliases -join ','
-            if ($order -ne ($aliases[(1,0) + $second[3..4] + (4..7)] -join ',')) { throw "Unexpected saved order: $order" }
+            if ($copied -ne "Available GPU: lab-01: GPU0 1 2 3 4 5 6 7, $($pick.gpus)") { throw "Unexpected clipboard: $copied" }
+            # The second pick rides along with lab-01.
+            $order = Drag-FirstCard
+            if ($order -ne ($aliases[$pick.order + (4..7)] -join ',')) { throw "Unexpected saved order: $order" }
             Send-Input $window 0x100 27 1
             Send-Input $window 0x101 27 1
             Capture cleared
             if ((Changes before selected 400 730 300 40) -lt 50 -or (Changes before cleared 400 730 300 40) -gt 10) { throw 'Selection bar did not show and clear' }
         }
         'drag' {
-            # GPUI cancels inactive drags. Send WM_ACTIVATE to the fixture only.
-            Send-Input $window 0x006 1 0
-            # Move lab-01 past lab-02. Overview flows horizontally; Cards stacks vertically.
-            $point = Move-Pointer 90 190
-            Send-Input $window 0x201 1 $point
-            $null = Move-Pointer 115 195 1
-            if ($Mode -eq 'overview') { $point = Move-Pointer 395 200 1 }
-            else { $point = Move-Pointer 110 425 1 }
-            Capture preview
-            Send-Input $window 0x202 0 $point
-            Capture dropped
-            $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
-            $order = $layout.groups[0].aliases -join ','
+            $order = Drag-FirstCard
             if ($order -ne ($aliases[1,0,2,3,4,5,6,7] -join ',')) { throw "Unexpected saved order: $order" }
             $height = if ($Mode -eq 'overview') { 65 } else { 170 }
             if ((Changes before preview 40 170 180 $height) -lt 50 -or (Changes preview dropped 40 170 180 $height) -gt 30) { throw 'First card did not move in preview or changed on release' }

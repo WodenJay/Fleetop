@@ -242,7 +242,7 @@ impl Fleetop {
         let floating = self.motion.reorder.drag().and_then(|drag| {
             let host = find_host(self.sessions.sections(), &drag.alias)?;
             let origin = drag.origin();
-            let count = drag.count();
+            let count = drag.moving_count();
             let p = crate::ui::palette(cx);
             Some(
                 div()

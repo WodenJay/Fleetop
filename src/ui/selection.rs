@@ -22,8 +22,8 @@ pub(crate) struct Selection {
     aliases: HashSet<String>,
     /// The last card toggled, where a Shift range starts.
     anchor: Option<String>,
-    /// Result of the last action, shown briefly in the bar.
-    flash: Option<(&'static str, Instant)>,
+    /// Whether the last copy found idle GPUs, shown briefly in the bar.
+    copied: Option<(bool, Instant)>,
 }
 
 impl Selection {
@@ -125,14 +125,11 @@ impl Fleetop {
             .iter()
             .flat_map(|s| &s.hosts)
             .filter(|host| self.selection.contains(&host.alias));
-        let message = match available_gpus(selected) {
-            Some(text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                "Copied"
-            }
-            None => "No available GPUs",
-        };
-        self.selection.flash = Some((message, Instant::now()));
+        let text = available_gpus(selected);
+        self.selection.copied = Some((text.is_some(), Instant::now()));
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FLASH).await;
             let _ = this.update(cx, |_, cx| cx.notify());
@@ -146,11 +143,11 @@ impl Fleetop {
             return None;
         }
         let p = palette(cx);
-        let flash = self
+        let copied = self
             .selection
-            .flash
+            .copied
             .filter(|(_, at)| at.elapsed() < FLASH)
-            .map(|(message, _)| message);
+            .map(|(found, _)| found);
         let bar = row()
             .id("selection-bar")
             .occlude()
@@ -174,11 +171,11 @@ impl Fleetop {
                     .label("Copy available GPUs")
                     .on_click(cx.listener(|app, _, _, cx| app.copy_available_gpus(cx))),
             )
-            .when_some(flash, |bar, message| {
-                let color = if message == "Copied" {
-                    p.online
+            .when_some(copied, |bar, found| {
+                let (color, message) = if found {
+                    (p.online, "Copied")
                 } else {
-                    p.muted
+                    (p.muted, "No available GPUs")
                 };
                 bar.child(
                     div()

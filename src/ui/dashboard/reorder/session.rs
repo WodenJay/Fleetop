@@ -14,7 +14,7 @@ const DWELL: f32 = 0.5;
 pub(super) struct Session {
     pub(super) alias: String,
     /// Every card that moves, in display order. Includes `alias`.
-    group: Vec<String>,
+    moving: Vec<String>,
     /// Set while carrying a selection: drops stay on this side of Pinned.
     pinned: Option<bool>,
     start: Pos,
@@ -40,7 +40,7 @@ impl Session {
     pub(super) fn new(alias: &str, pointer: Pos, bounds: Bounds<Pixels>, now: Instant) -> Self {
         Self {
             alias: alias.to_owned(),
-            group: vec![alias.to_owned()],
+            moving: vec![alias.to_owned()],
             pinned: None,
             start: pointer,
             pointer,
@@ -64,7 +64,7 @@ impl Session {
         };
         let side = pinned(&home.name);
         self.pinned = Some(side);
-        self.group = sections
+        self.moving = sections
             .iter()
             .filter(|s| s.name != UNREACHABLE && pinned(&s.name) == side)
             .flat_map(|s| &s.hosts)
@@ -115,7 +115,7 @@ impl Session {
                 grid.slot(
                     Bounds::new(origin, self.bounds.size),
                     &self.alias,
-                    &self.group,
+                    &self.moving,
                 )
             })
             .filter(|slot| self.pinned.is_none_or(|p| p == (slot.group == PINNED)));
@@ -152,7 +152,12 @@ impl Session {
         find_host(sections, &self.alias).filter(|h| h.failure.is_none())?;
         let target = sections.iter().find(|s| s.name == slot.group);
         let m = Move {
-            aliases: self.group.clone(),
+            aliases: self
+                .moving
+                .iter()
+                .filter(|a| find_host(sections, a).is_some_and(|h| h.failure.is_none()))
+                .cloned()
+                .collect(),
             slot: slot.clone(),
             expand: target.is_some_and(|s| s.collapsed),
         };
@@ -181,12 +186,11 @@ impl Session {
             m.preview(section, hosts, sections);
         }
         // Carried cards ride under the floating card until the drop.
-        hosts.retain(|h| h.alias == self.alias || !self.group.contains(&h.alias));
+        hosts.retain(|h| h.alias == self.alias || !self.moving.contains(&h.alias));
     }
 
-    /// How many cards the drop moves.
-    pub(super) fn count(&self) -> usize {
-        self.group.len()
+    pub(super) fn moving_count(&self) -> usize {
+        self.moving.len()
     }
 
     /// End the drag. Returns the move to apply, if `commit` and there is one.

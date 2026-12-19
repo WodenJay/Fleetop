@@ -270,8 +270,6 @@ fn with_checkbox(card: impl IntoElement, app: &Fleetop, alias: &str, cx: &Contex
         .child(checkbox(app, alias, cx))
 }
 
-/// Sits on the top-left corner, outside the card's flow. Shown on hover,
-/// or on every card while anything is selected.
 fn checkbox(app: &Fleetop, alias: &str, cx: &Context<Fleetop>) -> Stateful<Div> {
     let p = palette(cx);
     let checked = app.selection.contains(alias);
@@ -289,11 +287,10 @@ fn checkbox(app: &Fleetop, alias: &str, cx: &Context<Fleetop>) -> Stateful<Div> 
         .when(app.selection.is_empty(), |c| {
             c.invisible().group_hover("host-card", |s| s.visible())
         })
+        // A drag never ends in a click here: its release stops propagation.
         .on_click(cx.listener(move |app, _, _, cx| {
             cx.stop_propagation();
-            if app.motion.reorder.accepts_click() {
-                app.toggle_selected(&key, cx);
-            }
+            app.toggle_selected(&key, cx);
         }))
         .child(
             row()

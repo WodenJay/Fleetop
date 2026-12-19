@@ -178,11 +178,14 @@ impl Fleetop {
                 }
                 return;
             }
-            let searching =
-                input.focus_handle(cx).is_focused(window) || !input.read(cx).value().is_empty();
+            let editing = input.focus_handle(cx).is_focused(window) || window.has_focused_input(cx);
+            // A filter clears before the selection. Tile has no search to clear.
+            let clears_search = !app.read(cx).layout.tile
+                && (input.focus_handle(cx).is_focused(window)
+                    || !input.read(cx).value().is_empty());
             // Menus still see this Esc. The dashboard may have no focus path to catch it.
             if event.keystroke.key == "escape"
-                && !searching
+                && !clears_search
                 && app.update(cx, |app, cx| app.escape_selection(cx))
             {
                 return;
@@ -191,8 +194,7 @@ impl Fleetop {
             if select_all_shortcut(&event.keystroke)
                 && app.read(cx).settings.is_none()
                 && app.read(cx).detail.is_none()
-                && !input.focus_handle(cx).is_focused(window)
-                && !window.has_focused_input(cx)
+                && !editing
             {
                 app.update(cx, |app, cx| app.select_all(cx));
                 window.prevent_default();
@@ -219,11 +221,7 @@ impl Fleetop {
                     };
                     app.set_mode(mode, window, cx);
                 });
-            } else if app.read(cx).settings.is_none()
-                && search_shortcut(
-                    &event.keystroke,
-                    input.focus_handle(cx).is_focused(window) || window.has_focused_input(cx),
-                )
+            } else if app.read(cx).settings.is_none() && search_shortcut(&event.keystroke, editing)
             {
                 app.update(cx, |app, cx| app.focus_search(window, cx));
             } else {
