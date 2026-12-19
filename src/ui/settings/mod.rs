@@ -26,6 +26,10 @@ pub(crate) struct SettingsPanel {
     preview: Option<(crate::settings::AlertSound, Task<()>)>,
     template: Entity<InputState>,
     _template_events: Subscription,
+    recorder: FocusHandle,
+    pub(crate) recording: bool,
+    record_error: Option<&'static str>,
+    _recorder_blur: Subscription,
 }
 
 impl Fleetop {
@@ -34,6 +38,9 @@ impl Fleetop {
         if let Some(panel) = self.settings.take() {
             let template = panel.template.read(cx).value();
             self.save_template(&template, cx);
+            if panel.recording {
+                self.sync_hotkey();
+            }
             // Esc only reaches the app through a focused element.
             if let Some(detail) = &self.detail {
                 window.focus(&detail.focus, cx);
@@ -58,15 +65,36 @@ impl Fleetop {
                     InputEvent::Focus => {}
                 }
             });
+            let recorder = cx.focus_handle();
+            let blur = Self::recorder_blur(&recorder, window, cx);
             self.settings = Some(SettingsPanel {
                 focus,
                 picker: appearance::Picker::default(),
                 preview: None,
                 template,
                 _template_events: events,
+                recorder,
+                recording: false,
+                record_error: None,
+                _recorder_blur: blur,
             });
         }
         cx.notify();
+    }
+
+    fn recorder_blur(
+        recorder: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.on_blur(recorder, window, |app, _, cx| app.stop_recording(cx))
+    }
+
+    /// Blur listeners belong to a window, and hiding to the tray replaces it.
+    pub(crate) fn watch_recorder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = &mut self.settings {
+            panel._recorder_blur = Self::recorder_blur(&panel.recorder, window, cx);
+        }
     }
 
     fn save_template(&mut self, template: &str, cx: &mut Context<Self>) {
@@ -95,7 +123,11 @@ impl Fleetop {
                     div().flex_1().min_h_0().child(
                         Settings::new("settings")
                             .searchable(false)
-                            .page(general::page(view.clone()))
+                            .page(general::page(
+                                view.clone(),
+                                panel.recorder.clone(),
+                                self.layout.close == crate::settings::CloseAction::Hide,
+                            ))
                             .page(appearance::page(view.clone()))
                             .page(terminal::page(
                                 view.clone(),

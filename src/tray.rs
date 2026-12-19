@@ -8,6 +8,7 @@ use crate::app::Fleetop;
 
 enum Command {
     Show,
+    Toggle,
     Exit,
 }
 
@@ -39,6 +40,16 @@ pub async fn run(
             }
         });
     }
+    let toggle = send.clone();
+    global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(
+        move |event: global_hotkey::GlobalHotKeyEvent| {
+            if event.state == global_hotkey::HotKeyState::Pressed {
+                let _ = toggle.try_send(Command::Toggle);
+            }
+        },
+    ));
+    // Register only now: an event before the handler is set would disable it for good.
+    cx.update(|cx| view.update(cx, |app, _| app.sync_hotkey()));
     let show = send.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
         if matches!(
@@ -61,10 +72,27 @@ pub async fn run(
             cx.update(|cx| cx.quit());
             break;
         }
+        // A press queued before recording or switching to Quit released the shortcut.
+        if matches!(command, Command::Toggle) && !cx.update(|cx| view.read(cx).hotkey.active()) {
+            continue;
+        }
         let handle = cx.update(|cx| {
             cx.activate(true);
             view.read(cx).window
         });
+        // Showing also restores a minimized window, which is never the active one.
+        if matches!(command, Command::Toggle)
+            && handle
+                .update(cx, |_, window, _| window.is_window_active())
+                .is_ok_and(|active| active)
+        {
+            let view = view.clone();
+            let _ = handle.update(cx, |_, window, cx| {
+                view.update(cx, |app, cx| app.closing(window, cx));
+                window.remove_window();
+            });
+            continue;
+        }
         if handle
             .update(cx, |_, window, _| {
                 // The UI harness reuses the open window without taking the foreground.

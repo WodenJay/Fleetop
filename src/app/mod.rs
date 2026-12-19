@@ -70,6 +70,7 @@ pub struct Fleetop {
     pub menu_host: Option<String>,
     pub note_editor: Option<crate::ui::notes::Editor>,
     pub selection: crate::ui::selection::Selection,
+    pub hotkey: crate::hotkey::Registration,
 }
 
 impl Fleetop {
@@ -77,6 +78,7 @@ impl Fleetop {
         self.window = window.window_handle();
         crate::ui::theme::restyle(&self.layout, window, cx);
         Self::watch_close(window, cx);
+        self.watch_recorder(window, cx);
     }
 
     fn watch_close(window: &Window, cx: &Context<Self>) {
@@ -137,6 +139,7 @@ impl Fleetop {
             menu_host: None,
             note_editor: None,
             selection: Default::default(),
+            hotkey: crate::hotkey::Registration::new(),
         }
     }
 
@@ -151,6 +154,11 @@ impl Fleetop {
     /// Without a tray the app quits anyway once its last window closes.
     pub fn closing(&mut self, window: &Window, cx: &mut gpui_kit::App) {
         self.save_window_size(window);
+        // Hiding drops focus without a blur, so recording would keep the shortcut released.
+        if let Some(panel) = &mut self.settings {
+            panel.recording = false;
+        }
+        self.sync_hotkey();
         if self.layout.close == crate::settings::CloseAction::Quit {
             cx.quit();
         }
@@ -221,8 +229,21 @@ impl Fleetop {
     /// Preferences, notes and display names don't change session membership or grouping.
     pub fn edit_preferences(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
         edit(&mut self.layout);
+        self.sync_hotkey();
         self.layout.save();
         cx.notify();
+    }
+
+    /// The shortcut hides to the tray, so it only exists while closing does too.
+    /// Recording releases it so the old combo can be pressed again.
+    pub fn sync_hotkey(&mut self) {
+        let recording = self.settings.as_ref().is_some_and(|panel| panel.recording);
+        let wanted = self
+            .layout
+            .window_hotkey
+            .as_deref()
+            .filter(|_| self.layout.close == crate::settings::CloseAction::Hide && !recording);
+        self.hotkey.set(wanted);
     }
 
     pub fn edit_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {

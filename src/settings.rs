@@ -114,6 +114,7 @@ pub struct Layout {
     pub theme: Appearance,
     pub alert_sound: AlertSound,
     pub close: CloseAction,
+    pub window_hotkey: crate::hotkey::Binding,
     pub scale: Scale,
     pub mode: Mode,
     window_sizes: HashMap<Mode, Size<Pixels>>,
@@ -430,6 +431,19 @@ mod tests {
                 serde_json::from_str::<Layout>(&saved).unwrap().close,
                 CloseAction::Quit
             );
+        }
+    }
+
+    #[test]
+    fn window_hotkey_defaults_to_alt_f_and_remembers_disabling() {
+        let layout: Layout = serde_json::from_str("{}").unwrap();
+        assert_eq!(layout.window_hotkey.as_deref(), Some("Alt+F"));
+        for hotkey in [None, Some("Ctrl+Shift+F5")] {
+            let mut layout = Layout::default();
+            *layout.window_hotkey = hotkey.map(Into::into);
+            let saved = serde_json::to_string(&layout).unwrap();
+            let loaded: Layout = serde_json::from_str(&saved).unwrap();
+            assert_eq!(loaded.window_hotkey.as_deref(), hotkey);
         }
     }
 

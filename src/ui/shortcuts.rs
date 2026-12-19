@@ -29,6 +29,7 @@ enum ViewKey {
 #[derive(Default)]
 struct KeyState {
     dialog: bool,
+    recording: bool,
     note: bool,
     picker: bool,
     settings: bool,
@@ -46,7 +47,7 @@ impl KeyState {
         use Shortcut::*;
         use ViewKey::*;
         let key = stroke.key.as_str();
-        if self.dialog {
+        if self.dialog || self.recording {
             return Pass;
         }
         if self.note {
@@ -89,6 +90,7 @@ impl Fleetop {
     ) -> Shortcut {
         KeyState {
             dialog: window.has_active_dialog(cx),
+            recording: self.settings.as_ref().is_some_and(|panel| panel.recording),
             note: self.note_editor.is_some(),
             picker: self.picker_open(),
             settings: self.settings.is_some(),
@@ -253,6 +255,18 @@ mod tests {
         state.dialog = true;
         assert_eq!(state.resolve(&esc), Pass);
         assert_eq!(state.resolve(&key("ctrl-a")), Pass);
+    }
+
+    #[test]
+    fn recording_a_shortcut_takes_every_key() {
+        let state = KeyState {
+            recording: true,
+            settings: true,
+            ..Default::default()
+        };
+        for stroke in ["escape", "ctrl-,", "ctrl-o", "ctrl-a", "/"] {
+            assert_eq!(state.resolve(&key(stroke)), Pass, "{stroke}");
+        }
     }
 
     #[test]
