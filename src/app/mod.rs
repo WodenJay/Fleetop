@@ -122,7 +122,7 @@ impl Fleetop {
     fn watch_close(window: &Window, cx: &Context<Self>) {
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = view.update(cx, |app, _| app.save_window_size(window));
+            let _ = view.update(cx, |app, cx| app.closing(window, cx));
             true
         });
     }
@@ -228,6 +228,14 @@ impl Fleetop {
         cx.notify();
     }
 
+    /// Without a tray the app quits anyway once its last window closes.
+    pub fn closing(&mut self, window: &Window, cx: &mut gpui_kit::App) {
+        self.save_window_size(window);
+        if self.layout.close == crate::settings::CloseAction::Quit {
+            cx.quit();
+        }
+    }
+
     pub fn save_window_size(&mut self, window: &Window) {
         self.save_window_bounds(window, None);
     }
@@ -282,6 +290,11 @@ impl Fleetop {
         if self.sessions.retry(alias, |alias| Self::start(alias, cx)) {
             cx.notify();
         }
+    }
+
+    pub fn retry_all(&mut self, cx: &mut Context<Self>) {
+        self.sessions.retry_all(|alias| Self::start(alias, cx));
+        cx.notify();
     }
 
     /// Save a preference that leaves the shown hosts unchanged.

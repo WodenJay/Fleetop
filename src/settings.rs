@@ -50,6 +50,15 @@ pub enum AlertSound {
     Marimba,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseAction {
+    Quit,
+    #[default]
+    #[serde(other)]
+    Hide,
+}
+
 impl Appearance {
     pub const ALL: [Self; 15] = [
         Self::FleetopDark,
@@ -144,6 +153,7 @@ pub struct Layout {
     pub error: Option<String>,
     pub theme: Appearance,
     pub alert_sound: AlertSound,
+    pub close: CloseAction,
     pub scale: Scale,
     pub mode: Mode,
     window_sizes: HashMap<Mode, Size<Pixels>>,
@@ -523,6 +533,20 @@ mod tests {
             assert_eq!(
                 serde_json::from_str::<Layout>(&saved).unwrap().alert_sound,
                 AlertSound::Glass
+            );
+        }
+    }
+
+    #[test]
+    fn closing_hides_to_tray_by_default_and_remembers_quit() {
+        for json in ["{}", r#"{"close":"future"}"#] {
+            let mut layout: Layout = serde_json::from_str(json).unwrap();
+            assert_eq!(layout.close, CloseAction::Hide);
+            layout.close = CloseAction::Quit;
+            let saved = serde_json::to_string(&layout).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Layout>(&saved).unwrap().close,
+                CloseAction::Quit
             );
         }
     }

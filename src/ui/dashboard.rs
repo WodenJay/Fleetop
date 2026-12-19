@@ -3,7 +3,12 @@ mod reorder;
 pub(super) use reorder::Reorder;
 mod cards;
 
-use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
+use gpui_kit::{
+    assets::IconName,
+    component::{Icon, Sizable, button::Button, button::ButtonVariants},
+    prelude::*,
+    *,
+};
 
 use super::{
     dp,
@@ -13,7 +18,7 @@ use super::{
 use crate::{
     app::Fleetop,
     model::Snapshot,
-    settings::{Layout, PINNED, Section},
+    settings::{Layout, PINNED, Section, UNREACHABLE},
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -296,7 +301,23 @@ impl Fleetop {
                             .child(format!("{free} / {devices} free")),
                     )
                 })
-                .child(div().flex_1().h(px(1.)).bg(rgb(p.line)));
+                .child(div().flex_1().h(px(1.)).bg(rgb(p.line)))
+                .when(
+                    section.name == UNREACHABLE && self.sessions.can_retry_any(),
+                    |header| {
+                        header.child(
+                            Button::new("reconnect-all")
+                                .xsmall()
+                                .ghost()
+                                .icon(Icon::new(IconName::RefreshCw).size(dp(13.)))
+                                .label("Reconnect all")
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    cx.stop_propagation();
+                                    app.retry_all(cx);
+                                })),
+                        )
+                    },
+                );
             content = content.child(
                 div()
                     .relative()

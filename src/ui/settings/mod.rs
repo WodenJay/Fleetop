@@ -1,6 +1,7 @@
 mod about;
 mod alerts;
 mod appearance;
+mod general;
 mod terminal;
 
 use gpui_kit::{
@@ -94,6 +95,7 @@ impl Fleetop {
                     div().flex_1().min_h_0().child(
                         Settings::new("settings")
                             .searchable(false)
+                            .page(general::page(view.clone()))
                             .page(appearance::page(view.clone()))
                             .page(terminal::page(
                                 view.clone(),

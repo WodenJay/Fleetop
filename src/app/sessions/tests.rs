@@ -373,3 +373,37 @@ fn regrouping_does_not_restart_an_exhausted_session() {
             .is_some()
     );
 }
+
+#[test]
+fn reconnect_all_restarts_only_failed_hosts_not_mid_attempt() {
+    let mut sessions = Sessions::default();
+    let mut layout = Layout::default();
+    let aliases = ["waiting", "exhausted", "connecting", "live"].map(String::from);
+    sessions.sync(&aliases, &mut layout, |_| ());
+    sessions.update(&mut layout, "waiting", Err("offline".into()));
+    for _ in 0..3 {
+        sessions.update(&mut layout, "exhausted", Err("offline".into()));
+    }
+    sessions.update(
+        &mut layout,
+        "live",
+        Ok(Snapshot {
+            alias: "live".into(),
+            last_seen: Some(time::OffsetDateTime::now_utc()),
+            ..Default::default()
+        }),
+    );
+    assert!(sessions.can_retry_any());
+    let mut started = Vec::new();
+    sessions.retry_all(|alias| started.push(alias.to_owned()));
+    started.sort();
+    assert_eq!(started, ["exhausted", "waiting"]);
+    assert!(!sessions.can_retry_any());
+    // An exhausted host can auto-retry again after reconnecting.
+    assert!(
+        sessions
+            .update(&mut layout, "exhausted", Err("offline".into()))
+            .retry_at
+            .is_some()
+    );
+}

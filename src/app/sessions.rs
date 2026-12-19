@@ -111,6 +111,24 @@ impl<T> Sessions<T> {
         true
     }
 
+    fn retryable(&self) -> impl Iterator<Item = &Snapshot> {
+        self.sections
+            .iter()
+            .flat_map(|s| &s.hosts)
+            .filter(|h| h.failure.as_ref().is_some_and(|f| f.can_retry_now()))
+    }
+
+    pub(crate) fn can_retry_any(&self) -> bool {
+        self.retryable().next().is_some()
+    }
+
+    pub(super) fn retry_all(&mut self, mut start: impl FnMut(&str) -> T) {
+        let aliases: Vec<_> = self.retryable().map(|h| h.alias.clone()).collect();
+        for alias in aliases {
+            self.retry(&alias, &mut start);
+        }
+    }
+
     fn update(
         &mut self,
         layout: &mut Layout,
