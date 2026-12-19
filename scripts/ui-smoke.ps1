@@ -212,12 +212,18 @@ function Test-Interaction($process) {
             if ((Changes before filtered 50 180 400 170) -lt 150 -or (Changes before cleared 50 180 400 170) -gt 50) { throw 'Search did not filter and restore hosts' }
         }
         'notes' {
-            # Exercise the Overview glyph and the Cards action with an active search.
-            if ($Mode -eq 'overview') { $x = 56; $y = 180 } else { $x = 995; $y = 201 }
+            if ($Mode -eq 'overview') { $x = 166; $y = 180 } else { $x = 995; $y = 201 }
             Click 805 24
             Capture expanded
             foreach ($ch in 'lab'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
             Capture filtered
+            if ($Mode -eq 'overview') {
+                $frame = [Drawing.Bitmap]::new("$shots\filtered.png")
+                try {
+                    $fill = $frame.GetPixel([int]($x*$dpi), [int]($y*$dpi))
+                    if ($fill.R - $fill.B -lt 25) { throw 'Expected yellow note button before hover' }
+                } finally { $frame.Dispose() }
+            }
             $null = Move-Pointer $x $y
             Capture hover
             foreach ($key in 27,13,0) {

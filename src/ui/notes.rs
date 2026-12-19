@@ -190,23 +190,6 @@ fn icon(color: u32) -> Icon {
     Icon::default().data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke="black" stroke-width="2" stroke-linejoin="round" fill-opacity=".22"><path d="M21 9Q21 8 20 7L17 4Q16 3 15 3H5Q3 3 3 5V19Q3 21 5 21H19Q21 21 21 19Z"/><path fill="none" d="M15 3V8Q15 9 16 9H21"/></svg>"#).size(dp(14.)).text_color(rgb(color))
 }
 
-pub(super) fn glyph(app: &Fleetop, alias: &str, cx: &Context<Fleetop>) -> AnyElement {
-    let host = alias.to_owned();
-    let glyph = row()
-        .id("note-glyph")
-        .flex_shrink_0()
-        .child(icon(palette(cx).note))
-        .on_click(cx.listener(move |app, _, window, cx| {
-            cx.stop_propagation();
-            app.edit_note(&host, window, cx);
-        }));
-    if app.editing_note(alias) {
-        glyph.into_any_element()
-    } else {
-        preview(glyph, alias, cx).into_any_element()
-    }
-}
-
 pub(super) fn button(
     app: &Fleetop,
     alias: &str,

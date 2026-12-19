@@ -44,12 +44,22 @@ pub(super) fn actions(
             button.xsmall().ghost().tooltip(label)
         }
     };
-    super::row()
-        .id("ssh-actions")
-        .flex_shrink_0()
-        .gap(dp(if in_detail { 6. } else { 2. }))
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .child(super::notes::button(app, alias, in_detail, cx))
+    let hover_only = !in_detail
+        && app.layout.mode == crate::settings::Mode::Overview
+        && app.menu_host.as_deref() != Some(alias)
+        && !app.editing_note(alias);
+    let hide_until_card_hover =
+        |row: Div| row.invisible().group_hover("host-card", |s| s.visible());
+    let gap = dp(if in_detail { 6. } else { 2. });
+    let note = div()
+        .when(
+            hover_only && app.layout.note(alias).is_none(),
+            hide_until_card_hover,
+        )
+        .child(super::notes::button(app, alias, in_detail, cx));
+    let controls = super::row()
+        .gap(gap)
+        .when(hover_only, hide_until_card_hover)
         .when(in_detail, |row| {
             row.child(action(
                 "Copy SSH command",
@@ -79,7 +89,14 @@ pub(super) fn actions(
                         cx.notify();
                     });
                 }),
-        )
+        );
+    super::row()
+        .id("ssh-actions")
+        .flex_shrink_0()
+        .gap(gap)
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(note)
+        .child(controls)
 }
 
 pub(super) fn menu(
