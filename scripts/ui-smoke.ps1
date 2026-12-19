@@ -49,6 +49,7 @@ public class Shot {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, [Out] int[] rect);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int msg,int w,int l);
+    [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr h,IntPtr rect,IntPtr region,uint flags);
     [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
     public static IntPtr Tray(int pid) {
@@ -64,13 +65,23 @@ public class Shot {
 }
 '@
 [void][Shot]::SetThreadDpiAwarenessContext([IntPtr](-4))
+# Fleetop opens off every display, where Windows sends no WM_PAINT, so GPUI's frames stall.
+# Paint at about 60 Hz while waiting: RDW_INVALIDATE | RDW_INTERNALPAINT | RDW_UPDATENOW.
+function Wait-Frames($handle, $ms) {
+    $end = [DateTime]::Now.AddMilliseconds($ms)
+    while ([DateTime]::Now -lt $end) {
+        [void][Shot]::RedrawWindow($handle,0,0,0x103)
+        Start-Sleep -Milliseconds 16
+    }
+}
 function Save-Window($process, $width, $file) {
     $handle = $process.MainWindowHandle
     $dpi = [Shot]::GetDpiForWindow($handle) / 96.0
     $w = [int]($width * $dpi)
     $h = [int](800 * $dpi)
-    if (![Shot]::MoveWindow($handle,10,10,$w,$h,$true)) { throw 'Resize failed' }
-    Start-Sleep -Milliseconds 1500
+    $x,$y,$null,$null = Get-Bounds $handle
+    if (![Shot]::MoveWindow($handle,$x,$y,$w,$h,$true)) { throw 'Resize failed' }
+    Wait-Frames $handle 1500
     Save-Frame $handle $file
 }
 function Get-Bounds($handle) {
@@ -97,7 +108,7 @@ function Send-Input($handle, $msg, $w, $l) {
 function Move-Pointer($x, $y, $held = 0) {
     $point = ([int]($y*$dpi) -shl 16) + [int]($x*$dpi)
     Send-Input $window 0x200 $held $point
-    Start-Sleep -Milliseconds 120
+    Wait-Frames $window 120
     $point
 }
 function Click($x,$y) {
@@ -106,7 +117,7 @@ function Click($x,$y) {
     Send-Input $window 0x202 0 $point
 }
 function Capture($name) {
-    Start-Sleep -Milliseconds 650
+    Wait-Frames $window 650
     Save-Frame $window "$shots\$name.png"
 }
 # Count visibly changed samples in a logical-pixel region, ignoring subtle shading.
@@ -238,10 +249,12 @@ function Test-Interaction($process) {
             $null = Move-Pointer 90 ($pick.y + 30)
             Click $pick.x $pick.y
             Capture selected
-            Set-Clipboard -Value 'unchanged'
+            # Smoke builds write copied text here instead of the system clipboard.
+            $clipboard = "$root\clipboard.txt"
+            Remove-Item $clipboard -ErrorAction Ignore
             Click 567 752
             Capture copied
-            $copied = Get-Clipboard -Raw
+            $copied = Get-Content $clipboard -Raw -ErrorAction Ignore
             if ($copied -ne "Available GPU: lab-01: GPU0 1 2 3 4 5 6 7, $($pick.gpus)") { throw "Unexpected clipboard: $copied" }
             # The second pick rides along with lab-01.
             $order = Drag-FirstCard

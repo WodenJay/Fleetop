@@ -1631,6 +1631,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "libc",
+ "raw-window-handle",
  "reqwest",
  "ring",
  "semver",

@@ -1,4 +1,4 @@
-use gpui_kit::{AsyncApp, Entity, QuitMode};
+use gpui_kit::{AsyncApp, Entity, QuitMode, WindowBounds};
 use tray_icon::{
     MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem},
@@ -66,7 +66,12 @@ pub async fn run(
             view.read(cx).window
         });
         if handle
-            .update(cx, |_, window, _| window.activate_window())
+            .update(cx, |_, window, _| {
+                // The UI harness reuses the open window without taking the foreground.
+                if crate::UI_SMOKE.get().is_none() {
+                    window.activate_window();
+                }
+            })
             .is_err()
         {
             let view = view.clone();
@@ -74,8 +79,15 @@ pub async fn run(
                 let app = view.read(cx);
                 let mut options = crate::window_options(&app.layout, cx);
                 options.window_bounds = app.last_bounds.or(options.window_bounds);
+                // GPUI drops the size of off-display bounds; `park` moves the window again.
+                if crate::UI_SMOKE.get().is_some()
+                    && let Some(WindowBounds::Windowed(bounds)) = &mut options.window_bounds
+                {
+                    bounds.origin = Default::default();
+                }
                 gpui_kit::open_window(options, cx, move |window, cx| {
                     window.set_window_title("Fleetop");
+                    crate::park(window);
                     view.update(cx, |app, cx| app.reattach(window, cx));
                     view
                 })
