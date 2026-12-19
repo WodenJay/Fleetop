@@ -22,7 +22,14 @@ pub(super) fn alert_bell(app: &Fleetop, alias: &str) -> Option<Icon> {
         .then(|| Icon::new(assets::IconName::Bell).size(dp(13.)))
 }
 
-pub(super) fn ssh_actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> Stateful<Div> {
+pub(super) fn actions(
+    app: &Fleetop,
+    alias: &str,
+    in_detail: bool,
+    cx: &Context<Fleetop>,
+) -> Stateful<Div> {
+    let view = cx.weak_entity();
+    let host = alias.to_owned();
     let action = |label: &'static str, icon: assets::IconName, change: Change| {
         let alias = alias.to_owned();
         let button = Button::new(label)
@@ -31,7 +38,7 @@ pub(super) fn ssh_actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> S
                 cx.stop_propagation();
                 change.apply(app, &alias, window, cx);
             }));
-        if labels {
+        if in_detail {
             button.small().label(label)
         } else {
             button.xsmall().ghost().tooltip(label)
@@ -40,41 +47,39 @@ pub(super) fn ssh_actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> S
     super::row()
         .id("ssh-actions")
         .flex_shrink_0()
-        .gap(dp(if labels { 6. } else { 2. }))
+        .gap(dp(if in_detail { 6. } else { 2. }))
         .on_click(|_, _, cx| cx.stop_propagation())
-        .child(action(
-            "Copy SSH command",
-            assets::IconName::Copy,
-            Change::Copy,
-        ))
+        .child(super::notes::button(app, alias, in_detail, cx))
+        .when(in_detail, |row| {
+            row.child(action(
+                "Copy SSH command",
+                assets::IconName::Copy,
+                Change::Copy,
+            ))
+        })
         .child(action(
             "Open terminal",
             assets::IconName::Terminal,
             Change::Terminal,
         ))
-}
-
-pub(super) fn actions(alias: &str, labels: bool, cx: &Context<Fleetop>) -> Stateful<Div> {
-    let view = cx.weak_entity();
-    let host = alias.to_owned();
-    ssh_actions(alias, labels, cx).child(
-        Button::new("host-actions")
-            .icon(IconName::Ellipsis)
-            .xsmall()
-            .ghost()
-            .dropdown_menu(menu(alias, cx))
-            .anchor(Anchor::TopRight)
-            .on_open_change(move |open, _, cx| {
-                let _ = view.update(cx, |app, cx| {
-                    if *open {
-                        app.menu_host = Some(host.clone());
-                    } else if app.menu_host.as_ref() == Some(&host) {
-                        app.menu_host = None;
-                    }
-                    cx.notify();
-                });
-            }),
-    )
+        .child(
+            Button::new("host-actions")
+                .icon(IconName::Ellipsis)
+                .xsmall()
+                .ghost()
+                .dropdown_menu(menu(alias, cx))
+                .anchor(Anchor::TopRight)
+                .on_open_change(move |open, _, cx| {
+                    let _ = view.update(cx, |app, cx| {
+                        if *open {
+                            app.menu_host = Some(host.clone());
+                        } else if app.menu_host.as_ref() == Some(&host) {
+                            app.menu_host = None;
+                        }
+                        cx.notify();
+                    });
+                }),
+        )
 }
 
 pub(super) fn menu(
@@ -134,6 +139,14 @@ pub(super) fn menu(
                 Change::Pin,
             ))
             .item(action("Rename…", Change::Rename))
+            .map(|menu| {
+                if layout.note(&alias).is_some() {
+                    menu.item(action("Edit note…", Change::Note))
+                        .item(action("Clear note", Change::ClearNote))
+                } else {
+                    menu.item(action("Add note…", Change::Note))
+                }
+            })
             .separator()
             .label("Move to");
         for group in layout.groups() {
@@ -153,6 +166,8 @@ enum Change {
     Pin,
     Move(String),
     Rename,
+    Note,
+    ClearNote,
     NewGroup,
 }
 
@@ -236,6 +251,8 @@ impl Change {
             ),
             Self::Move(group) => app.edit_layout(|layout| layout.place(alias, group, None), cx),
             Self::Rename => prompt(alias, Some(app.layout.display_name(alias)), window, cx),
+            Self::Note => app.edit_note(alias, window, cx),
+            Self::ClearNote => app.save_note(alias, "", cx),
             Self::NewGroup => prompt(alias, None, window, cx),
         }
     }

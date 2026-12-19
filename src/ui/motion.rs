@@ -67,6 +67,7 @@ pub(crate) struct Motion {
     pub(super) search_frame: Option<Instant>,
     hosts: HashMap<String, Transition>,
     pub(crate) switched: Option<Instant>,
+    pub(super) note_saved: Option<(String, Instant)>,
     pub(super) users: super::metrics::UserColors,
     pub(super) fold: Option<super::dashboard::Fold>,
 }

@@ -18,6 +18,7 @@ impl Appearance {
                 online: 0x2d701e,
                 error: 0xc50e36,
                 mine: 0x1a5ad8,
+                note: 0xa96512,
                 ink: 0xffffff,
                 highlight: 0xdce0f5,
                 users: [
@@ -37,6 +38,7 @@ impl Appearance {
                 online: 0xa6e3a1,
                 error: 0xf38ba8,
                 mine: 0xcba6f7,
+                note: 0xf9e2af,
                 ink: 0x11111b,
                 highlight: 0x36344f,
                 users: [
@@ -56,6 +58,7 @@ impl Appearance {
                 online: 0x50fa7b,
                 error: 0xff7a7a,
                 mine: 0xbd93f9,
+                note: 0xffb86c,
                 ink: 0x191a21,
                 highlight: 0x39374f,
                 users: [
@@ -75,6 +78,7 @@ impl Appearance {
                 online: 0x3fb950,
                 error: 0xf85b54,
                 mine: 0x58a6ff,
+                note: 0xe3b341,
                 ink: 0x0d1117,
                 highlight: 0x162b44,
                 users: [
@@ -94,6 +98,7 @@ impl Appearance {
                 online: 0x1a7e36,
                 error: 0xcf222e,
                 mine: 0x0969da,
+                note: 0x9a6700,
                 ink: 0xffffff,
                 highlight: 0xddf4ff,
                 users: [
@@ -113,6 +118,7 @@ impl Appearance {
                 online: 0xb8bb26,
                 error: 0xfc7c6d,
                 mine: 0xfabd2f,
+                note: 0xfea35c,
                 ink: 0x1d2021,
                 highlight: 0x3c3836,
                 users: [
@@ -132,6 +138,7 @@ impl Appearance {
                 online: 0xa3be8c,
                 error: 0xdba5aa,
                 mine: 0x88c0d0,
+                note: 0xebcb8b,
                 ink: 0x2e3440,
                 highlight: 0x39465a,
                 users: [
@@ -151,6 +158,7 @@ impl Appearance {
                 online: 0x98c379,
                 error: 0xe6888f,
                 mine: 0x61afef,
+                note: 0xe5c07b,
                 ink: 0x21252b,
                 highlight: 0x303a49,
                 users: [
@@ -170,6 +178,7 @@ impl Appearance {
                 online: 0x97a826,
                 error: 0xea8280,
                 mine: 0x5aa7dd,
+                note: 0xe6b450,
                 ink: 0x002b36,
                 highlight: 0x083c4b,
                 users: [
@@ -189,6 +198,7 @@ impl Appearance {
                 online: 0x5e6d00,
                 error: 0xc22c29,
                 mine: 0x1d6ba2,
+                note: 0x996a00,
                 ink: 0xfdf6e3,
                 highlight: 0xe1e8da,
                 users: [
@@ -208,6 +218,7 @@ impl Appearance {
                 online: 0x9ece6a,
                 error: 0xf7768e,
                 mine: 0x7aa2f7,
+                note: 0xe0af68,
                 ink: 0x15161e,
                 highlight: 0x283457,
                 users: [
@@ -227,6 +238,7 @@ impl Appearance {
                 online: 0x89d185,
                 error: 0xfa7771,
                 mine: 0x4fc1ff,
+                note: 0xffcc66,
                 ink: 0x181818,
                 highlight: 0x203851,
                 users: [
@@ -246,6 +258,7 @@ impl Appearance {
                 online: 0x327b2e,
                 error: 0xc13d3d,
                 mine: 0x005fb8,
+                note: 0xa66a00,
                 ink: 0xffffff,
                 highlight: 0xe8f0fa,
                 users: [

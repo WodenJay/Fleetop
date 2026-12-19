@@ -138,6 +138,12 @@ impl Terminal {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct Note {
+    pub text: String,
+    pub updated: i64,
+}
+
 pub struct Section {
     pub name: String,
     pub collapsed: bool,
@@ -165,6 +171,7 @@ pub struct Layout {
     groups: Vec<Group>,
     pins: Vec<String>,
     names: HashMap<String, String>,
+    notes: HashMap<String, Note>,
     collapsed: HashSet<String>,
     pub hidden: HashSet<String>,
 }
@@ -274,6 +281,31 @@ impl Layout {
 
     pub fn display_name<'a>(&'a self, alias: &'a str) -> &'a str {
         self.names.get(alias).map_or(alias, String::as_str)
+    }
+
+    pub fn note(&self, alias: &str) -> Option<&Note> {
+        self.notes.get(alias)
+    }
+
+    pub fn note_changed(&self, alias: &str, text: &str) -> bool {
+        match self.note(alias) {
+            Some(note) => note.text != text,
+            None => !text.trim().is_empty(),
+        }
+    }
+
+    pub fn set_note(&mut self, alias: &str, text: &str, updated: i64) {
+        if text.trim().is_empty() {
+            self.notes.remove(alias);
+        } else if self.note_changed(alias, text) {
+            self.notes.insert(
+                alias.into(),
+                Note {
+                    text: text.into(),
+                    updated,
+                },
+            );
+        }
     }
 
     pub fn rename(&mut self, alias: &str, name: &str) {
@@ -406,6 +438,39 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::model::Snapshot;
+
+    #[test]
+    fn blank_text_clears_a_note() {
+        let mut layout = Layout::default();
+        for blank in ["", " \n\t"] {
+            layout.set_note("lab", "run", 1);
+            layout.set_note("lab", blank, 2);
+            assert!(layout.note("lab").is_none());
+        }
+    }
+
+    #[test]
+    fn note_timestamp_tracks_only_real_edits() {
+        let mut layout = Layout::default();
+        layout.set_note("lab", "run", 10);
+        layout.set_note("lab", "run", 20);
+        assert_eq!(layout.note("lab").unwrap().updated, 10);
+        layout.set_note("lab", "done", 30);
+        assert_eq!(layout.note("lab").unwrap().updated, 30);
+    }
+
+    #[test]
+    fn multiline_note_survives_layout_reload_and_hiding() {
+        let mut layout = Layout::default();
+        layout.set_note("lab", "training\nGPU 2", 42);
+        layout.hidden.insert("lab".into());
+        let saved = serde_json::to_string(&layout).unwrap();
+        let loaded: Layout = serde_json::from_str(&saved).unwrap();
+        let note = loaded.note("lab").unwrap();
+        assert_eq!(note.text, "training\nGPU 2");
+        assert_eq!(note.updated, 42);
+        assert!(loaded.note("other").is_none());
+    }
 
     #[test]
     fn switching_modes_only_records_and_restores_normal_windows() {

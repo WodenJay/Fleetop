@@ -93,6 +93,7 @@ pub(super) struct Palette {
     pub online: u32,
     pub error: u32,
     pub mine: u32,
+    pub note: u32,
     pub ink: u32,
     pub highlight: u32,
     pub users: [u32; USER_COLORS],
@@ -111,6 +112,7 @@ const DARK: Palette = Palette {
     online: 0x56d6a0,
     error: 0xf29b91,
     mine: 0x9da5ff,
+    note: 0xf2c46d,
     ink: 0x0d0e1a,
     highlight: 0x232537,
     users: [
@@ -130,6 +132,7 @@ const LIGHT: Palette = Palette {
     online: 0x159662,
     error: 0xb72c30,
     mine: 0x484acb,
+    note: 0xb7791f,
     ink: 0xffffff,
     highlight: 0xebedff,
     users: [
@@ -212,6 +215,7 @@ impl Fade {
             online: mix(a.online, b.online),
             error: mix(a.error, b.error),
             mine: mix(a.mine, b.mine),
+            note: mix(a.note, b.note),
             ink: mix(a.ink, b.ink),
             highlight: mix(a.highlight, b.highlight),
             users: std::array::from_fn(|i| mix(a.users[i], b.users[i])),

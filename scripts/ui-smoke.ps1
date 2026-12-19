@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|tile|drag|search runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario tray|tile|drag|search|notes runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','tile','drag','search')][string]$Scenario
+    [ValidateSet('tray','tile','drag','search','notes')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
@@ -184,6 +184,29 @@ function Test-Interaction($process) {
             if ((Changes before expanded 520 8 260 35) -lt 60 -or (Changes before cleared 520 8 260 35) -gt 30) { throw 'Search did not expand and collapse' }
             if ((Changes before filtered 50 180 400 170) -lt 150 -or (Changes before cleared 50 180 400 170) -gt 50) { throw 'Search did not filter and restore hosts' }
         }
+        'notes' {
+            # Exercise the Overview glyph and the Cards action with an active search.
+            if ($Mode -eq 'overview') { $x = 56; $y = 180 } else { $x = 995; $y = 201 }
+            Click 805 24
+            Capture expanded
+            foreach ($ch in 'lab'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Capture filtered
+            $null = Move-Pointer $x $y
+            Capture hover
+            foreach ($key in 27,13,0) {
+                Click $x $y
+                Capture "edit-$key"
+                Send-Input $window 0x102 ([int][char]'X') 1
+                if ($key) {
+                    Send-Input $window 0x100 $key 1
+                    Send-Input $window 0x101 $key 1
+                } else { Click 400 105 }
+                Capture "closed-$key"
+                $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+                $expected = $notes['lab-01'].text + @{27='';13='X';0='XX'}[$key]
+                if ($saved.text -ne $expected) { throw "Unexpected note after key ${key}: $($saved.text)" }
+            }
+        }
         'drag' {
             # GPUI cancels inactive drags. Send WM_ACTIVATE to the fixture only.
             Send-Input $window 0x006 1 0
@@ -213,12 +236,19 @@ if ($Scenario -eq 'tray') { $start.Arguments += ' --tray' }
 $start.UseShellExecute = $false
 $start.WorkingDirectory = $root
 $start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
+$notes = @{}
+if (!$Scenario -or $Scenario -eq 'notes') {
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $notes['lab-01'] = @{ text = "Reserved for evaluation`nCheck results before restarting."; updated = $now - 11520 }
+    $notes['lab-03'] = @{ text = 'Training overnight'; updated = $now - 600 }
+}
 foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
     foreach ($scale in 'normal','large') {
         @{
             mode = $Mode.ToLowerInvariant(); theme = $theme; scale = $scale
             groups = @(@{name='Training'; aliases=$aliases[0..7]}, @{name='Research'; aliases=$aliases[8..11]})
             hidden = @('lab-08'); names = @{'lab-03'='long-training-node-03'}
+            notes = $notes
         } | ConvertTo-Json -Depth 5 | Set-Content "$root\Fleetop\layout.json" -Encoding ASCII
         $p = [Diagnostics.Process]::Start($start)
         try {

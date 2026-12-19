@@ -59,7 +59,19 @@ pub(super) fn card(
         .bg(rgb(p.panel))
         .border_1()
         .border_color(rgb(p.line))
-        .hover(move |card| card.border_color(rgb(p.hover)));
+        .hover(move |card| card.border_color(rgb(p.hover)))
+        .when_some(
+            app.note_glow().filter(|(key, _)| *key == alias),
+            |card, (_, t)| {
+                card.shadow(vec![BoxShadow {
+                    color: rgb(p.note).opacity(0.45 * (1. - t)).into(),
+                    blur_radius: px(6. * app.layout.scale.factor()),
+                    spread_radius: px(8. * t * app.layout.scale.factor()),
+                    offset: point(px(0.), px(0.)),
+                    inset: false,
+                }])
+            },
+        );
     let grab = bounds.clone();
     let key = alias.clone();
     let draggable = host.failure.is_none() && !matches!(placement, Placement::Floating);
@@ -125,10 +137,11 @@ pub(super) fn card(
                     }),
             )
         });
-    let header = row()
-        .gap(dp(6.))
-        .child(title)
-        .child(organize::actions(&host.alias, false, cx));
+    let header =
+        row()
+            .gap(dp(6.))
+            .child(title)
+            .child(organize::actions(app, &host.alias, false, cx));
     let shown = app.motion.display(host);
     let ram = &shown.ram;
     let mine = host.gpus_used_by_login();

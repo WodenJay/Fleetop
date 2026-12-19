@@ -109,7 +109,7 @@ impl Fleetop {
             })
             .child(section.name.clone())
             .child(div().flex_1())
-            .child(super::organize::actions(&host.alias, true, cx))
+            .child(super::organize::actions(self, &host.alias, true, cx))
             .when(
                 host.failure.as_ref().is_some_and(|f| f.can_retry_now()),
                 |title| {

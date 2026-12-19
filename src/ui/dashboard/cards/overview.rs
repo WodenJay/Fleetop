@@ -154,6 +154,9 @@ pub(super) fn card(
         .text_color(rgb(if live && free > 0 { p.text } else { p.muted }))
         .child(status_dot(host, p))
         .children(organize::alert_bell(app, &host.alias))
+        .when(app.layout.note(&host.alias).is_some(), |header| {
+            header.child(crate::ui::notes::glyph(app, &host.alias, cx))
+        })
         .child(name)
         .when(!empty, |r| {
             r.child(
@@ -173,11 +176,12 @@ pub(super) fn card(
             )
         })
         .child(
-            organize::actions(&host.alias, false, cx)
+            organize::actions(app, &host.alias, false, cx)
                 .ml_auto()
-                .when(app.menu_host.as_ref() != Some(&host.alias), |a| {
-                    a.invisible().group_hover("overview-card", |s| s.visible())
-                }),
+                .when(
+                    app.menu_host.as_ref() != Some(&host.alias) && !app.editing_note(&host.alias),
+                    |a| a.invisible().group_hover("overview-card", |s| s.visible()),
+                ),
         );
     let body = body();
     let body = if !empty {

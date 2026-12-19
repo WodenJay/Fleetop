@@ -3,6 +3,7 @@ mod dashboard;
 pub(crate) mod detail;
 mod metrics;
 pub(crate) mod motion;
+pub(crate) mod notes;
 mod organize;
 pub(crate) mod settings;
 pub(crate) mod theme;
@@ -169,6 +170,11 @@ impl Render for Fleetop {
         self.animate_search(window, cx);
         let tile = self.tile_frame(window, cx);
         let now = std::time::Instant::now();
+        if self.note_glow().is_some() {
+            window.request_animation_frame();
+        } else {
+            self.motion.note_saved = None;
+        }
         if self.motion.switch_remaining().is_some() {
             window.request_animation_frame();
         } else {

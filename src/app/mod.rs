@@ -110,6 +110,7 @@ pub struct Fleetop {
     /// Host whose `…` menu is open, so its hover-only actions stay shown.
     /// Cleared on filter and mode changes: an unmounted menu never reports closing.
     pub menu_host: Option<String>,
+    pub note_editor: Option<crate::ui::notes::Editor>,
 }
 
 impl Fleetop {
@@ -159,6 +160,17 @@ impl Fleetop {
         let shortcut = cx.intercept_keystrokes(move |event, window, cx| {
             let Some(app) = view.upgrade() else { return };
             if window.window_handle() != app.read(cx).window || window.has_active_dialog(cx) {
+                return;
+            }
+            if app.read(cx).note_editor.is_some() {
+                if event.keystroke.key == "escape" {
+                    app.update(cx, |app, cx| {
+                        app.note_editor = None;
+                        cx.notify();
+                    });
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
                 return;
             }
             if app.read(cx).layout.tile {
@@ -217,6 +229,7 @@ impl Fleetop {
             aliases: Vec::new(),
             layout,
             menu_host: None,
+            note_editor: None,
         }
     }
 
