@@ -63,6 +63,10 @@ fn mode_shortcut(stroke: &Keystroke, settings_open: bool) -> bool {
     !settings_open && stroke.key == "o" && has_primary_modifier(stroke)
 }
 
+fn select_all_shortcut(stroke: &Keystroke) -> bool {
+    stroke.key == "a" && has_primary_modifier(stroke)
+}
+
 fn settings_shortcut(stroke: &Keystroke) -> bool {
     stroke.key == "," && has_primary_modifier(stroke)
 }
@@ -111,6 +115,7 @@ pub struct Fleetop {
     /// Cleared on filter and mode changes: an unmounted menu never reports closing.
     pub menu_host: Option<String>,
     pub note_editor: Option<crate::ui::notes::Editor>,
+    pub selection: crate::ui::selection::Selection,
 }
 
 impl Fleetop {
@@ -173,6 +178,27 @@ impl Fleetop {
                 }
                 return;
             }
+            let searching =
+                input.focus_handle(cx).is_focused(window) || !input.read(cx).value().is_empty();
+            // Menus still see this Esc. The dashboard may have no focus path to catch it.
+            if event.keystroke.key == "escape"
+                && !searching
+                && app.update(cx, |app, cx| app.escape_selection(cx))
+            {
+                return;
+            }
+            // Inputs keep Ctrl/Cmd+A for their own text.
+            if select_all_shortcut(&event.keystroke)
+                && app.read(cx).settings.is_none()
+                && app.read(cx).detail.is_none()
+                && !input.focus_handle(cx).is_focused(window)
+                && !window.has_focused_input(cx)
+            {
+                app.update(cx, |app, cx| app.select_all(cx));
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             if app.read(cx).layout.tile {
                 return;
             }
@@ -230,6 +256,7 @@ impl Fleetop {
             layout,
             menu_host: None,
             note_editor: None,
+            selection: Default::default(),
         }
     }
 
@@ -293,6 +320,7 @@ impl Fleetop {
 
     fn sync_visibility(&mut self, cx: &mut Context<Self>) {
         self.motion.retain_visible(&self.layout);
+        self.selection.retain_visible(&self.layout);
         self.sessions
             .sync(&self.aliases, &mut self.layout, |alias| {
                 Self::start(alias, cx)
@@ -369,5 +397,14 @@ fn settings_key_needs_the_primary_modifier() {
     assert!(settings_shortcut(&parse("ctrl-,")));
     for key in [",", "ctrl-shift-,", "alt-,"] {
         assert!(!settings_shortcut(&parse(key)));
+    }
+}
+
+#[test]
+fn select_all_key_needs_the_primary_modifier() {
+    let parse = |key| Keystroke::parse(key).unwrap();
+    assert!(select_all_shortcut(&parse("ctrl-a")));
+    for key in ["a", "ctrl-shift-a", "alt-a"] {
+        assert!(!select_all_shortcut(&parse(key)));
     }
 }

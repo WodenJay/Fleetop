@@ -21,6 +21,7 @@ impl Appearance {
                 note: 0xa96512,
                 ink: 0xffffff,
                 highlight: 0xdce0f5,
+                selected: 0x8839ef,
                 users: [
                     0x116e73, 0xaa4307, 0x91497e, 0x2d701e, 0x036a93, 0x7e35de, 0xc50e36,
                 ],
@@ -41,6 +42,7 @@ impl Appearance {
                 note: 0xf9e2af,
                 ink: 0x11111b,
                 highlight: 0x36344f,
+                selected: 0x89dceb,
                 users: [
                     0x94e2d5, 0xfab387, 0xf5c2e7, 0xa6e3a1, 0x89b4fa, 0xf9e2af, 0xf38ba8,
                 ],
@@ -61,6 +63,7 @@ impl Appearance {
                 note: 0xffb86c,
                 ink: 0x191a21,
                 highlight: 0x39374f,
+                selected: 0xff79c6,
                 users: [
                     0x8be9fd, 0xffb86c, 0xff79c6, 0x50fa7b, 0xbd93f9, 0xf1fa8c, 0xff7a7a,
                 ],
@@ -81,6 +84,7 @@ impl Appearance {
                 note: 0xe3b341,
                 ink: 0x0d1117,
                 highlight: 0x162b44,
+                selected: 0xbc8cff,
                 users: [
                     0x39d353, 0xffa657, 0xdd69a7, 0xe3b341, 0x79c0ff, 0xbc8cff, 0xff7b72,
                 ],
@@ -101,6 +105,7 @@ impl Appearance {
                 note: 0x9a6700,
                 ink: 0xffffff,
                 highlight: 0xddf4ff,
+                selected: 0x8250df,
                 users: [
                     0x116329, 0xb84a00, 0xbd3888, 0x946300, 0x0550ae, 0x7f4edb, 0xcf222e,
                 ],
@@ -121,6 +126,7 @@ impl Appearance {
                 note: 0xfea35c,
                 ink: 0x1d2021,
                 highlight: 0x3c3836,
+                selected: 0x83a598,
                 users: [
                     0x8ec07c, 0xfe8019, 0xd68da1, 0xb8bb26, 0x88a99c, 0xfabd2f, 0xfc7c6d,
                 ],
@@ -141,6 +147,7 @@ impl Appearance {
                 note: 0xebcb8b,
                 ink: 0x2e3440,
                 highlight: 0x39465a,
+                selected: 0xb48ead,
                 users: [
                     0x8fbcbb, 0xdca695, 0xc7aac2, 0xa3be8c, 0x9db6cf, 0xebcb8b, 0xdba5aa,
                 ],
@@ -161,6 +168,7 @@ impl Appearance {
                 note: 0xe5c07b,
                 ink: 0x21252b,
                 highlight: 0x303a49,
+                selected: 0xc678dd,
                 users: [
                     0x56b6c2, 0xd19a66, 0xcd8ae1, 0x98c379, 0x61afef, 0xe5c07b, 0xe6888f,
                 ],
@@ -181,6 +189,7 @@ impl Appearance {
                 note: 0xe6b450,
                 ink: 0x002b36,
                 highlight: 0x083c4b,
+                selected: 0xd33682,
                 users: [
                     0x4aafa7, 0xde8c6a, 0xe380b0, 0x97a826, 0x989cd6, 0xc09b26, 0xea8280,
                 ],
@@ -201,6 +210,7 @@ impl Appearance {
                 note: 0x996a00,
                 ink: 0xfdf6e3,
                 highlight: 0xe1e8da,
+                selected: 0xd33682,
                 users: [
                     0x1e726c, 0xb34213, 0xb82f71, 0x5e6d00, 0x5c60a7, 0x816100, 0xc22c29,
                 ],
@@ -221,6 +231,7 @@ impl Appearance {
                 note: 0xe0af68,
                 ink: 0x15161e,
                 highlight: 0x283457,
+                selected: 0xbb9af7,
                 users: [
                     0x7dcfff, 0xff9e64, 0xbb9af7, 0x9ece6a, 0x7aa2f7, 0xe0af68, 0xf7768e,
                 ],
@@ -241,6 +252,7 @@ impl Appearance {
                 note: 0xffcc66,
                 ink: 0x181818,
                 highlight: 0x203851,
+                selected: 0xc586c0,
                 users: [
                     0x4ec9b0, 0xce9178, 0xc78bc3, 0xb5cea8, 0x65a5da, 0xdcdcaa, 0xf48771,
                 ],
@@ -261,6 +273,7 @@ impl Appearance {
                 note: 0xa66a00,
                 ink: 0xffffff,
                 highlight: 0xe8f0fa,
+                selected: 0xaf00db,
                 users: [
                     0x23758d, 0xa31515, 0xaf00db, 0x007f00, 0x0000ff, 0x795e26, 0xcb3131,
                 ],

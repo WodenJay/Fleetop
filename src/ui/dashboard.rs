@@ -96,10 +96,23 @@ pub(super) fn card_visible(
     query: &str,
     alias: &str,
 ) -> bool {
-    sections.iter().any(|section| {
-        let (collapsed, hosts) = filtered(section, layout, query);
-        !collapsed && hosts.iter().any(|host| host.alias == alias)
-    })
+    visible_cards(sections, layout, query).contains(&alias)
+}
+
+/// Aliases of the cards the dashboard shows, in display order.
+pub(super) fn visible_cards<'a>(
+    sections: &'a [Section],
+    layout: &Layout,
+    query: &str,
+) -> Vec<&'a str> {
+    sections
+        .iter()
+        .flat_map(|section| {
+            let (collapsed, hosts) = filtered(section, layout, query);
+            if collapsed { vec![] } else { hosts }
+        })
+        .map(|host| host.alias.as_str())
+        .collect()
 }
 
 fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {

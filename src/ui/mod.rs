@@ -5,6 +5,7 @@ mod metrics;
 pub(crate) mod motion;
 pub(crate) mod notes;
 mod organize;
+pub(crate) mod selection;
 pub(crate) mod settings;
 pub(crate) mod theme;
 mod titlebar;
@@ -117,6 +118,10 @@ struct TileTransition {
 }
 
 impl Fleetop {
+    fn query(&self, cx: &App) -> String {
+        self.search.read(cx).value().trim().to_lowercase()
+    }
+
     fn toggle_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.motion.tile.is_some() {
             return;
@@ -199,7 +204,7 @@ impl Render for Fleetop {
         }
         // Breakpoints and content widths are in dp, so Large reflows like a narrower window.
         let width = f32::from(window.viewport_size().width) / scale(window);
-        let query = self.search.read(cx).value().trim().to_lowercase();
+        let query = self.query(cx);
         if let Some(detail) = &self.detail
             && detail.closing
             && !dashboard::card_visible(
@@ -264,6 +269,7 @@ impl Render for Fleetop {
                     .min_h_0()
                     .overflow_hidden()
                     .child(self.dashboard(width, &query, tile, window, cx))
+                    .children(self.selection_bar(cx))
                     .children(layer)
                     .children(self.settings_layer(cx)),
             )

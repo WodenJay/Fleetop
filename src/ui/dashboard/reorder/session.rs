@@ -1,7 +1,7 @@
 use super::grid::{Grid, Slot};
 use crate::{
     model::Snapshot,
-    settings::{Layout, Section},
+    settings::{Layout, PINNED, Section, UNREACHABLE},
     ui::dashboard::{Fold, find_host, glide::Pos},
 };
 use gpui_kit::{Bounds, Pixels};
@@ -13,6 +13,10 @@ const DWELL: f32 = 0.5;
 /// One press on a card, from mouse down until release or Esc.
 pub(super) struct Session {
     pub(super) alias: String,
+    /// Every card that moves, in display order. Includes `alias`.
+    group: Vec<String>,
+    /// Set while carrying a selection: drops stay on this side of Pinned.
+    pinned: Option<bool>,
     start: Pos,
     pointer: Pos,
     pub(super) bounds: Bounds<Pixels>,
@@ -25,7 +29,7 @@ pub(super) struct Session {
 /// What a release would do. The preview shows exactly this move.
 #[derive(Debug, PartialEq)]
 pub(super) struct Move {
-    alias: String,
+    aliases: Vec<String>,
     /// `before` is the next visible card. Hidden and offline hosts are not in the preview.
     slot: Slot,
     /// The group is collapsed, so the drop opens it.
@@ -36,6 +40,8 @@ impl Session {
     pub(super) fn new(alias: &str, pointer: Pos, bounds: Bounds<Pixels>, now: Instant) -> Self {
         Self {
             alias: alias.to_owned(),
+            group: vec![alias.to_owned()],
+            pinned: None,
             start: pointer,
             pointer,
             bounds,
@@ -44,6 +50,27 @@ impl Session {
             hover: now,
             expanded: None,
         }
+    }
+
+    /// Move the other `selected` cards along. Pinned and unpinned cards
+    /// stay apart, so a group drag never changes what is pinned.
+    pub(super) fn carry(&mut self, selected: impl Fn(&str) -> bool, sections: &[Section]) {
+        let pinned = |name: &str| name == PINNED;
+        let Some(home) = sections
+            .iter()
+            .find(|s| s.hosts.iter().any(|h| h.alias == self.alias))
+        else {
+            return;
+        };
+        let side = pinned(&home.name);
+        self.pinned = Some(side);
+        self.group = sections
+            .iter()
+            .filter(|s| s.name != UNREACHABLE && pinned(&s.name) == side)
+            .flat_map(|s| &s.hosts)
+            .filter(|h| h.alias == self.alias || selected(&h.alias))
+            .map(|h| h.alias.clone())
+            .collect();
     }
 
     pub(super) fn active(&self) -> bool {
@@ -83,8 +110,15 @@ impl Session {
         self.active = true;
         self.pointer = pointer;
         let origin = self.follow(pointer) - scroll_delta;
-        let slot =
-            grid.and_then(|grid| grid.slot(Bounds::new(origin, self.bounds.size), &self.alias));
+        let slot = grid
+            .and_then(|grid| {
+                grid.slot(
+                    Bounds::new(origin, self.bounds.size),
+                    &self.alias,
+                    &self.group,
+                )
+            })
+            .filter(|slot| self.pinned.is_none_or(|p| p == (slot.group == PINNED)));
         if self.destination.as_ref().map(|s| &s.group) != slot.as_ref().map(|s| &s.group) {
             self.hover = now;
         }
@@ -117,18 +151,20 @@ impl Session {
         let slot = self.destination.as_ref().filter(|_| self.active)?;
         find_host(sections, &self.alias).filter(|h| h.failure.is_none())?;
         let target = sections.iter().find(|s| s.name == slot.group);
-        let expand = target.is_some_and(|s| s.collapsed);
-        let unchanged = target.is_some_and(|s| {
-            s.hosts
-                .iter()
-                .position(|h| h.alias == self.alias)
-                .is_some_and(|i| s.hosts.get(i + 1).map(|h| &h.alias) == slot.before.as_ref())
-        });
-        (!unchanged || expand).then(|| Move {
-            alias: self.alias.clone(),
+        let m = Move {
+            aliases: self.group.clone(),
             slot: slot.clone(),
-            expand,
-        })
+            expand: target.is_some_and(|s| s.collapsed),
+        };
+        let unchanged = target.is_some_and(|s| {
+            let mut hosts: Vec<_> = s.hosts.iter().collect();
+            m.preview(&s.name, &mut hosts, sections);
+            hosts
+                .iter()
+                .map(|h| &h.alias)
+                .eq(s.hosts.iter().map(|h| &h.alias))
+        });
+        (!unchanged || m.expand).then_some(m)
     }
 
     /// Show the proposed move in one section's visible host list.
@@ -144,6 +180,13 @@ impl Session {
         {
             m.preview(section, hosts, sections);
         }
+        // Carried cards ride under the floating card until the drop.
+        hosts.retain(|h| h.alias == self.alias || !self.group.contains(&h.alias));
+    }
+
+    /// How many cards the drop moves.
+    pub(super) fn count(&self) -> usize {
+        self.group.len()
     }
 
     /// End the drag. Returns the move to apply, if `commit` and there is one.
@@ -166,16 +209,14 @@ impl Session {
 
 impl Move {
     fn preview<'a>(&self, section: &str, hosts: &mut Vec<&'a Snapshot>, sections: &'a [Section]) {
-        let Some(host) = find_host(sections, &self.alias) else {
-            return;
-        };
-        hosts.retain(|h| h.alias != self.alias);
+        hosts.retain(|h| !self.aliases.contains(&h.alias));
         if section == self.slot.group {
             let index = hosts
                 .iter()
                 .position(|h| Some(h.alias.as_str()) == self.slot.before.as_deref())
                 .unwrap_or(hosts.len());
-            hosts.insert(index, host);
+            let moving = self.aliases.iter().filter_map(|a| find_host(sections, a));
+            hosts.splice(index..index, moving);
         }
     }
 
@@ -184,13 +225,16 @@ impl Move {
         if self.expand {
             layout.toggle(group);
         }
-        layout.place_before(&self.alias, group, before.as_deref());
+        for alias in &self.aliases {
+            layout.place_before(alias, group, before.as_deref());
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::PINNED;
     use gpui_kit::{point, px, size};
     use std::time::Duration;
 
@@ -291,6 +335,89 @@ mod tests {
         let change = session.finish(true, &sections, &mut fold).unwrap();
         change.apply(&mut layout);
         assert_eq!(aliases(&layout.regroup(online())[1].hosts), ["b", "a", "c"]);
+    }
+
+    #[test]
+    fn dragging_a_selected_card_moves_the_selection_together_in_order() {
+        let all = || hosts(&["a", "b", "c", "d", "e"]);
+        let mut layout = Layout::default();
+        layout.regroup(all());
+        let sections = layout.regroup(all());
+        let row = Grid {
+            groups: vec![("Hosts".into(), rect(0., 0., 600., 140.))],
+            cards: ["a", "b", "c", "d", "e"]
+                .iter()
+                .enumerate()
+                .map(|(i, a)| card(a, 100. * i as f32, 40.))
+                .collect(),
+        };
+        let now = Instant::now();
+        let bounds = row.cards[2].1;
+        let mut session = Session::new("c", bounds.center(), bounds, now);
+        session.carry(|a| a == "a" || a == "c", &sections);
+        session.aim(
+            bounds.center() + point(px(200.), px(0.)),
+            Some(&row),
+            Pos::default(),
+            now,
+        );
+        let mut preview: Vec<_> = sections[1].hosts.iter().collect();
+        session.preview("Hosts", &mut preview, &sections);
+        assert_eq!(aliases(preview), ["b", "d", "e", "c"]);
+        let mut fold = None;
+        let change = session.finish(true, &sections, &mut fold).unwrap();
+        change.apply(&mut layout);
+        assert_eq!(
+            aliases(&layout.regroup(all())[1].hosts),
+            ["b", "d", "e", "a", "c"]
+        );
+    }
+
+    #[test]
+    fn carried_selection_keeps_pinned_and_unpinned_cards_apart() {
+        let all = || hosts(&["p", "q", "a", "b"]);
+        let mut layout = Layout::default();
+        layout.regroup(all());
+        layout.place("p", PINNED, None);
+        layout.place("q", PINNED, None);
+        let sections = layout.regroup(all());
+        let grid = Grid {
+            groups: vec![
+                (PINNED.into(), rect(0., 0., 400., 140.)),
+                ("Hosts".into(), rect(0., 150., 400., 140.)),
+            ],
+            cards: vec![
+                card("p", 0., 40.),
+                card("q", 100., 40.),
+                card("a", 0., 190.),
+                card("b", 100., 190.),
+            ],
+        };
+        let now = Instant::now();
+        let picked = |a: &str| a == "p" || a == "b";
+        let press = |alias: &str| {
+            let bounds = grid.cards.iter().find(|(a, _)| a == alias).unwrap().1;
+            let mut session = Session::new(alias, bounds.center(), bounds, now);
+            session.carry(picked, &sections);
+            session
+        };
+
+        let mut fold = None;
+        let mut b = press("b");
+        b.aim(point(px(30.), px(235.)), Some(&grid), Pos::default(), now);
+        let change = b.finish(true, &sections, &mut fold).unwrap();
+        change.apply(&mut layout);
+        let after = layout.regroup(all());
+        assert_eq!(aliases(&after[0].hosts), ["p", "q"]);
+        assert_eq!(aliases(&after[1].hosts), ["b", "a"]);
+
+        let mut into_pins = press("b");
+        into_pins.aim(point(px(30.), px(85.)), Some(&grid), Pos::default(), now);
+        assert_eq!(into_pins.finish(true, &sections, &mut fold), None);
+
+        let mut out_of_pins = press("p");
+        out_of_pins.aim(point(px(330.), px(235.)), Some(&grid), Pos::default(), now);
+        assert_eq!(out_of_pins.finish(true, &sections, &mut fold), None);
     }
 
     #[test]

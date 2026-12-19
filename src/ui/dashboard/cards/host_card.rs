@@ -1,4 +1,8 @@
-use gpui_kit::{component::menu::ContextMenuExt, prelude::*, *};
+use gpui_kit::{
+    component::{Icon, IconName, menu::ContextMenuExt},
+    prelude::*,
+    *,
+};
 
 use super::{
     Placement,
@@ -48,6 +52,28 @@ pub(super) fn card(
         .map(|d| d.origin.clone())
         .unwrap_or_default();
     let measure = bounds.clone();
+    let selected = app.selection.contains(&alias);
+    let scale = app.layout.scale.factor();
+    let mut shadows = Vec::new();
+    if selected {
+        // With the 1px border this reads as a 2px outline.
+        shadows.push(BoxShadow {
+            color: rgb(p.selected).into(),
+            blur_radius: px(0.),
+            spread_radius: px(scale),
+            offset: point(px(0.), px(0.)),
+            inset: false,
+        });
+    }
+    if let Some((_, t)) = app.note_glow().filter(|(key, _)| *key == alias) {
+        shadows.push(BoxShadow {
+            color: rgb(p.note).opacity(0.45 * (1. - t)).into(),
+            blur_radius: px(6. * scale),
+            spread_radius: px(8. * t * scale),
+            offset: point(px(0.), px(0.)),
+            inset: false,
+        });
+    }
     let card = div()
         .id(SharedString::from(alias.clone()))
         .relative()
@@ -58,20 +84,11 @@ pub(super) fn card(
         )
         .bg(rgb(p.panel))
         .border_1()
-        .border_color(rgb(p.line))
-        .hover(move |card| card.border_color(rgb(p.hover)))
-        .when_some(
-            app.note_glow().filter(|(key, _)| *key == alias),
-            |card, (_, t)| {
-                card.shadow(vec![BoxShadow {
-                    color: rgb(p.note).opacity(0.45 * (1. - t)).into(),
-                    blur_radius: px(6. * app.layout.scale.factor()),
-                    spread_radius: px(8. * t * app.layout.scale.factor()),
-                    offset: point(px(0.), px(0.)),
-                    inset: false,
-                }])
-            },
-        );
+        .border_color(rgb(if selected { p.selected } else { p.line }))
+        .when(!selected, |card| {
+            card.hover(move |card| card.border_color(rgb(p.hover)))
+        })
+        .when(!shadows.is_empty(), |card| card.shadow(shadows));
     let grab = bounds.clone();
     let key = alias.clone();
     let draggable = host.failure.is_none() && !matches!(placement, Placement::Floating);
@@ -86,12 +103,15 @@ pub(super) fn card(
                 draggable
                     && e.button == MouseButton::Left
                     && app.search.read(cx).value().is_empty(),
+                &app.selection,
+                app.sessions.sections(),
             );
         }))
         .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
             if app.motion.reorder.accepts_click()
                 && !event.is_right_click()
                 && !event.is_middle_click()
+                && !app.select_click(&alias, event.modifiers(), cx)
             {
                 app.open_detail(alias.clone(), bounds.clone(), window, cx);
             }
@@ -99,9 +119,12 @@ pub(super) fn card(
     let name = app.layout.display_name(&host.alias);
     let menu = organize::menu(&host.alias, cx);
     if app.layout.mode == crate::settings::Mode::Overview {
-        return super::overview::card(card, host, app, cx)
+        let card = super::overview::card(card, host, app, cx)
+            .flex_grow(1.)
+            .context_menu(menu);
+        return with_checkbox(card, app, &host.alias, cx)
+            .min_w_0()
             .when(fill, |c| c.size_full())
-            .context_menu(menu)
             .into_any_element();
     }
     let count = host.gpus.len();
@@ -222,14 +245,71 @@ pub(super) fn card(
     let card = card
         .flex()
         .flex_col()
-        .when(!fill, |c| sizing(c, count, width))
+        .flex_grow(1.)
         .line_height(dp(CARD_LINE))
         .gap(dp(CARD_GAP))
         .p(dp(CARD_PADDING))
         .rounded(dp(14.))
         .child(header)
-        .child(body);
-    card.when(fill, |c| c.size_full().flex_none().max_w_full())
-        .context_menu(menu)
+        .child(body)
+        .context_menu(menu);
+    with_checkbox(card, app, &host.alias, cx)
+        .when(!fill, |c| sizing(c, count, width))
+        .when(fill, |c| c.size_full().flex_none().max_w_full())
         .into_any_element()
+}
+
+/// The card paints its border over its children, so the corner checkbox is a sibling.
+fn with_checkbox(card: impl IntoElement, app: &Fleetop, alias: &str, cx: &Context<Fleetop>) -> Div {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .group("host-card")
+        .child(card)
+        .child(checkbox(app, alias, cx))
+}
+
+/// Sits on the top-left corner, outside the card's flow. Shown on hover,
+/// or on every card while anything is selected.
+fn checkbox(app: &Fleetop, alias: &str, cx: &Context<Fleetop>) -> Stateful<Div> {
+    let p = palette(cx);
+    let checked = app.selection.contains(alias);
+    let key = alias.to_owned();
+    let mark = if checked { p.selected } else { p.raised };
+    div()
+        .id(SharedString::from(format!("select-{alias}")))
+        .absolute()
+        .top(dp(-10.))
+        .left(dp(-10.))
+        .p(dp(3.))
+        .rounded(dp(8.))
+        .bg(rgb(p.bg))
+        .cursor_pointer()
+        .when(app.selection.is_empty(), |c| {
+            c.invisible().group_hover("host-card", |s| s.visible())
+        })
+        .on_click(cx.listener(move |app, _, _, cx| {
+            cx.stop_propagation();
+            if app.motion.reorder.accepts_click() {
+                app.toggle_selected(&key, cx);
+            }
+        }))
+        .child(
+            row()
+                .size(dp(18.))
+                .justify_center()
+                .rounded(dp(5.))
+                .border(dp(1.5))
+                .border_color(rgb(if checked { p.selected } else { p.hover }))
+                .bg(rgb(mark))
+                .when(!checked, |b| b.hover(move |b| b.border_color(rgb(p.text))))
+                .when(checked, |b| {
+                    b.child(
+                        Icon::new(IconName::Check)
+                            .size(dp(12.))
+                            .text_color(rgb(p.ink)),
+                    )
+                }),
+        )
 }

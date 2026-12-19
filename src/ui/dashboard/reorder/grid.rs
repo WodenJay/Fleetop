@@ -15,7 +15,13 @@ pub(super) struct Slot {
 }
 
 impl Grid {
-    pub(super) fn slot(&self, floating: Bounds<Pixels>, dragged: &str) -> Option<Slot> {
+    /// `carried` cards move with `dragged`, so they are no drop targets.
+    pub(super) fn slot(
+        &self,
+        floating: Bounds<Pixels>,
+        dragged: &str,
+        carried: &[String],
+    ) -> Option<Slot> {
         let center = floating.center();
         let (group, area) = self
             .groups
@@ -42,6 +48,9 @@ impl Grid {
                     }
                     if alias == dragged {
                         over_gap = rect.contains(&center);
+                        continue;
+                    }
+                    if carried.contains(alias) {
                         continue;
                     }
                     // Single-card rows swap when the leading edge crosses halfway.
@@ -99,7 +108,7 @@ mod tests {
             grid.cards.push((alias.into(), rect(x, y, 140., 90.)));
         }
         let slot = |x: f32, y: f32| {
-            grid.slot(rect(x - 70., y - 45., 140., 90.), "drag")
+            grid.slot(rect(x - 70., y - 45., 140., 90.), "drag", &[])
                 .map(|s| s.before)
         };
         assert_eq!(slot(160., 80.), Some(Some("b".into())));

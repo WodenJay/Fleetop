@@ -12,7 +12,7 @@ use crate::{
     app::Fleetop,
     model::Snapshot,
     settings::{Mode, Section},
-    ui::{dp, scale},
+    ui::{dp, scale, selection::Selection},
 };
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
@@ -33,7 +33,7 @@ impl Reorder {
     fn drag(&self) -> Option<&Session> {
         self.press.as_ref().filter(|p| p.active())
     }
-    pub(super) fn dragging(&self) -> bool {
+    pub(in crate::ui) fn dragging(&self) -> bool {
         self.drag().is_some()
     }
     pub(super) fn expanded(&self, group: &str) -> bool {
@@ -48,12 +48,18 @@ impl Reorder {
         pointer: Pos,
         bounds: Bounds<Pixels>,
         draggable: bool,
+        selection: &Selection,
+        sections: &[Section],
     ) {
         self.suppress_click = false;
         if !draggable {
             return;
         }
-        self.press = Some(Session::new(alias, pointer, bounds, Instant::now()));
+        let mut press = Session::new(alias, pointer, bounds, Instant::now());
+        if selection.len() > 1 && selection.contains(alias) {
+            press.carry(|a| selection.contains(a), sections);
+        }
+        self.press = Some(press);
     }
     /// Groups whose header started above `y` in the last frame.
     pub(super) fn groups_above(&self, y: Pixels) -> usize {
@@ -236,6 +242,8 @@ impl Fleetop {
         let floating = self.motion.reorder.drag().and_then(|drag| {
             let host = find_host(self.sessions.sections(), &drag.alias)?;
             let origin = drag.origin();
+            let count = drag.count();
+            let p = crate::ui::palette(cx);
             Some(
                 div()
                     .absolute()
@@ -249,7 +257,27 @@ impl Fleetop {
                     .id("floating-host")
                     .flex()
                     .flex_col()
-                    .child(cards::floating(host, super::cards_width(width), self, cx)),
+                    .child(cards::floating(host, super::cards_width(width), self, cx))
+                    .when(count > 1, |card| {
+                        card.child(
+                            div()
+                                .absolute()
+                                .top(dp(-9.))
+                                .right(dp(-9.))
+                                .min_w(dp(22.))
+                                .h(dp(22.))
+                                .px(dp(6.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(p.selected))
+                                .text_color(rgb(p.ink))
+                                .text_size(dp(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(count.to_string()),
+                        )
+                    }),
             )
         });
         div()

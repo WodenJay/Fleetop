@@ -180,7 +180,7 @@ pub(super) fn card(
                 .ml_auto()
                 .when(
                     app.menu_host.as_ref() != Some(&host.alias) && !app.editing_note(&host.alias),
-                    |a| a.invisible().group_hover("overview-card", |s| s.visible()),
+                    |a| a.invisible().group_hover("host-card", |s| s.visible()),
                 ),
         );
     let body = body();
@@ -197,8 +197,5 @@ pub(super) fn card(
     } else {
         body.children(status(host, p))
     };
-    frame(card.group("overview-card"))
-        .rounded(dp(12.))
-        .child(header)
-        .child(body)
+    frame(card).rounded(dp(12.)).child(header).child(body)
 }

@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|tile|drag|search|notes runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario tray|tile|drag|search|notes|select runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','tile','drag','search','notes')][string]$Scenario
+    [ValidateSet('tray','tile','drag','search','notes','select')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
@@ -206,6 +206,41 @@ function Test-Interaction($process) {
                 $expected = $notes['lab-01'].text + @{27='';13='X';0='XX'}[$key]
                 if ($saved.text -ne $expected) { throw "Unexpected note after key ${key}: $($saved.text)" }
             }
+        }
+        'select' {
+            # Corner checkboxes appear on hover, then on every card once one is checked.
+            # Overview picks lab-04 in the first row. Cards picks lab-03 below lab-02.
+            if ($Mode -eq 'overview') { $first = 163; $second = 655,163,'lab-04: GPU2 3',3,2 }
+            else { $first = 173; $second = 28,571,'lab-03: GPU3 4 9 10',2,3 }
+            Click 400 105
+            $null = Move-Pointer 90 190
+            Capture hover
+            Click 27 $first
+            $null = Move-Pointer 90 ($second[1] + 30)
+            Click $second[0] $second[1]
+            Capture selected
+            Set-Clipboard -Value 'unchanged'
+            Click 567 752
+            Capture copied
+            $copied = Get-Clipboard -Raw
+            if ($copied -ne "Available GPU: lab-01: GPU0 1 2 3 4 5 6 7, $($second[2])") { throw "Unexpected clipboard: $copied" }
+            # Dragging lab-01 past lab-02 carries the second pick along.
+            Send-Input $window 0x006 1 0
+            $point = Move-Pointer 90 190
+            Send-Input $window 0x201 1 $point
+            $null = Move-Pointer 115 195 1
+            if ($Mode -eq 'overview') { $point = Move-Pointer 395 200 1 }
+            else { $point = Move-Pointer 110 425 1 }
+            Capture preview
+            Send-Input $window 0x202 0 $point
+            Capture dropped
+            $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
+            $order = $layout.groups[0].aliases -join ','
+            if ($order -ne ($aliases[(1,0) + $second[3..4] + (4..7)] -join ',')) { throw "Unexpected saved order: $order" }
+            Send-Input $window 0x100 27 1
+            Send-Input $window 0x101 27 1
+            Capture cleared
+            if ((Changes before selected 400 730 300 40) -lt 50 -or (Changes before cleared 400 730 300 40) -gt 10) { throw 'Selection bar did not show and clear' }
         }
         'drag' {
             # GPUI cancels inactive drags. Send WM_ACTIVATE to the fixture only.
