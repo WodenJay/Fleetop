@@ -86,24 +86,35 @@ fn terminal(alias: &str) -> Command {
 }
 
 #[cfg(windows)]
-fn pwsh_on_path() -> Option<PathBuf> {
-    env::split_paths(&env::var_os("PATH")?)
+fn pwsh_candidates(path: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> {
+    env::split_paths(path)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("pwsh.exe"))
-        .find(|exe| {
-            // PowerShell 6 also uses pwsh.exe. Probe without opening a console.
-            exe.symlink_metadata().is_ok()
-                && crate::process::spawn(
-                    Command::new(exe)
-                        .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                        .arg("-Version")
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::piped())
-                        .stdin(std::process::Stdio::null()),
-                )
-                .and_then(std::process::Child::wait_with_output)
-                .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"PowerShell 7."))
+        .flat_map(|dir| {
+            // Windows Terminal picks a profile by executable path. Its Store
+            // PowerShell profile uses the package alias, not the generic one.
+            [
+                dir.join(r"Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe"),
+                dir.join("pwsh.exe"),
+            ]
         })
+}
+
+#[cfg(windows)]
+fn pwsh_on_path() -> Option<PathBuf> {
+    pwsh_candidates(&env::var_os("PATH")?).find(|exe| {
+        // PowerShell 6 also uses pwsh.exe. Probe without opening a console.
+        exe.symlink_metadata().is_ok()
+            && crate::process::spawn(
+                Command::new(exe)
+                    .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                    .arg("-Version")
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .stdin(std::process::Stdio::null()),
+            )
+            .and_then(std::process::Child::wait_with_output)
+            .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"PowerShell 7."))
+    })
 }
 
 #[cfg(windows)]
@@ -266,6 +277,19 @@ mod tests {
         })
         .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn store_powershell_uses_the_path_windows_terminal_matches() {
+        let candidates = pwsh_candidates(r"relative;C:\WindowsApps".as_ref()).collect::<Vec<_>>();
+        assert_eq!(
+            candidates,
+            [
+                Path::new(r"C:\WindowsApps\Microsoft.PowerShell_8wekyb3d8bbwe\pwsh.exe"),
+                Path::new(r"C:\WindowsApps\pwsh.exe"),
+            ]
+        );
     }
 
     #[cfg(windows)]
