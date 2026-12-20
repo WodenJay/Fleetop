@@ -1,14 +1,15 @@
 use gpui_kit::{AsyncApp, Entity, QuitMode};
+use std::time::Instant;
 use tray_icon::{
     MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem},
 };
 
-use crate::app::Fleetop;
+use crate::{app::Fleetop, peek};
 
-enum Command {
+pub enum Command {
     Show,
-    Toggle,
+    Peek(peek::Event),
     Exit,
 }
 
@@ -40,16 +41,20 @@ pub async fn run(
             }
         });
     }
-    let toggle = send.clone();
+    let shortcut = send.clone();
     global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(
         move |event: global_hotkey::GlobalHotKeyEvent| {
-            if event.state == global_hotkey::HotKeyState::Pressed {
-                let _ = toggle.try_send(Command::Toggle);
-            }
+            let now = Instant::now();
+            let event = match event.state {
+                global_hotkey::HotKeyState::Pressed => peek::Event::Press(now),
+                global_hotkey::HotKeyState::Released => peek::Event::Release(now),
+            };
+            let _ = shortcut.try_send(Command::Peek(event));
         },
     ));
     // Register only now: an event before the handler is set would disable it for good.
     cx.update(|cx| view.update(cx, |app, _| app.sync_hotkey()));
+    peek::start(&view, send.clone(), cx);
     let show = send.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
         if matches!(
@@ -68,55 +73,78 @@ pub async fn run(
     })));
     cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
     while let Ok(command) = events.recv().await {
-        if matches!(command, Command::Exit) {
-            cx.update(|cx| cx.quit());
-            break;
-        }
-        // A press queued before recording or switching to Quit released the shortcut.
-        if matches!(command, Command::Toggle) && !cx.update(|cx| view.read(cx).hotkey.active()) {
-            continue;
-        }
-        let handle = cx.update(|cx| {
-            cx.activate(true);
-            view.read(cx).window
-        });
-        // Showing also restores a minimized window, which is never the active one.
-        if matches!(command, Command::Toggle)
-            && handle
-                .update(cx, |_, window, _| window.is_window_active())
-                .is_ok_and(|active| active)
-        {
-            let view = view.clone();
-            let _ = handle.update(cx, |_, window, cx| {
-                view.update(cx, |app, cx| app.closing(window, cx));
-                window.remove_window();
-            });
-            continue;
-        }
-        if handle
-            .update(cx, |_, window, _| {
-                // The UI harness reuses the open window without taking the foreground.
-                if crate::UI_SMOKE.get().is_none() {
-                    window.activate_window();
+        match command {
+            Command::Exit => {
+                cx.update(|cx| cx.quit());
+                break;
+            }
+            Command::Show => {
+                peek::dismiss(&view, cx).await;
+                show_main(&view, cx).await;
+            }
+            Command::Peek(event) => {
+                let (active, peeks) = cx.update(|cx| {
+                    let app = view.read(cx);
+                    (app.hotkey.active(), app.peeks())
+                });
+                match event {
+                    // Queued before recording or switching to Quit released the shortcut.
+                    peek::Event::Press(_) if !active => {}
+                    peek::Event::Press(_) if !peeks => toggle(&view, cx).await,
+                    event => peek::handle(event, &view, cx).await,
                 }
-            })
-            .is_err()
-        {
-            let view = view.clone();
-            let opening = cx.update(|cx| {
-                let app = view.read(cx);
-                let options = crate::window_options(&app.layout, app.last_bounds, cx);
-                gpui_kit::open_window(options, cx, move |window, cx| {
-                    window.set_window_title("Fleetop");
-                    crate::park(window);
-                    view.update(cx, |app, cx| app.reattach(window, cx));
-                    view
-                })
-            });
-            if let Err(error) = opening.await {
-                eprintln!("Cannot restore Fleetop: {error:#}");
             }
         }
     }
     Ok(())
+}
+
+async fn toggle(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
+    let window = cx.update(|cx| {
+        cx.activate(true);
+        view.read(cx).window
+    });
+    // Showing also restores a minimized window, which is never the active one.
+    let active = window.update(cx, |_, window, _| window.is_window_active());
+    if active.is_ok_and(|active| active) {
+        let _ = window.update(cx, |_, window, cx| {
+            view.update(cx, |app, cx| app.closing(window, cx));
+            window.remove_window();
+        });
+    } else {
+        show_main(view, cx).await;
+    }
+}
+
+/// Brings the main window to the front, and opens it again if it is gone.
+pub async fn show_main(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
+    let window = cx.update(|cx| {
+        cx.activate(true);
+        view.read(cx).window
+    });
+    if window
+        .update(cx, |_, window, _| {
+            // The UI harness reuses the open window without taking the foreground.
+            if crate::UI_SMOKE.get().is_none() {
+                window.activate_window();
+            }
+        })
+        .is_ok()
+    {
+        return;
+    }
+    let view = view.clone();
+    let opening = cx.update(|cx| {
+        let app = view.read(cx);
+        let options = crate::window_options(&app.layout, app.last_bounds, cx);
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            window.set_window_title("Fleetop");
+            crate::park(window);
+            view.update(cx, |app, cx| app.reattach(window, cx));
+            view
+        })
+    });
+    if let Err(error) = opening.await {
+        eprintln!("Cannot restore Fleetop: {error:#}");
+    }
 }

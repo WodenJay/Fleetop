@@ -94,15 +94,22 @@ impl Registration {
         self.active.is_some()
     }
 
-    pub fn set(&mut self, text: Option<&str>) {
+    /// Whether this session can register shortcuts at all.
+    pub fn available(&self) -> bool {
+        matches!(self.manager, Ok(Some(_)))
+    }
+
+    /// Returns whether the shortcut changed, which drops the release of a held one.
+    pub fn set(&mut self, text: Option<&str>) -> bool {
         if self.wanted.as_deref() == text {
-            return;
+            return false;
         }
         self.wanted = text.map(Into::into);
         if let (Ok(Some(manager)), Some(active)) = (&self.manager, self.active.take()) {
             let _ = manager.unregister(active);
         }
         self.error = text.and_then(|text| self.register(text).err());
+        true
     }
 
     fn register(&mut self, text: &str) -> Result<(), String> {

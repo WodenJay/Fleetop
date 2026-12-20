@@ -8,6 +8,7 @@ mod organize;
 pub(crate) mod selection;
 pub(crate) mod settings;
 mod shortcuts;
+pub(crate) mod stage;
 pub(crate) mod theme;
 mod titlebar;
 pub(crate) mod updates;
@@ -119,6 +120,11 @@ struct TileTransition {
 }
 
 impl Fleetop {
+    /// Whether the window is still changing into or out of a tile.
+    pub(crate) fn resizing(&self) -> bool {
+        self.motion.tile.is_some()
+    }
+
     fn query(&self, cx: &App) -> String {
         self.search.read(cx).value().trim().to_lowercase()
     }
@@ -147,7 +153,7 @@ impl Fleetop {
     }
 
     fn tile_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
-        let Some(animation) = &self.motion.tile else {
+        let Some(animation) = self.motion.tile.as_ref().filter(|_| !self.staged(window)) else {
             return if self.layout.tile { 1. } else { 0. };
         };
         let t = (animation.started.elapsed().as_secs_f32() / 0.18).min(1.);
@@ -204,7 +210,7 @@ impl Render for Fleetop {
             }
         }
         // Breakpoints and content widths are in dp, so Large reflows like a narrower window.
-        let width = f32::from(window.viewport_size().width) / scale(window);
+        let width = f32::from(self.content_size(window).width) / scale(window);
         let query = self.query(cx);
         if let Some(detail) = &self.detail
             && detail.closing
@@ -219,12 +225,14 @@ impl Render for Fleetop {
         }
         self.reorder_frame(width, window, cx);
         let layer = self.detail_layer(width, window, cx);
+        let staged = self.staged(window);
         div()
             .capture_key_down(cx.listener(Self::capture_shortcut))
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(p.bg))
+            // The stage draws the background with its own rounded corners.
+            .when(!staged, |root| root.bg(rgb(p.bg)))
             .when(self.layout.tile, |root| {
                 root.rounded(dp(10.)).overflow_hidden()
             })
@@ -237,7 +245,7 @@ impl Render for Fleetop {
                         .overflow_hidden()
                         .h(dp(self.bar_height(width) * (1. - tile)))
                         .opacity(1. - tile)
-                        .child(self.titlebar(width, cx)),
+                        .child(self.titlebar(width, window, cx)),
                 )
             })
             .when(tile > 0., |root| root.child(self.tile_summary(tile, cx)))
@@ -252,7 +260,9 @@ impl Render for Fleetop {
                     .child(self.dashboard(width, &query, tile, window, cx))
                     .children(self.selection_bar(cx))
                     .children(layer)
-                    .children(self.settings_layer(cx)),
+                    .children(self.settings_layer(cx).map(|layer| {
+                        layer.when(staged, |layer| layer.rounded_b(px(crate::peek::RADIUS)))
+                    })),
             )
             .child(self.drag_layer(width, cx))
     }

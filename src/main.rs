@@ -5,6 +5,7 @@ mod hotkey;
 mod instance;
 mod model;
 mod monitor;
+mod peek;
 #[cfg(windows)]
 mod process;
 mod settings;
@@ -16,7 +17,9 @@ mod tray;
 mod ui;
 mod update;
 
-use gpui_kit::{AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, component::TitleBar};
+use gpui_kit::{
+    AppContext, Bounds, DisplayId, TaskExt, WindowBounds, WindowOptions, component::TitleBar,
+};
 
 // Set only by the debug UI harness, before any background work starts.
 static UI_SMOKE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -136,16 +139,24 @@ fn park(window: &gpui_kit::Window) {
     let _ = window;
 }
 
+fn launch_bounds(
+    layout: &settings::Layout,
+    last: Option<WindowBounds>,
+    cx: &gpui_kit::App,
+) -> (Option<DisplayId>, WindowBounds) {
+    layout.launch_bounds(
+        last,
+        cx.displays().iter().map(|d| (d.id(), d.bounds())),
+        |size| Bounds::centered(None, size, cx),
+    )
+}
+
 fn window_options(
     layout: &settings::Layout,
     last: Option<WindowBounds>,
     cx: &gpui_kit::App,
 ) -> WindowOptions {
-    let (display_id, bounds) = layout.launch_bounds(
-        last,
-        cx.displays().iter().map(|d| (d.id(), d.bounds())),
-        |size| Bounds::centered(None, size, cx),
-    );
+    let (display_id, bounds) = launch_bounds(layout, last, cx);
     WindowOptions {
         // The UI harness must not take the foreground from the desktop.
         focus: UI_SMOKE.get().is_none(),

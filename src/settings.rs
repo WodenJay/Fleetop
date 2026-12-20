@@ -53,6 +53,16 @@ pub enum CloseAction {
     Hide,
 }
 
+/// What the show/hide shortcut does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShortcutMode {
+    Hold,
+    #[default]
+    #[serde(other)]
+    Toggle,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scale {
@@ -115,6 +125,7 @@ pub struct Layout {
     pub alert_sound: AlertSound,
     pub close: CloseAction,
     pub window_hotkey: crate::hotkey::Binding,
+    pub shortcut_mode: ShortcutMode,
     pub scale: Scale,
     pub mode: Mode,
     window_sizes: HashMap<Mode, Size<Pixels>>,
@@ -444,6 +455,18 @@ mod tests {
             let saved = serde_json::to_string(&layout).unwrap();
             let loaded: Layout = serde_json::from_str(&saved).unwrap();
             assert_eq!(loaded.window_hotkey.as_deref(), hotkey);
+        }
+    }
+
+    #[test]
+    fn the_shortcut_toggles_by_default_and_remembers_hold_to_peek() {
+        for json in ["{}", r#"{"shortcut_mode":"future"}"#] {
+            let mut layout: Layout = serde_json::from_str(json).unwrap();
+            assert_eq!(layout.shortcut_mode, ShortcutMode::Toggle);
+            layout.shortcut_mode = ShortcutMode::Hold;
+            let saved = serde_json::to_string(&layout).unwrap();
+            let loaded: Layout = serde_json::from_str(&saved).unwrap();
+            assert_eq!(loaded.shortcut_mode, ShortcutMode::Hold);
         }
     }
 

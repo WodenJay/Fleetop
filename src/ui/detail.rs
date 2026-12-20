@@ -191,6 +191,9 @@ impl Fleetop {
                     .size_full()
                     .overflow_y_scroll()
                     .bg(rgb(p.bg))
+                    .when(self.staged(window), |layer| {
+                        layer.rounded_b(px(crate::peek::RADIUS))
+                    })
                     .px(dp((width - content_width) / 2.))
                     .opacity(opacity.clamp(0., 1.))
                     .child(body),

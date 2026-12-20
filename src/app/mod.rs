@@ -40,7 +40,7 @@ pub fn host_totals<'a>(hosts: impl Iterator<Item = &'a crate::model::Snapshot>) 
     counts
 }
 
-fn window_state(window: &Window) -> WindowBounds {
+pub fn window_state(window: &Window) -> WindowBounds {
     // Some backends report Windowed while zoomed. Keep the native restore bounds,
     // not the size of the entire screen, when correcting the state.
     let state = window.window_bounds();
@@ -71,6 +71,7 @@ pub struct Fleetop {
     pub note_editor: Option<crate::ui::notes::Editor>,
     pub selection: crate::ui::selection::Selection,
     pub hotkey: crate::hotkey::Registration,
+    pub peek: crate::peek::Peek,
 }
 
 impl Fleetop {
@@ -84,8 +85,11 @@ impl Fleetop {
     fn watch_close(window: &Window, cx: &Context<Self>) {
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = view.update(cx, |app, cx| app.closing(window, cx));
-            true
+            view.update(cx, |app, cx| {
+                app.closing(window, cx);
+                !app.keep_hidden(window, cx)
+            })
+            .unwrap_or(true)
         });
     }
 
@@ -140,6 +144,7 @@ impl Fleetop {
             note_editor: None,
             selection: Default::default(),
             hotkey: crate::hotkey::Registration::new(),
+            peek: Default::default(),
         }
     }
 
@@ -170,6 +175,10 @@ impl Fleetop {
 
     pub fn save_window_bounds(&mut self, window: &Window, target: Option<Size<Pixels>>) {
         let mut state = window_state(window);
+        if target.is_none() && self.peek.borrows_bounds(state.get_bounds()) {
+            return;
+        }
+        state = self.peek.chosen(state);
         // Native resize can complete after the final animation frame.
         if let (WindowBounds::Windowed(bounds), Some(size)) = (&mut state, target) {
             bounds.size = size;
@@ -185,7 +194,8 @@ impl Fleetop {
             self.detail = None;
             self.menu_host = None;
             self.motion.switched = Some(std::time::Instant::now());
-            if let Some(saved) = self.layout.switch_mode(mode, window_state(window))
+            let state = self.peek.chosen(window_state(window));
+            if let Some(saved) = self.layout.switch_mode(mode, state)
                 && let Some(display) = window.display(cx)
                 && let Some(target) =
                     fit_size(saved, window.bounds().origin, display.visible_bounds())
@@ -230,6 +240,7 @@ impl Fleetop {
     pub fn edit_preferences(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
         edit(&mut self.layout);
         self.sync_hotkey();
+        self.peek.configure();
         self.layout.save();
         cx.notify();
     }
@@ -243,7 +254,9 @@ impl Fleetop {
             .window_hotkey
             .as_deref()
             .filter(|_| self.layout.close == crate::settings::CloseAction::Hide && !recording);
-        self.hotkey.set(wanted);
+        if self.hotkey.set(wanted) {
+            self.peek.cancel();
+        }
     }
 
     pub fn edit_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {

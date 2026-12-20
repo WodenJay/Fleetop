@@ -1,7 +1,7 @@
 use super::choice;
 use crate::{
     app::Fleetop,
-    settings::CloseAction,
+    settings::{CloseAction, ShortcutMode},
     ui::{dp, palette, row},
 };
 use gpui_kit::{
@@ -14,6 +14,9 @@ use gpui_kit::{
     prelude::*,
     *,
 };
+
+const TOGGLE: &str = "toggle";
+const HOLD: &str = "hold";
 
 pub(super) fn page(view: WeakEntity<Fleetop>, recorder: FocusHandle, hiding: bool) -> SettingPage {
     let close = choice(
@@ -33,11 +36,51 @@ pub(super) fn page(view: WeakEntity<Fleetop>, recorder: FocusHandle, hiding: boo
             SettingGroup::new()
                 .item(SettingItem::new("When closing the window", close))
                 .item(
-                    SettingItem::new("Show or hide Fleetop", hotkey(view, recorder, hiding))
-                        .description("A global shortcut. Works only with Hide to tray.")
+                    SettingItem::new(
+                        "Show or hide Fleetop",
+                        hotkey(view.clone(), recorder, hiding),
+                    )
+                    .description("A global shortcut. Works only with Hide to tray.")
+                    .disabled(!hiding),
+                )
+                .item(
+                    SettingItem::new("Shortcut mode", shortcut_mode(view))
+                        .description(
+                            "Hold to peek shows Fleetop only while you hold the shortcut. Tap to keep it open.",
+                        )
                         .disabled(!hiding),
                 ),
         )
+}
+
+fn shortcut_mode(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
+    let shown = view.clone();
+    SettingField::dropdown(
+        vec![
+            (TOGGLE.into(), "Toggle".into()),
+            (HOLD.into(), "Hold to peek".into()),
+        ],
+        move |cx| {
+            let mode = shown
+                .upgrade()
+                .map(|app| app.read(cx).layout.shortcut_mode)
+                .unwrap_or_default();
+            match mode {
+                ShortcutMode::Toggle => TOGGLE.into(),
+                ShortcutMode::Hold => HOLD.into(),
+            }
+        },
+        move |value, cx| {
+            let mode = if value == HOLD {
+                ShortcutMode::Hold
+            } else {
+                ShortcutMode::Toggle
+            };
+            let _ = view.update(cx, |app, cx| {
+                app.edit_preferences(|layout| layout.shortcut_mode = mode, cx)
+            });
+        },
+    )
 }
 
 fn hotkey(

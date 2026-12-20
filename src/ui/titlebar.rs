@@ -22,6 +22,8 @@ use crate::{
     settings::Mode,
 };
 
+const BAR: f32 = 50.;
+
 fn search_expanded(focused: bool, text: &str) -> bool {
     focused || !text.is_empty()
 }
@@ -95,6 +97,11 @@ impl Fleetop {
             .child(segment(Mode::Overview, "Overview"))
     }
 
+    /// The filled bar's height. A tile has no title bar.
+    pub(crate) fn titlebar_height(&self) -> Option<Rems> {
+        (!self.layout.tile).then(|| dp(BAR))
+    }
+
     pub(super) fn bar_height(&self, width: f32) -> f32 {
         if width
             > if self.settings.is_some() {
@@ -103,7 +110,7 @@ impl Fleetop {
                 1440.
             }
         {
-            50.
+            BAR
         } else {
             80.
         }
@@ -164,11 +171,16 @@ impl Fleetop {
         }
     }
 
-    pub(super) fn titlebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn titlebar(
+        &self,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let p = palette(cx);
         let totals = crate::app::totals(self.sessions.sections());
         let live = totals.online > 0;
-        let inline = self.bar_height(width) == 50.;
+        let inline = self.bar_height(width) == BAR;
         let labels = width >= 760.;
         let hidden: Vec<_> = self
             .aliases
@@ -327,10 +339,17 @@ impl Fleetop {
             // Linux's custom close button bypasses the native close request.
             .on_close_window(cx.listener(|app, _, window, cx| {
                 app.closing(window, cx);
-                window.remove_window();
+                if !app.keep_hidden(window, cx) {
+                    window.remove_window();
+                }
             }))
-            .h(dp(50.))
-            .bg(rgb(p.title))
+            .h(dp(BAR))
+            .bg(if self.staged(window) {
+                // The stage fills the bar, to round it with its own corners.
+                transparent_black()
+            } else {
+                rgb(p.title).into()
+            })
             .border_b_1()
             .border_color(rgb(p.line))
             .child(

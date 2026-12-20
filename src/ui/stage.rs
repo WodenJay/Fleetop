@@ -1,0 +1,119 @@
+use super::palette;
+use crate::{
+    app::Fleetop,
+    peek::{RADIUS, SHADOW_BLUR, SHADOW_DROP, Shape},
+};
+use gpui_kit::{prelude::*, *};
+
+/// The transparent window that animates the live app without resizing anything native.
+pub struct Stage(pub Entity<Fleetop>);
+
+impl Render for Stage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stage = div().size_full();
+        let Some((frame, progress)) = self.0.update(cx, |app, _| app.peek.tick()) else {
+            return stage;
+        };
+        if self.0.read(cx).peek.moving() {
+            window.request_animation_frame();
+        }
+        let size = frame.size();
+        let shape = Shape::at(progress, size);
+        let left = frame.inset().x + (size.width - px(shape.width)) / 2.;
+        let p = palette(cx);
+        let shadow = BoxShadow::new(
+            px(0.),
+            px(SHADOW_DROP),
+            black().opacity(0.55 * shape.shadow),
+        )
+        .blur_radius(px(SHADOW_BLUR));
+        stage.child(
+            div()
+                .absolute()
+                .left(left)
+                .top(frame.inset().y + px(shape.top))
+                .w(px(shape.width))
+                .h(px(shape.height))
+                .opacity(shape.opacity)
+                .rounded(px(RADIUS))
+                .bg(rgb(p.bg))
+                .shadow(vec![shadow])
+                .overflow_hidden()
+                .children(self.0.read(cx).titlebar_height().map(|height| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top_0()
+                        .h(height)
+                        .rounded_t(px(RADIUS))
+                        .bg(rgb(p.title))
+                }))
+                .child(Content {
+                    app: self.0.clone().into_any_element(),
+                    size,
+                }),
+        )
+    }
+}
+
+/// The app at its final size, aligned with the top center of its parent.
+struct Content {
+    app: AnyElement,
+    size: Size<Pixels>,
+}
+
+impl Element for Content {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            size: size(relative(1.).into(), relative(1.).into()),
+            ..Style::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // An element offset moves the app without moving its layout, which would
+        // set off the glide of every card.
+        let left = bounds.center().x - self.size.width / 2.;
+        self.app.prepaint_as_root(
+            point(left, bounds.top()),
+            self.size.map(AvailableSpace::Definite),
+            window,
+            cx,
+        );
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.app.paint(window, cx);
+    }
+}
