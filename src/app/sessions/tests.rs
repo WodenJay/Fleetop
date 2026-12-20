@@ -112,10 +112,10 @@ fn totals_follow_shared_devices_outages_and_visibility() {
         mine: 2,
         unreachable: 0,
     };
-    assert_eq!(totals(&sessions.sections), live);
+    assert_eq!(totals(sessions.hosts()), live);
     sessions.update(&mut layout, &aliases[0], Err("offline".into()));
     assert_eq!(
-        totals(&sessions.sections),
+        totals(sessions.hosts()),
         Totals {
             unreachable: 1,
             ..Default::default()
@@ -126,7 +126,7 @@ fn totals_follow_shared_devices_outages_and_visibility() {
         &aliases[0],
         Ok(crate::test_support::training()),
     );
-    assert_eq!(totals(&sessions.sections), live);
+    assert_eq!(totals(sessions.hosts()), live);
     let mut finished = crate::test_support::training();
     finished.processes = Some(vec![]);
     for gpu in &mut finished.gpus {
@@ -136,7 +136,7 @@ fn totals_follow_shared_devices_outages_and_visibility() {
     finished.gpus[1].utilization = None;
     sessions.update(&mut layout, &aliases[0], Ok(finished));
     assert_eq!(
-        totals(&sessions.sections),
+        totals(sessions.hosts()),
         Totals {
             mine: 0,
             free: 1,
@@ -144,10 +144,10 @@ fn totals_follow_shared_devices_outages_and_visibility() {
         }
     );
     sessions.update(&mut layout, &aliases[0], Err("offline".into()));
-    assert_eq!(totals(&sessions.sections).free, 0);
+    assert_eq!(totals(sessions.hosts()).free, 0);
     layout.hidden.insert(aliases[0].clone());
     sessions.sync(&aliases, &mut layout, |_| ());
-    assert_eq!(totals(&sessions.sections), Totals::default());
+    assert_eq!(totals(sessions.hosts()), Totals::default());
 }
 
 #[test]

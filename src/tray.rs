@@ -5,7 +5,10 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
 };
 
-use crate::{app::Fleetop, peek};
+use crate::{
+    app::{Fleetop, window},
+    peek,
+};
 
 pub enum Command {
     Show,
@@ -54,7 +57,11 @@ pub async fn run(
     ));
     // Register only now: an event before the handler is set would disable it for good.
     cx.update(|cx| view.update(cx, |app, _| app.sync_hotkey()));
-    peek::start(&view, send.clone(), cx);
+    let peeking = send.clone();
+    let send_peek = move |event| {
+        let _ = peeking.try_send(Command::Peek(event));
+    };
+    peek::start(&view, send_peek, cx);
     let show = send.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
         if matches!(
@@ -80,7 +87,7 @@ pub async fn run(
             }
             Command::Show => {
                 peek::dismiss(&view, cx).await;
-                show_main(&view, cx).await;
+                window::show(&view, cx).await;
             }
             Command::Peek(event) => {
                 let (active, peeks) = cx.update(|cx| {
@@ -100,51 +107,17 @@ pub async fn run(
 }
 
 async fn toggle(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
-    let window = cx.update(|cx| {
+    let main = cx.update(|cx| {
         cx.activate(true);
-        view.read(cx).window
+        view.read(cx).main.handle()
     });
     // Showing also restores a minimized window, which is never the active one.
-    let active = window.update(cx, |_, window, _| window.is_window_active());
+    let active = main.update(cx, |_, window, _| window.is_window_active());
     if active.is_ok_and(|active| active) {
-        let _ = window.update(cx, |_, window, cx| {
-            view.update(cx, |app, cx| app.closing(window, cx));
-            window.remove_window();
+        let _ = main.update(cx, |_, window, cx| {
+            view.update(cx, |app, cx| app.hide(window, cx))
         });
     } else {
-        show_main(view, cx).await;
-    }
-}
-
-/// Brings the main window to the front, and opens it again if it is gone.
-pub async fn show_main(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
-    let window = cx.update(|cx| {
-        cx.activate(true);
-        view.read(cx).window
-    });
-    if window
-        .update(cx, |_, window, _| {
-            // The UI harness reuses the open window without taking the foreground.
-            if crate::UI_SMOKE.get().is_none() {
-                window.activate_window();
-            }
-        })
-        .is_ok()
-    {
-        return;
-    }
-    let view = view.clone();
-    let opening = cx.update(|cx| {
-        let app = view.read(cx);
-        let options = crate::window_options(&app.layout, app.last_bounds, cx);
-        gpui_kit::open_window(options, cx, move |window, cx| {
-            window.set_window_title("Fleetop");
-            crate::park(window);
-            view.update(cx, |app, cx| app.reattach(window, cx));
-            view
-        })
-    });
-    if let Err(error) = opening.await {
-        eprintln!("Cannot restore Fleetop: {error:#}");
+        window::show(view, cx).await;
     }
 }

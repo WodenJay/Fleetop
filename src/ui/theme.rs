@@ -19,12 +19,11 @@ pub(super) fn scale(window: &Window) -> f32 {
     f32::from(window.rem_size()) / REM
 }
 
-/// Theme reloads may reset fonts, so the scale is always reapplied after the mode.
+/// Applies the saved look at once. Theme reloads may reset fonts, so the scale is always
+/// reapplied after the mode.
 pub(crate) fn restyle(layout: &Layout, window: &mut Window, cx: &mut App) {
-    let target = layout.theme.palette();
-    if !cx.has_global::<Fade>() {
-        cx.set_global(Fade::new(target));
-    }
+    // A fade only advances while its window draws, so one must not outlive that window.
+    cx.set_global(Fade::new(layout.theme.palette()));
     apply(layout.theme, layout.scale, window, cx);
 }
 

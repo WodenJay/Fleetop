@@ -1,15 +1,17 @@
 mod sessions;
+pub mod window;
 
 use sessions::Sessions;
 
 use gpui_kit::{
-    AppContext, Context, Entity, Pixels, Size, Subscription, Task, Window, WindowBounds,
+    AppContext, Context, Entity, Subscription, Task, Window,
     component::input::{InputEvent, InputState},
 };
 
 use crate::{
-    settings::{Layout, Mode, Section, window::fit_size},
+    settings::{Layout, Mode, window::fit_size},
     ssh,
+    ui::settings::SettingsPanel,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,11 +23,7 @@ pub struct Totals {
     pub unreachable: usize,
 }
 
-pub fn totals(sections: &[Section]) -> Totals {
-    host_totals(sections.iter().flat_map(|s| &s.hosts))
-}
-
-pub fn host_totals<'a>(hosts: impl Iterator<Item = &'a crate::model::Snapshot>) -> Totals {
+pub fn totals<'a>(hosts: impl Iterator<Item = &'a crate::model::Snapshot>) -> Totals {
     let mut counts = Totals::default();
     for host in hosts {
         if host.live() {
@@ -40,59 +38,23 @@ pub fn host_totals<'a>(hosts: impl Iterator<Item = &'a crate::model::Snapshot>) 
     counts
 }
 
-pub fn window_state(window: &Window) -> WindowBounds {
-    // Some backends report Windowed while zoomed. Keep the native restore bounds,
-    // not the size of the entire screen, when correcting the state.
-    let state = window.window_bounds();
-    if window.is_fullscreen() || window.is_simple_fullscreen() {
-        WindowBounds::Fullscreen(state.get_bounds())
-    } else if window.is_maximized() {
-        WindowBounds::Maximized(state.get_bounds())
-    } else {
-        state
-    }
-}
-
 pub struct Fleetop {
     _shortcut: Subscription,
-    pub window: gpui_kit::AnyWindowHandle,
-    pub last_bounds: Option<WindowBounds>,
+    pub main: window::MainWindow,
     pub sessions: Sessions<Task<()>>,
     pub search: Entity<InputState>,
     pub updates: Entity<crate::ui::updates::Updates>,
-    pub settings: Option<crate::ui::settings::SettingsPanel>,
-    pub detail: Option<crate::ui::detail::Detail>,
+    pub settings: Option<SettingsPanel>,
+    pub overlays: crate::ui::overlays::Overlays,
     pub motion: crate::ui::motion::Motion,
     pub aliases: Vec<String>,
     pub layout: Layout,
-    /// Host whose `…` menu is open, so its hover-only actions stay shown.
-    /// Cleared on filter and mode changes: an unmounted menu never reports closing.
-    pub menu_host: Option<String>,
-    pub note_editor: Option<crate::ui::notes::Editor>,
     pub selection: crate::ui::selection::Selection,
     pub hotkey: crate::hotkey::Registration,
     pub peek: crate::peek::Peek,
 }
 
 impl Fleetop {
-    pub fn reattach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.window = window.window_handle();
-        crate::ui::theme::restyle(&self.layout, window, cx);
-        Self::watch_close(window, cx);
-        self.watch_recorder(window, cx);
-    }
-
-    fn watch_close(window: &Window, cx: &Context<Self>) {
-        let view = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
-            view.update(cx, |app, cx| {
-                app.closing(window, cx);
-                !app.keep_hidden(window, cx)
-            })
-            .unwrap_or(true)
-        });
-    }
-
     pub fn new(layout: Layout, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::watch_close(window, cx);
         let updates = cx.new(crate::ui::updates::Updates::new);
@@ -104,8 +66,7 @@ impl Fleetop {
         });
         cx.subscribe(&search, |app, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                app.detail = None;
-                app.menu_host = None;
+                app.overlays.cards_rebuilt();
             }
             cx.notify();
         })
@@ -113,7 +74,8 @@ impl Fleetop {
         // An update can quit the app without a native close request.
         cx.on_app_quit(move |app, cx| {
             let _ = app
-                .window
+                .main
+                .handle()
                 .update(cx, |_, window, _| app.save_window_size(window));
             std::future::ready(())
         })
@@ -131,17 +93,14 @@ impl Fleetop {
         Self {
             sessions: Sessions::default(),
             _shortcut: Self::intercept_shortcuts(cx),
-            window: window.window_handle(),
-            last_bounds: None,
+            main: window::MainWindow::new(window),
             updates,
             settings: None,
             search,
-            detail: None,
+            overlays: Default::default(),
             motion: Default::default(),
             aliases: Vec::new(),
             layout,
-            menu_host: None,
-            note_editor: None,
             selection: Default::default(),
             hotkey: crate::hotkey::Registration::new(),
             peek: Default::default(),
@@ -156,45 +115,11 @@ impl Fleetop {
         cx.notify();
     }
 
-    /// Without a tray the app quits anyway once its last window closes.
-    pub fn closing(&mut self, window: &Window, cx: &mut gpui_kit::App) {
-        self.save_window_size(window);
-        // Hiding drops focus without a blur, so recording would keep the shortcut released.
-        if let Some(panel) = &mut self.settings {
-            panel.recording = false;
-        }
-        self.sync_hotkey();
-        if self.layout.close == crate::settings::CloseAction::Quit {
-            cx.quit();
-        }
-    }
-
-    pub fn save_window_size(&mut self, window: &Window) {
-        self.save_window_bounds(window, None);
-    }
-
-    pub fn save_window_bounds(&mut self, window: &Window, target: Option<Size<Pixels>>) {
-        let mut state = window_state(window);
-        if target.is_none() && self.peek.borrows_bounds(state.get_bounds()) {
-            return;
-        }
-        state = self.peek.chosen(state);
-        // Native resize can complete after the final animation frame.
-        if let (WindowBounds::Windowed(bounds), Some(size)) = (&mut state, target) {
-            bounds.size = size;
-        }
-        self.last_bounds = Some(state);
-        if self.layout.remember_windowed_size(state) || target.is_some() {
-            self.layout.save();
-        }
-    }
-
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if mode != self.layout.mode {
-            self.detail = None;
-            self.menu_host = None;
+            self.overlays.cards_rebuilt();
             self.motion.switched = Some(std::time::Instant::now());
-            let state = self.peek.chosen(window_state(window));
+            let state = self.main.bounds(window);
             if let Some(saved) = self.layout.switch_mode(mode, state)
                 && let Some(display) = window.display(cx)
                 && let Some(target) =
@@ -248,7 +173,7 @@ impl Fleetop {
     /// The shortcut hides to the tray, so it only exists while closing does too.
     /// Recording releases it so the old combo can be pressed again.
     pub fn sync_hotkey(&mut self) {
-        let recording = self.settings.as_ref().is_some_and(|panel| panel.recording);
+        let recording = self.settings.as_ref().is_some_and(SettingsPanel::recording);
         let wanted = self
             .layout
             .window_hotkey

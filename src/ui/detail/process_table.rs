@@ -143,7 +143,7 @@ impl Table {
                     .hover(move |d| d.text_color(rgb(colors.text)))
                     .child(format!("{label}{suffix}"))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        if let Some(detail) = &mut app.detail {
+                        if let Some(detail) = app.overlays.detail_mut() {
                             detail.table.sort_by(by);
                             cx.notify();
                         }
@@ -241,7 +241,7 @@ fn process(
             )
         })
         .on_click(cx.listener(move |app, _, _, cx| {
-            if let Some(detail) = &mut app.detail {
+            if let Some(detail) = app.overlays.detail_mut() {
                 detail.table.toggle(id);
                 cx.notify();
             }

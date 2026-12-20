@@ -16,7 +16,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{Colors, dp, palette, row};
+use super::{Colors, dp, palette, row, theme};
 use crate::app::Fleetop;
 
 /// The open settings page and the editor it keeps across renders.
@@ -27,73 +27,93 @@ pub(crate) struct SettingsPanel {
     template: Entity<InputState>,
     _template_events: Subscription,
     recorder: FocusHandle,
-    pub(crate) recording: bool,
+    recording: bool,
     record_error: Option<&'static str>,
     _recorder_blur: Subscription,
 }
 
+impl SettingsPanel {
+    /// Focus and blur listeners belong to `window`, so another window needs a new panel.
+    fn open(app: &Fleetop, window: &mut Window, cx: &mut Context<Fleetop>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let template = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(terminal::EXAMPLE)
+                .default_value(app.layout.terminal.template.clone())
+        });
+        let events = cx.subscribe(&template, |app, input, event: &InputEvent, cx| {
+            match event {
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    let template = input.read(cx).value();
+                    app.save_template(&template, cx);
+                }
+                // Validation follows the text as it is typed.
+                InputEvent::Change => cx.notify(),
+                InputEvent::Focus => {}
+            }
+        });
+        let recorder = cx.focus_handle();
+        let blur = cx.on_blur(&recorder, window, |app, _, cx| app.stop_recording(cx));
+        Self {
+            focus,
+            picker: appearance::Picker::default(),
+            preview: None,
+            template,
+            _template_events: events,
+            recorder,
+            recording: false,
+            record_error: None,
+            _recorder_blur: blur,
+        }
+    }
+
+    /// Whether the next keys become the shortcut instead of doing anything else.
+    pub(crate) fn recording(&self) -> bool {
+        self.recording
+    }
+}
+
 impl Fleetop {
     pub(crate) fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_picker(false, window, cx);
-        if let Some(panel) = self.settings.take() {
-            let template = panel.template.read(cx).value();
-            self.save_template(&template, cx);
-            if panel.recording {
-                self.sync_hotkey();
-            }
+        if self.settings.is_some() {
+            self.close_picker(false, window, cx);
+            self.finish_settings(cx);
+            self.settings = None;
             // Esc only reaches the app through a focused element.
-            if let Some(detail) = &self.detail {
+            if let Some(detail) = self.overlays.detail() {
                 window.focus(&detail.focus, cx);
             }
         } else {
             self.updates.update(cx, |updates, cx| updates.refresh(cx));
-            let focus = cx.focus_handle();
-            window.focus(&focus, cx);
-            let template = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(terminal::EXAMPLE)
-                    .default_value(self.layout.terminal.template.clone())
-            });
-            let events = cx.subscribe(&template, |app, input, event: &InputEvent, cx| {
-                match event {
-                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
-                        let template = input.read(cx).value();
-                        app.save_template(&template, cx);
-                    }
-                    // Validation follows the text as it is typed.
-                    InputEvent::Change => cx.notify(),
-                    InputEvent::Focus => {}
-                }
-            });
-            let recorder = cx.focus_handle();
-            let blur = Self::recorder_blur(&recorder, window, cx);
-            self.settings = Some(SettingsPanel {
-                focus,
-                picker: appearance::Picker::default(),
-                preview: None,
-                template,
-                _template_events: events,
-                recorder,
-                recording: false,
-                record_error: None,
-                _recorder_blur: blur,
-            });
+            self.settings = Some(SettingsPanel::open(self, window, cx));
         }
         cx.notify();
     }
 
-    fn recorder_blur(
-        recorder: &FocusHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Subscription {
-        cx.on_blur(recorder, window, |app, _, cx| app.stop_recording(cx))
+    /// Ends what losing the focus would end.
+    fn finish_settings(&mut self, cx: &mut Context<Self>) {
+        self.stop_recording(cx);
+        if let Some(panel) = &self.settings {
+            let template = panel.template.read(cx).value();
+            self.save_template(&template, cx);
+        }
     }
 
-    /// Blur listeners belong to a window, and hiding to the tray replaces it.
-    pub(crate) fn watch_recorder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The window is about to hide or close, which drops focus without a blur.
+    pub(crate) fn suspend_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_settings(cx);
         if let Some(panel) = &mut self.settings {
-            panel._recorder_blur = Self::recorder_blur(&panel.recorder, window, cx);
+            panel.picker.close(false);
+        }
+        // Ends a preview at once: a hidden window draws no frames to fade it out.
+        theme::restyle(&self.layout, window, cx);
+    }
+
+    /// A new window replaced the one that the panel was opened in.
+    pub(crate) fn reopen_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() {
+            self.settings = Some(SettingsPanel::open(self, window, cx));
         }
     }
 

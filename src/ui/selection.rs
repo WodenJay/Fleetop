@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{dashboard::visible_cards, dp, palette, row};
+use super::{dp, palette, row};
 
 const FLASH: Duration = Duration::from_millis(1400);
 
@@ -85,8 +85,9 @@ impl Fleetop {
         if modifiers.secondary(cx) {
             self.selection.toggle(alias);
         } else if modifiers.shift {
-            let query = self.query(cx);
-            let visible = visible_cards(self.sessions.sections(), &self.layout, &query);
+            let visible = self
+                .filter(cx)
+                .visible(self.sessions.sections(), &self.layout);
             self.selection.extend(&visible, alias);
         } else {
             return false;
@@ -96,8 +97,9 @@ impl Fleetop {
     }
 
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
-        let query = self.query(cx);
-        let visible = visible_cards(self.sessions.sections(), &self.layout, &query);
+        let visible = self
+            .filter(cx)
+            .visible(self.sessions.sections(), &self.layout);
         self.selection
             .aliases
             .extend(visible.into_iter().map(str::to_owned));
@@ -107,9 +109,7 @@ impl Fleetop {
     fn copy_available_gpus(&mut self, cx: &mut Context<Self>) {
         let selected = self
             .sessions
-            .sections()
-            .iter()
-            .flat_map(|s| &s.hosts)
+            .hosts()
             .filter(|host| self.selection.contains(&host.alias));
         let text = available_gpus(selected);
         self.selection.copied = Some((text.is_some(), Instant::now()));

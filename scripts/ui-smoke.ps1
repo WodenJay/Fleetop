@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|tile|drag|search|notes|select runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario tray|tile|drag|search|notes|draft|select runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','tile','drag','search','notes','select')][string]$Scenario
+    [ValidateSet('tray','tile','drag','search','notes','draft','select')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
@@ -240,6 +240,23 @@ function Test-Interaction($process) {
                 if ($saved.text -ne $expected) { throw "Unexpected note after key ${key}: $($saved.text)" }
             }
         }
+        'draft' {
+            # Only offline lab-12 is shown. It recovers into a collapsed group during the edit.
+            if ($Mode -eq 'overview') { $x = 166; $y = 262 } else { $x = 230; $y = 281 }
+            $null = Move-Pointer $x $y
+            Click $x $y
+            Capture editing
+            if ((Changes before editing 40 310 300 120) -lt 50) { throw 'Note editor did not open' }
+            Send-Input $window 0x102 ([int][char]'X') 1
+            Copy-Item "$root\lab-01.sample" "$root\lab-12.sample"
+            # Hosts reconnect every 30 seconds.
+            for ($i = 0; $i -lt 35 -and !$saved; $i++) {
+                Wait-Frames $window 1000
+                $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-12'
+            }
+            Capture recovered
+            if ($saved.text -ne 'X') { throw "Draft was lost with its card: $($saved.text)" }
+        }
         'select' {
             # Corner checkboxes appear on hover, then on every card once one is checked.
             # Overview picks lab-04 in the first row. Cards picks lab-03 below lab-02.
@@ -299,7 +316,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
             mode = $Mode.ToLowerInvariant(); theme = $theme; scale = $scale
             groups = @(@{name='Training'; aliases=$aliases[0..7]}, @{name='Research'; aliases=$aliases[8..11]})
             hidden = @('lab-08'); names = @{'lab-03'='long-training-node-03'}
-            notes = $notes
+            notes = $notes; collapsed = @(if ($Scenario -eq 'draft') { 'Training','Research' })
         } | ConvertTo-Json -Depth 5 | Set-Content "$root\Fleetop\layout.json" -Encoding ASCII
         $p = [Diagnostics.Process]::Start($start)
         try {

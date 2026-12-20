@@ -46,8 +46,8 @@ pub(super) fn card(
     let p = palette(cx);
     let alias = host.alias.clone();
     let bounds = app
-        .detail
-        .as_ref()
+        .overlays
+        .detail()
         .filter(|d| d.alias == alias)
         .map(|d| d.origin.clone())
         .unwrap_or_default();
@@ -100,9 +100,7 @@ pub(super) fn card(
                 &key,
                 e.position,
                 grab.get(),
-                draggable
-                    && e.button == MouseButton::Left
-                    && app.search.read(cx).value().is_empty(),
+                draggable && e.button == MouseButton::Left && !app.filter(cx).active(),
                 &app.selection,
                 app.sessions.sections(),
             );

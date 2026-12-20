@@ -14,18 +14,12 @@ use gpui_kit::{
 use std::time::{Duration, Instant};
 use time::{OffsetDateTime, UtcOffset};
 
-pub(crate) struct Editor {
-    alias: String,
+pub(super) struct Editor {
+    pub(super) alias: String,
     input: Entity<TextareaState>,
 }
 
 impl Fleetop {
-    pub(super) fn editing_note(&self, alias: &str) -> bool {
-        self.note_editor
-            .as_ref()
-            .is_some_and(|editor| editor.alias == alias)
-    }
-
     pub(super) fn edit_note(&mut self, alias: &str, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
@@ -51,7 +45,7 @@ impl Fleetop {
             }
         })
         .detach();
-        self.note_editor = Some(Editor {
+        self.overlays.edit(Editor {
             alias: alias.into(),
             input,
         });
@@ -59,11 +53,15 @@ impl Fleetop {
     }
 
     fn finish_note(&mut self, cx: &mut Context<Self>) {
-        if let Some(editor) = self.note_editor.take() {
-            let text = editor.input.read(cx).value();
-            self.save_note(&editor.alias, &text, cx);
+        if let Some(editor) = self.overlays.take_editor() {
+            self.save_draft(editor, cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn save_draft(&mut self, editor: Editor, cx: &mut Context<Self>) {
+        let text = editor.input.read(cx).value();
+        self.save_note(&editor.alias, &text, cx);
     }
 
     pub(super) fn save_note(&mut self, alias: &str, text: &str, cx: &mut Context<Self>) {
@@ -223,11 +221,7 @@ pub(super) fn button(
             )
             .tooltip("Add note")
     };
-    // Detail overlays the dashboard; only mount the editor on the foreground trigger.
-    if let Some(editor) = &app.note_editor
-        && editor.alias == alias
-        && in_detail == app.detail.is_some()
-    {
+    if let Some(editor) = app.overlays.editor_at(alias, in_detail) {
         let view = cx.weak_entity();
         let host = alias.to_owned();
         return Popover::new("note-editor")
@@ -288,7 +282,7 @@ pub(super) fn button(
                                 .xsmall()
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     cx.stop_propagation();
-                                    app.note_editor = None;
+                                    app.overlays.take_editor();
                                     app.save_note(&host, "", cx);
                                 })),
                         )

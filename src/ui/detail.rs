@@ -34,19 +34,19 @@ impl Fleetop {
         }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.detail = Some(Detail {
+        self.overlays.set_detail(Some(Detail {
             alias,
             origin,
             focus,
             started: Instant::now(),
             closing: false,
             table: Default::default(),
-        });
+        }));
         cx.notify();
     }
 
     pub(super) fn close_detail(&mut self, cx: &mut Context<Self>) {
-        if let Some(detail) = &mut self.detail
+        if let Some(detail) = self.overlays.detail_mut()
             && !detail.closing
         {
             detail.closing = true;
@@ -62,7 +62,7 @@ impl Fleetop {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let p = palette(cx);
-        let detail = self.detail.as_ref()?;
+        let detail = self.overlays.detail()?;
         let elapsed = detail.started.elapsed().as_secs_f32();
         let closing = detail.closing;
         let current = self.sessions.sections().iter().find_map(|section| {
@@ -73,7 +73,7 @@ impl Fleetop {
                 .map(|host| (section, host))
         });
         let Some((section, host)) = current.filter(|_| !closing || elapsed < 0.34) else {
-            self.detail = None;
+            self.overlays.set_detail(None);
             return None;
         };
         let content_width = (width - 56.).min(1444.);

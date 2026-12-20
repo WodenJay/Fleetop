@@ -140,7 +140,7 @@ impl Fleetop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let searching = !self.search.read(cx).value().is_empty();
+        let searching = self.filter(cx).active();
         if searching || !window.is_window_active() {
             self.finish_drag(false, cx);
         }

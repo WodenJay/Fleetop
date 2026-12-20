@@ -53,7 +53,7 @@ impl Picker {
         self.highlighted.map_or(saved, |i| Appearance::ALL[i])
     }
 
-    fn close(&mut self, confirm: bool) -> Option<Appearance> {
+    pub(super) fn close(&mut self, confirm: bool) -> Option<Appearance> {
         let i = self.highlighted.take()?;
         confirm.then_some(Appearance::ALL[i])
     }

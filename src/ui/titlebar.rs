@@ -117,7 +117,7 @@ impl Fleetop {
     }
 
     pub(super) fn tile_summary(&self, tile: f32, cx: &Context<Self>) -> impl IntoElement {
-        let counts = crate::app::totals(self.sessions.sections());
+        let counts = crate::app::totals(self.sessions.hosts());
         row()
             .id("tile-summary")
             .flex_shrink_0()
@@ -178,7 +178,7 @@ impl Fleetop {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let p = palette(cx);
-        let totals = crate::app::totals(self.sessions.sections());
+        let totals = crate::app::totals(self.sessions.hosts());
         let live = totals.online > 0;
         let inline = self.bar_height(width) == BAR;
         let labels = width >= 760.;
@@ -324,7 +324,7 @@ impl Fleetop {
                         .anchor(Anchor::TopRight),
                 )
             })
-            .when(!settings && self.detail.is_none(), |bar| {
+            .when(!settings && self.overlays.detail().is_none(), |bar| {
                 bar.child(
                     Button::new("tile")
                         .ghost()
@@ -337,12 +337,7 @@ impl Fleetop {
             .child(gear);
         let bar = TitleBar::new()
             // Linux's custom close button bypasses the native close request.
-            .on_close_window(cx.listener(|app, _, window, cx| {
-                app.closing(window, cx);
-                if !app.keep_hidden(window, cx) {
-                    window.remove_window();
-                }
-            }))
+            .on_close_window(cx.listener(|app, _, window, cx| app.hide(window, cx)))
             .h(dp(BAR))
             .bg(if self.staged(window) {
                 // The stage fills the bar, to round it with its own corners.

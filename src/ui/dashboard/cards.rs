@@ -90,7 +90,7 @@ impl Cards {
         let key = height_key(host, width, app.layout.mode, subtitle);
         let entity = cx.entity();
         let alias = host.alias.clone();
-        let detail = app.detail.as_ref().is_some_and(|d| d.alias == alias);
+        let detail = app.overlays.detail().is_some_and(|d| d.alias == alias);
         let slot = canvas(
             move |bounds, window, cx| {
                 if !detail && !window.content_mask().bounds.intersects(&bounds) {

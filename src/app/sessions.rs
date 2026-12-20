@@ -39,6 +39,10 @@ impl<T> Sessions<T> {
         &self.sections
     }
 
+    pub(crate) fn hosts(&self) -> impl Iterator<Item = &Snapshot> {
+        self.sections.iter().flat_map(|s| &s.hosts)
+    }
+
     pub(crate) fn alert_armed(&self, alias: &str) -> bool {
         self.alerts.contains_key(alias)
     }
@@ -112,9 +116,7 @@ impl<T> Sessions<T> {
     }
 
     fn retryable(&self) -> impl Iterator<Item = &Snapshot> {
-        self.sections
-            .iter()
-            .flat_map(|s| &s.hosts)
+        self.hosts()
             .filter(|h| h.failure.as_ref().is_some_and(|f| f.can_retry_now()))
     }
 

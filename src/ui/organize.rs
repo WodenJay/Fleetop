@@ -46,8 +46,7 @@ pub(super) fn actions(
     };
     let hover_only = !in_detail
         && app.layout.mode == crate::settings::Mode::Overview
-        && app.menu_host.as_deref() != Some(alias)
-        && !app.editing_note(alias);
+        && !app.overlays.holds_actions(alias);
     let hide_until_card_hover =
         |row: Div| row.invisible().group_hover("host-card", |s| s.visible());
     let gap = dp(if in_detail { 6. } else { 2. });
@@ -81,11 +80,7 @@ pub(super) fn actions(
                 .anchor(Anchor::TopRight)
                 .on_open_change(move |open, _, cx| {
                     let _ = view.update(cx, |app, cx| {
-                        if *open {
-                            app.menu_host = Some(host.clone());
-                        } else if app.menu_host.as_ref() == Some(&host) {
-                            app.menu_host = None;
-                        }
+                        app.overlays.set_menu(&host, *open);
                         cx.notify();
                     });
                 }),

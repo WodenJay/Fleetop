@@ -1,10 +1,12 @@
 mod chart;
 mod dashboard;
-pub(crate) mod detail;
+mod detail;
+mod filter;
 mod metrics;
 pub(crate) mod motion;
-pub(crate) mod notes;
+mod notes;
 mod organize;
+pub(crate) mod overlays;
 pub(crate) mod selection;
 pub(crate) mod settings;
 mod shortcuts;
@@ -19,6 +21,7 @@ use crate::{
 };
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
+use filter::Filter;
 use theme::{Colors, dp, palette, scale};
 
 const MONO: &str = if cfg!(target_os = "windows") {
@@ -125,8 +128,8 @@ impl Fleetop {
         self.motion.tile.is_some()
     }
 
-    fn query(&self, cx: &App) -> String {
-        self.search.read(cx).value().trim().to_lowercase()
+    fn filter(&self, cx: &App) -> Filter {
+        Filter::new(&self.search.read(cx).value())
     }
 
     fn toggle_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -202,7 +205,7 @@ impl Render for Fleetop {
         } else {
             self.motion.fold.take_if(|f| !f.held(&self.motion.reorder));
         }
-        let hosts = || self.sessions.sections().iter().flat_map(|s| &s.hosts);
+        let hosts = || self.sessions.hosts();
         self.motion.users = metrics::UserColors::new(hosts());
         for host in hosts() {
             if self.motion.update(host, now) {
@@ -211,17 +214,10 @@ impl Render for Fleetop {
         }
         // Breakpoints and content widths are in dp, so Large reflows like a narrower window.
         let width = f32::from(self.content_size(window).width) / scale(window);
-        let query = self.query(cx);
-        if let Some(detail) = &self.detail
-            && detail.closing
-            && !dashboard::card_visible(
-                self.sessions.sections(),
-                &self.layout,
-                &query,
-                &detail.alias,
-            )
-        {
-            self.detail = None;
+        let filter = self.filter(cx);
+        let shows = |alias: &str| filter.shows(self.sessions.sections(), &self.layout, alias);
+        if let Some(editor) = self.overlays.retain(shows) {
+            self.save_draft(editor, cx);
         }
         self.reorder_frame(width, window, cx);
         let layer = self.detail_layer(width, window, cx);
@@ -257,7 +253,7 @@ impl Render for Fleetop {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.dashboard(width, &query, tile, window, cx))
+                    .child(self.dashboard(width, &filter, tile, window, cx))
                     .children(self.selection_bar(cx))
                     .children(layer)
                     .children(self.settings_layer(cx).map(|layer| {

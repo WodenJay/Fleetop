@@ -12,13 +12,14 @@ use gpui_kit::{
 
 use super::{
     dp,
+    filter::Filter,
     metrics::{segment, track},
     palette, row,
 };
 use crate::{
     app::Fleetop,
     model::Snapshot,
-    settings::{Layout, PINNED, Section, UNREACHABLE},
+    settings::{PINNED, Section, UNREACHABLE},
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -65,56 +66,6 @@ impl Fold {
     }
 }
 
-fn filtered<'a>(section: &'a Section, layout: &Layout, query: &str) -> (bool, Vec<&'a Snapshot>) {
-    if query.is_empty() {
-        return (section.collapsed, section.hosts.iter().collect());
-    }
-    let contains = |value: &str| value.to_lowercase().contains(query);
-    let hosts = section
-        .hosts
-        .iter()
-        .filter(|host| {
-            contains(&host.alias)
-                || contains(layout.display_name(&host.alias))
-                || host.processes.iter().flatten().any(|job| {
-                    job.user.as_deref().is_some_and(contains)
-                        || job.command.as_deref().is_some_and(contains)
-                })
-                || host.gpus.iter().any(|gpu| {
-                    contains(&gpu.model)
-                        || gpu.allocations.iter().flatten().any(|a| contains(&a.user))
-                })
-                || (query == "you" && host.gpus_used_by_login() > 0)
-        })
-        .collect();
-    (false, hosts)
-}
-
-pub(super) fn card_visible(
-    sections: &[Section],
-    layout: &Layout,
-    query: &str,
-    alias: &str,
-) -> bool {
-    visible_cards(sections, layout, query).contains(&alias)
-}
-
-/// Aliases of the cards the dashboard shows, in display order.
-pub(super) fn visible_cards<'a>(
-    sections: &'a [Section],
-    layout: &Layout,
-    query: &str,
-) -> Vec<&'a str> {
-    sections
-        .iter()
-        .flat_map(|section| {
-            let (collapsed, hosts) = filtered(section, layout, query);
-            if collapsed { vec![] } else { hosts }
-        })
-        .map(|host| host.alias.as_str())
-        .collect()
-}
-
 fn find_host<'a>(sections: &'a [Section], alias: &str) -> Option<&'a Snapshot> {
     sections
         .iter()
@@ -145,7 +96,7 @@ impl Fleetop {
     pub(super) fn dashboard(
         &self,
         width: f32,
-        query: &str,
+        filter: &Filter,
         tile_progress: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -239,12 +190,12 @@ impl Fleetop {
             }))
             .children(self.layout.error.clone());
         let show_empty_groups =
-            query.is_empty() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
+            !filter.active() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
         let columns = ((cards_width + 8.) / (194. + 8.)).floor().max(1.) as u16;
         let mut cards = cards::Cards::new(cards_width, columns, self);
         let mut found = false;
         for (index, section) in self.sessions.sections().iter().enumerate() {
-            let (collapsed, mut hosts) = filtered(section, &self.layout, query);
+            let (collapsed, mut hosts) = filter.section(section, &self.layout);
             let collapsed = collapsed && !reorder.expanded(&section.name);
             reorder.preview(section, &mut hosts, self.sessions.sections());
             if hosts.is_empty()
@@ -259,7 +210,7 @@ impl Fleetop {
                 .motion
                 .fold
                 .as_ref()
-                .filter(|f| query.is_empty() && f.group == group);
+                .filter(|f| !filter.active() && f.group == group);
             let height = fold.map(|f| f.height.clone()).unwrap_or_default();
             let measure = height.clone();
             let fraction = fold.map(|f| f.fraction(collapsed));
@@ -270,7 +221,7 @@ impl Fleetop {
                 IconName::ChevronDown
             };
             let crate::app::Totals { devices, free, .. } =
-                crate::app::host_totals(hosts.iter().copied());
+                crate::app::totals(hosts.iter().copied());
             let header = row()
                 .id(("section", index))
                 .gap(dp(8.))
@@ -280,7 +231,7 @@ impl Fleetop {
                 .text_size(dp(12.))
                 .text_color(rgb(p.secondary))
                 .font_weight(FontWeight::SEMIBOLD)
-                .when(query.is_empty(), |header| {
+                .when(!filter.active(), |header| {
                     header
                         .cursor_pointer()
                         .hover(move |h| h.text_color(rgb(p.text)))
@@ -404,74 +355,5 @@ impl Fleetop {
                         c.child(div().text_color(rgb(p.muted)).child("No matching hosts"))
                     }),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::filtered;
-
-    #[test]
-    fn return_target_follows_recovery_and_live_search_results() {
-        let mut layout = crate::settings::Layout::default();
-        layout.toggle("Lab");
-        layout.place("titan", "Lab", None);
-        let mut host = crate::test_support::section().hosts.pop().unwrap();
-        host.fail("offline".into());
-        let sections = layout.regroup(vec![host]);
-        assert!(super::card_visible(&sections, &layout, "", "titan"));
-        let mut sections = layout.regroup(crate::test_support::section().hosts);
-        assert!(!super::card_visible(&sections, &layout, "", "titan"));
-        assert!(super::card_visible(&sections, &layout, "--output", "titan"));
-        sections[1].hosts[0].processes = None;
-        assert!(!super::card_visible(
-            &sections, &layout, "--output", "titan"
-        ));
-        assert!(sections[1].collapsed);
-    }
-
-    #[test]
-    fn search_follows_renames_without_regrouping() {
-        let mut layout = crate::settings::Layout::default();
-        let sections = layout.regroup(crate::test_support::section().hosts);
-        let matches =
-            |layout: &super::Layout| super::card_visible(&sections, layout, "studio", "titan");
-        assert!(!matches(&layout));
-        layout.rename("titan", "Studio");
-        assert!(matches(&layout));
-        layout.rename("titan", "");
-        assert!(!matches(&layout));
-    }
-
-    #[test]
-    fn filtering_reveals_jobs_without_changing_order_or_collapse() {
-        let mut section = crate::test_support::section();
-        section.collapsed = true;
-        let mut layout = crate::settings::Layout::default();
-        layout.rename("titan", "Studio");
-        for query in ["titan", "studio", "ehansen", "--output /home/ehansen"] {
-            let (collapsed, hosts) = filtered(&section, &layout, query);
-            assert!(!collapsed);
-            assert_eq!(hosts.len(), 1);
-            assert_eq!(hosts[0].alias, "titan");
-        }
-        for query in ["you", "lee", "a100"] {
-            assert_eq!(filtered(&section, &layout, query).1.len(), 1);
-        }
-        section.hosts[1].ssh_user = "visitor".into();
-        section.hosts[1].logged_in = Some(vec!["admin".into()]);
-        for query in ["visitor", "admin"] {
-            assert!(filtered(&section, &layout, query).1.is_empty());
-        }
-        section.hosts[1].processes = None;
-        assert!(
-            filtered(&section, &layout, "--output /home/ehansen")
-                .1
-                .is_empty()
-        );
-        let (collapsed, hosts) = filtered(&section, &layout, "");
-        assert!(collapsed);
-        assert_eq!(hosts[0].alias, "lab-a100-01");
-        assert_eq!(hosts[1].alias, "titan");
     }
 }

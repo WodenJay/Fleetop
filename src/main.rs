@@ -17,9 +17,7 @@ mod tray;
 mod ui;
 mod update;
 
-use gpui_kit::{
-    AppContext, Bounds, DisplayId, TaskExt, WindowBounds, WindowOptions, component::TitleBar,
-};
+use gpui_kit::{AppContext, TaskExt};
 
 // Set only by the debug UI harness, before any background work starts.
 static UI_SMOKE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -80,10 +78,8 @@ fn main() {
                 .or_else(dirs::config_dir)
                 .map(|dir| dir.join("Fleetop/layout.json"));
             let layout = settings::Layout::open(path);
-            let options = window_options(&layout, None, cx);
-            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_window_title("Fleetop");
-                park(window);
+            let options = app::window::options(&layout, None, cx);
+            let opening = app::window::open(options, cx, move |window, cx| {
                 cx.new(|cx| app::Fleetop::new(layout, window, cx))
             });
             cx.spawn(async move |cx| {
@@ -103,74 +99,4 @@ fn main() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
-}
-
-/// Moves a UI harness window off every display before it first shows, so it never
-/// covers the desktop or meets the real pointer. GPUI replaces off-display launch
-/// bounds, so this runs after creation. The harness drives it by window messages.
-fn park(window: &gpui_kit::Window) {
-    #[cfg(windows)]
-    if UI_SMOKE.get().is_some() {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, SM_XVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowPos,
-        };
-        let handle = HasWindowHandle::window_handle(window).expect("UI smoke window handle");
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            unreachable!("Windows window handle");
-        };
-        // SAFETY: plain Win32 calls on this live window.
-        unsafe {
-            let x = GetSystemMetrics(SM_XVIRTUALSCREEN) - 8000;
-            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-            SetWindowPos(
-                handle.hwnd.get() as _,
-                std::ptr::null_mut(),
-                x,
-                0,
-                0,
-                0,
-                flags,
-            );
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = window;
-}
-
-fn launch_bounds(
-    layout: &settings::Layout,
-    last: Option<WindowBounds>,
-    cx: &gpui_kit::App,
-) -> (Option<DisplayId>, WindowBounds) {
-    layout.launch_bounds(
-        last,
-        cx.displays().iter().map(|d| (d.id(), d.bounds())),
-        |size| Bounds::centered(None, size, cx),
-    )
-}
-
-fn window_options(
-    layout: &settings::Layout,
-    last: Option<WindowBounds>,
-    cx: &gpui_kit::App,
-) -> WindowOptions {
-    let (display_id, bounds) = launch_bounds(layout, last, cx);
-    WindowOptions {
-        // The UI harness must not take the foreground from the desktop.
-        focus: UI_SMOKE.get().is_none(),
-        window_bounds: Some(bounds),
-        display_id,
-        // No window_min_size: a tile may be resized freely.
-        app_id: Some("fleetop".into()),
-        #[cfg(target_os = "linux")]
-        icon: Some(
-            image::load_from_memory(include_bytes!("../docs/assets/icon.png"))
-                .expect("decode Fleetop window icon")
-                .into_rgba8()
-                .into(),
-        ),
-        ..TitleBar::window_options()
-    }
 }

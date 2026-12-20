@@ -1,3 +1,4 @@
+use super::settings::SettingsPanel;
 use crate::{app::Fleetop, settings::Mode};
 use gpui_kit::{
     Context, Focusable, KeyDownEvent, Keystroke, Modifiers, Subscription, Window,
@@ -90,11 +91,11 @@ impl Fleetop {
     ) -> Shortcut {
         KeyState {
             dialog: window.has_active_dialog(cx),
-            recording: self.settings.as_ref().is_some_and(|panel| panel.recording),
-            note: self.note_editor.is_some(),
+            recording: self.settings.as_ref().is_some_and(SettingsPanel::recording),
+            note: self.overlays.editing(),
             picker: self.picker_open(),
             settings: self.settings.is_some(),
-            detail: self.detail.is_some(),
+            detail: self.overlays.detail().is_some(),
             dragging: self.motion.reorder.dragging(),
             tile: self.layout.tile,
             selected: !self.selection.is_empty(),
@@ -117,14 +118,14 @@ impl Fleetop {
                 return;
             }
             let Some(app) = view.upgrade() else { return };
-            if window.window_handle() != app.read(cx).window {
+            if !app.read(cx).main.is(window) {
                 return;
             }
             app.update(cx, |app, cx| {
                 match app.shortcut(stroke, window, cx) {
                     Shortcut::Pass | Shortcut::Capture(_) => return,
                     Shortcut::CancelNote => {
-                        app.note_editor = None;
+                        app.overlays.take_editor();
                         cx.notify();
                     }
                     Shortcut::ClearSelection => {
