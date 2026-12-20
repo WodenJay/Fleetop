@@ -1,5 +1,6 @@
 use super::{Screen, area, raw};
-use anyhow::{Context, bail};
+use anyhow::bail;
+use global_hotkey::hotkey::Modifiers;
 use gpui_kit::{Bounds, DevicePixels, Size, Window};
 use raw_window_handle::RawWindowHandle;
 use windows_sys::Win32::{
@@ -8,17 +9,19 @@ use windows_sys::Win32::{
         Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute},
         Gdi::{
             ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-            MonitorFromPoint, MonitorFromWindow,
+            MonitorFromPoint,
         },
     },
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+        },
         WindowsAndMessaging::{
             GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetSystemMetrics,
-            GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, LWA_ALPHA,
-            SM_XVIRTUALSCREEN, SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes,
-            SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT,
+            GetWindowLongPtrW, GetWindowRect, LWA_ALPHA, SM_XVIRTUALSCREEN, SW_HIDE, SW_SHOWNA,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
             WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
@@ -39,10 +42,16 @@ impl Native {
 
     /// Makes the window ignore the pointer and never take the focus.
     pub fn make_stage(&self) -> anyhow::Result<()> {
-        self.animate(false);
+        let disabled = 1i32;
         // Only a layered window passes the pointer on to other processes.
         let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
         unsafe {
+            DwmSetWindowAttribute(
+                self.0,
+                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                (&raw const disabled).cast(),
+                size_of::<i32>() as u32,
+            );
             let old = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
             SetWindowLongPtrW(self.0, GWL_EXSTYLE, old | style as isize);
             // Windows gives a window without WS_POPUP a caption, and with it a shadow
@@ -64,30 +73,6 @@ impl Native {
         Ok(())
     }
 
-    /// Whether the system animates showing and hiding this window.
-    pub fn animate(&self, on: bool) {
-        let disabled = i32::from(!on);
-        unsafe {
-            DwmSetWindowAttribute(
-                self.0,
-                DWMWA_TRANSITIONS_FORCEDISABLED as u32,
-                (&raw const disabled).cast(),
-                size_of::<i32>() as u32,
-            );
-        }
-    }
-
-    /// The content area on the desktop.
-    pub fn bounds(&self) -> anyhow::Result<Bounds<DevicePixels>> {
-        let client = self.client().context("read window bounds")?;
-        Ok(area(
-            client.left,
-            client.top,
-            client.right - client.left,
-            client.bottom - client.top,
-        ))
-    }
-
     fn client(&self) -> Option<RECT> {
         let mut client = RECT::default();
         let mut origin = POINT::default();
@@ -102,34 +87,8 @@ impl Native {
         }
     }
 
-    pub fn screen(&self, _: f32) -> anyhow::Result<Screen> {
-        screen(unsafe { MonitorFromWindow(self.0, MONITOR_DEFAULTTONEAREST) })
-    }
-
-    /// Shows the window without focusing it, optionally as a normal window elsewhere.
-    pub fn show(&self, at: Option<Bounds<DevicePixels>>) {
-        let Some(at) = at else {
-            unsafe { ShowWindow(self.0, SW_SHOWNA) };
-            return;
-        };
-        unsafe {
-            if IsZoomed(self.0) != 0 || IsIconic(self.0) != 0 {
-                let mut placement = WINDOWPLACEMENT {
-                    length: size_of::<WINDOWPLACEMENT>() as u32,
-                    ..Default::default()
-                };
-                GetWindowPlacement(self.0, &mut placement);
-                placement.showCmd = SW_SHOWNOACTIVATE as u32;
-                // This already shows the window, so it must not appear at its old place.
-                placement.rcNormalPosition = RECT {
-                    left: at.left().0,
-                    top: at.top().0,
-                    right: at.right().0,
-                    bottom: at.bottom().0,
-                };
-                SetWindowPlacement(self.0, &placement);
-            }
-        }
+    /// Shows the window at `at` without focusing it.
+    pub fn show(&self, at: Bounds<DevicePixels>) {
         self.place(at);
         unsafe { ShowWindow(self.0, SW_SHOWNA) };
     }
@@ -165,12 +124,26 @@ impl Native {
             SetWindowLongPtrW(self.0, GWL_EXSTYLE, style);
             GetSystemMetrics(SM_XVIRTUALSCREEN) - 8000
         };
-        self.show(Some(area(left, 0, size.width.0, size.height.0)));
+        self.show(area(left, 0, size.width.0, size.height.0));
     }
 
     pub fn hide(&self) {
         unsafe { ShowWindow(self.0, SW_HIDE) };
     }
+}
+
+/// Whether all of `modifiers` are down.
+pub fn holds(modifiers: Modifiers) -> bool {
+    // SAFETY: plain Win32 call. The high bit is set while the key is down.
+    let down = |key| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
+    [
+        (Modifiers::CONTROL, down(VK_CONTROL)),
+        (Modifiers::ALT, down(VK_MENU)),
+        (Modifiers::SHIFT, down(VK_SHIFT)),
+        (Modifiers::META, down(VK_LWIN) || down(VK_RWIN)),
+    ]
+    .iter()
+    .all(|&(modifier, down)| down || !modifiers.contains(modifier))
 }
 
 impl Screen {

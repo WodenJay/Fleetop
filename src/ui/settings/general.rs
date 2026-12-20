@@ -45,9 +45,7 @@ pub(super) fn page(view: WeakEntity<Fleetop>, recorder: FocusHandle, hiding: boo
                 )
                 .item(
                     SettingItem::new("Shortcut mode", shortcut_mode(view))
-                        .description(
-                            "Hold to peek shows Fleetop only while you hold the shortcut. Tap to keep it open.",
-                        )
+                        .description("Hold to peek shows Fleetop only while you hold the shortcut.")
                         .disabled(!hiding),
                 ),
         )

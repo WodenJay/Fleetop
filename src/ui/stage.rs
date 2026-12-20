@@ -1,7 +1,7 @@
 use super::palette;
 use crate::{
     app::Fleetop,
-    peek::{RADIUS, SHADOW_BLUR, SHADOW_DROP, Shape},
+    peek::{RADIUS, SHADOW_BLUR, SHADOW_DROP},
 };
 use gpui_kit::{prelude::*, *};
 
@@ -11,14 +11,14 @@ pub struct Stage(pub Entity<Fleetop>);
 impl Render for Stage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stage = div().size_full();
-        let Some((frame, progress)) = self.0.update(cx, |app, _| app.peek.tick()) else {
+        let Some((frame, pose)) = self.0.update(cx, |app, _| app.peek.tick()) else {
             return stage;
         };
         if self.0.read(cx).peek.moving() {
             window.request_animation_frame();
         }
         let size = frame.size();
-        let shape = Shape::at(progress, size);
+        let shape = pose.shape(size);
         let left = frame.inset().x + (size.width - px(shape.width)) / 2.;
         let p = palette(cx);
         let shadow = BoxShadow::new(

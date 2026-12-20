@@ -1,27 +1,25 @@
-//! Hold to peek: the shortcut springs the app out of the top of the screen.
+//! Hold to peek: holding the shortcut springs the app out of the top of the screen.
 //!
-//! The animation plays in a second window, the stage. It is transparent, ignores
-//! the pointer and renders the same live app, so the main window stays an ordinary
-//! one that only takes over once it is pinned.
+//! It plays in a window of its own, the stage. That one is transparent, ignores the
+//! pointer and renders the same live app, so the main window is never touched.
 
 mod gesture;
 mod jelly;
 pub mod native;
 
-use crate::{
-    app::{Fleetop, window},
-    settings::ShortcutMode,
-};
-use gesture::{Gesture, Main, Step};
+use crate::{app::Fleetop, settings::ShortcutMode};
+use gesture::Gesture;
+use global_hotkey::hotkey::Modifiers;
 use gpui_kit::{component::TitleBar, *};
 use jelly::Frame;
-pub use jelly::{RADIUS, SHADOW_BLUR, SHADOW_DROP, Shape};
+pub use jelly::{Pose, RADIUS, SHADOW_BLUR, SHADOW_DROP};
 use native::{Native, Screen};
 use std::time::{Duration, Instant};
 
 pub enum Event {
-    Press(Instant),
-    Release(Instant),
+    Press,
+    /// Any key of the shortcut went up.
+    Release,
     /// The animation may have arrived at its end.
     Settle,
     /// The preferences may have turned peeking on or off.
@@ -35,11 +33,9 @@ pub struct Peek {
     gesture: Gesture,
     stage: Option<(AnyWindowHandle, Native)>,
     frame: Option<Frame>,
-    /// Holds the first frame until the stage covers the main window.
-    paused: bool,
     last_tick: Option<Instant>,
-    /// Pinning moves the main window to the stage. Closing leaves it where it was.
-    place_main: bool,
+    /// Watches the modifier keys while the shortcut is held.
+    watch: Option<Task<()>>,
 }
 
 impl Peek {
@@ -53,22 +49,22 @@ impl Peek {
         self.send(Event::Configure);
     }
 
-    /// The main window closed some other way, which ends the gesture.
-    pub fn reset(&mut self) {
+    /// The shortcut was unregistered, so its release will never arrive.
+    pub fn cancel(&self) {
+        self.send(Event::Release);
+    }
+
+    fn reset(&mut self) {
+        self.watch = None;
         self.gesture = Gesture::default();
     }
 
-    pub fn cancel(&mut self) {
-        self.gesture.cancel();
-        self.send(Event::Settle);
-    }
-
     pub fn moving(&self) -> bool {
-        self.gesture.moving() && !self.paused
+        self.gesture.moving()
     }
 
     /// Advances the animation by the time since the last drawn frame.
-    pub fn tick(&mut self) -> Option<(Frame, f32)> {
+    pub fn tick(&mut self) -> Option<(Frame, Pose)> {
         let frame = self.frame?;
         let now = Instant::now();
         if self.moving() {
@@ -79,12 +75,12 @@ impl Peek {
             }
         }
         self.last_tick = self.moving().then_some(now);
-        Some((frame, self.gesture.progress()))
+        Some((frame, self.gesture.pose()))
     }
 }
 
 impl Fleetop {
-    /// Whether the shortcut peeks and hiding keeps the native window for it.
+    /// Whether the shortcut peeks instead of toggling the main window.
     pub fn peeks(&self) -> bool {
         self.layout.shortcut_mode == ShortcutMode::Hold
             && self.layout.close == crate::settings::CloseAction::Hide
@@ -118,38 +114,22 @@ pub fn start(view: &Entity<Fleetop>, send: impl Fn(Event) + 'static, cx: &mut As
 
 pub async fn handle(event: Event, view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     let result = match event {
-        Event::Press(at) => {
-            let step = cx.update(|cx| {
-                let main = main_state(view, cx);
+        Event::Press => press(view, cx).await,
+        Event::Release => {
+            cx.update(|cx| {
                 view.update(cx, |app, cx| {
+                    app.peek.watch = None;
+                    app.peek.gesture.release();
                     cx.notify();
-                    // Let the main window finish resizing into or out of a tile. A
-                    // hidden one is not drawn, so it would never finish.
-                    if app.resizing() && !app.main.hidden() {
-                        return None;
-                    }
-                    app.peek.gesture.press(main, at)
                 })
             });
-            perform(step, view, cx).await
-        }
-        Event::Release(at) => {
-            let step = cx.update(|cx| {
-                view.update(cx, |app, cx| {
-                    cx.notify();
-                    app.peek.gesture.release(at)
-                })
-            });
-            perform(step, view, cx).await
+            Ok(())
         }
         Event::Settle => {
-            let step = cx.update(|cx| {
-                view.update(cx, |app, cx| {
-                    cx.notify();
-                    app.peek.gesture.settle()
-                })
-            });
-            perform(step, view, cx).await
+            if cx.update(|cx| view.update(cx, |app, _| app.peek.gesture.settle())) {
+                clear_stage(view, cx).await;
+            }
+            Ok(())
         }
         Event::Configure => configure(view, cx).await,
     };
@@ -159,56 +139,44 @@ pub async fn handle(event: Event, view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     }
 }
 
-/// Ends any peek and gives up a kept window, so that the caller can open a fresh one
-/// at its remembered place.
+/// Ends any peek at once.
 pub async fn dismiss(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
-    let hidden = cx.update(|cx| {
-        view.update(cx, |app, _| {
-            app.peek.reset();
-            app.main.abandon()
+    cx.update(|cx| view.update(cx, |app, _| app.peek.reset()));
+    clear_stage(view, cx).await;
+}
+
+async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let reveals = cx.update(|cx| {
+        let main = view.read(cx).main.handle();
+        // The app is already in front of the user.
+        if main
+            .update(cx, |_, window, _| window.is_window_active())
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        view.update(cx, |app, cx| {
+            app.peek.watch = Some(watch(app.hotkey.modifiers(), cx));
+            cx.notify();
+            app.peek.gesture.press()
         })
     });
-    clear_stage(view, cx).await;
-    if let Some(main) = hidden {
-        let _ = main.update(cx, |_, window, _| window.remove_window());
+    if reveals {
+        reveal(view, cx).await?;
     }
+    Ok(())
 }
 
-fn main_state(view: &Entity<Fleetop>, cx: &mut App) -> Main {
-    let app = view.read(cx);
-    if app.main.hidden() {
-        return Main::Hidden;
-    }
-    match app
-        .main
-        .handle()
-        .update(cx, |_, window, _| window.is_window_active())
-    {
-        Ok(true) => Main::Front,
-        Ok(false) => Main::Behind,
-        Err(_) => Main::Hidden,
-    }
-}
-
-async fn perform(
-    step: Option<Step>,
-    view: &Entity<Fleetop>,
-    cx: &mut AsyncApp,
-) -> anyhow::Result<()> {
-    match step {
-        None => Ok(()),
-        Some(Step::Reveal) => reveal(view, cx).await,
-        Some(Step::Cover) => cover(view, cx).await,
-        Some(Step::Land) => land(view, cx).await,
-        Some(Step::Raise) => {
-            window::show(view, cx).await;
-            Ok(())
+/// The system reports only when the main key of a shortcut goes up.
+fn watch(modifiers: Modifiers, cx: &Context<Fleetop>) -> Task<()> {
+    cx.spawn(async move |view, cx| {
+        while native::holds(modifiers) {
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
         }
-        Some(Step::Vanish) => {
-            clear_stage(view, cx).await;
-            Ok(())
-        }
-    }
+        let _ = view.update(cx, |app, _| app.peek.send(Event::Release));
+    })
 }
 
 async fn reveal(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
@@ -216,94 +184,23 @@ async fn reveal(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()>
     let scale = handle.update(cx, |_, window, _| window.scale_factor())?;
     let screen = Screen::at_pointer(scale)?;
     let frame = cx.update(|cx| {
+        let main = view.read(cx).main.handle();
+        // Both windows share their scroll position. A larger peek could not scroll as
+        // far, and would move the main window's content.
+        let open = main.update(cx, |_, window, _| window.viewport_size()).ok();
         view.update(cx, |app, cx| {
-            let (_, bounds) = app.main.launch_bounds(&app.layout, cx);
-            let frame = Frame::peek(screen.work, screen.scale, bounds.get_bounds().size);
+            let size = open.unwrap_or_else(|| {
+                let (_, bounds) = app.main.launch_bounds(&app.layout, cx);
+                bounds.get_bounds().size
+            });
+            let frame = Frame::peek(screen.work, screen.scale, size);
             app.peek.frame = Some(frame);
-            app.peek.place_main = true;
-            app.peek.paused = false;
             app.peek.last_tick = None;
             cx.notify();
             frame
         })
     });
-    stage.show(Some(frame.stage));
-    Ok(())
-}
-
-async fn cover(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
-    let (handle, stage) = stage(view, cx).await?;
-    let main = cx.update(|cx| view.read(cx).main.handle());
-    let closed = main.update(cx, |_, window, cx| {
-        view.update(cx, |app, cx| {
-            // It cannot be hidden, so there is nothing to animate.
-            if window.is_fullscreen() {
-                app.hide(window, cx);
-                return Ok(None);
-            }
-            app.closing(window, cx);
-            Native::of(window).map(|native| Some((native, window.scale_factor())))
-        })
-    })??;
-    let Some((native, scale)) = closed else {
-        return Ok(());
-    };
-    let screen = native.screen(scale)?;
-    let frame = Frame::around(native.bounds()?, screen.scale, screen.work);
-    cx.update(|cx| {
-        view.update(cx, |app, cx| {
-            app.peek.frame = Some(frame);
-            app.peek.place_main = false;
-            app.peek.paused = true;
-            cx.notify();
-        })
-    });
-    stage.show(Some(frame.stage));
-    painted(handle, cx).await;
-    native.animate(false);
-    native.hide();
-    cx.update(|cx| {
-        view.update(cx, |app, cx| {
-            app.main.set_hidden(true);
-            app.peek.paused = false;
-            app.peek.last_tick = None;
-            cx.notify();
-        })
-    });
-    Ok(())
-}
-
-async fn land(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
-    let (main, place) = cx.update(|cx| {
-        let app = view.read(cx);
-        let content = app.peek.frame.map(|frame| frame.content);
-        (app.main.handle(), content.filter(|_| app.peek.place_main))
-    });
-    let Ok(native) = main.update(cx, |_, window, _| Native::of(window)) else {
-        // A fullscreen window was removed instead of hidden.
-        window::show(view, cx).await;
-        clear_stage(view, cx).await;
-        return Ok(());
-    };
-    let native = native?;
-    native.animate(false);
-    native.show(place);
-    cx.update(|cx| {
-        view.update(cx, |app, _| app.main.set_hidden(false));
-        cx.activate(true);
-    });
-    main.update(cx, |_, window, _| {
-        window.refresh();
-        window.activate_window();
-    })?;
-    painted(main, cx).await;
-    if place.is_some() {
-        main.update(cx, |_, window, cx| {
-            view.update(cx, |app, cx| app.main.pin(window, &app.layout, cx));
-        })?;
-    }
-    clear_stage(view, cx).await;
-    native.animate(true);
+    stage.show(frame.stage);
     Ok(())
 }
 
@@ -329,7 +226,7 @@ async fn configure(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<
     }
     let stage = cx.update(|cx| {
         view.update(cx, |app, _| {
-            app.peek.gesture = Gesture::default();
+            app.peek.reset();
             app.peek.frame = None;
             app.peek.stage.take()
         })

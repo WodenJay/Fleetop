@@ -1,8 +1,11 @@
 use super::{Screen, area, raw};
 use anyhow::{Context, bail};
+use global_hotkey::hotkey::Modifiers;
 use gpui_kit::{Bounds, DevicePixels, Window};
 use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSEvent, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior};
+use objc2_app_kit::{
+    NSEvent, NSEventModifierFlags, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::RawWindowHandle;
 
@@ -21,34 +24,16 @@ impl Native {
 
     /// Makes the window ignore the pointer. Its panel never takes the focus.
     pub fn make_stage(&self) -> anyhow::Result<()> {
-        self.animate(false);
+        self.0.setAnimationBehavior(NSWindowAnimationBehavior::None);
         self.0.setIgnoresMouseEvents(true);
         // The stage draws its own; AppKit's would trace an earlier frame.
         self.0.setHasShadow(false);
         Ok(())
     }
 
-    /// Whether the system animates showing and hiding this window.
-    pub fn animate(&self, on: bool) {
-        self.0.setAnimationBehavior(if on {
-            NSWindowAnimationBehavior::Default
-        } else {
-            NSWindowAnimationBehavior::None
-        });
-    }
-
-    /// The content area on the desktop.
-    pub fn bounds(&self) -> anyhow::Result<Bounds<DevicePixels>> {
-        Ok(flip(self.0.frame(), primary_height()?))
-    }
-
-    pub fn screen(&self, _: f32) -> anyhow::Result<Screen> {
-        screen(&*self.0.screen().context("window is off every screen")?)
-    }
-
-    /// Shows the window without focusing it, optionally elsewhere.
-    pub fn show(&self, at: Option<Bounds<DevicePixels>>) {
-        if let (Some(at), Ok(height)) = (at, primary_height()) {
+    /// Shows the window at `at` without focusing it.
+    pub fn show(&self, at: Bounds<DevicePixels>) {
+        if let Ok(height) = primary_height() {
             let size = NSSize::new(at.size.width.0.into(), at.size.height.0.into());
             let origin = NSPoint::new(at.left().0.into(), height - f64::from(at.bottom().0));
             self.0.setFrame_display(NSRect::new(origin, size), true);
@@ -63,6 +48,19 @@ impl Native {
     pub fn hide(&self) {
         self.0.orderOut(None);
     }
+}
+
+/// Whether all of `modifiers` are down.
+pub fn holds(modifiers: Modifiers) -> bool {
+    let down = NSEvent::modifierFlags_class();
+    [
+        (Modifiers::CONTROL, NSEventModifierFlags::Control),
+        (Modifiers::ALT, NSEventModifierFlags::Option),
+        (Modifiers::SHIFT, NSEventModifierFlags::Shift),
+        (Modifiers::META, NSEventModifierFlags::Command),
+    ]
+    .iter()
+    .all(|&(modifier, flag)| down.contains(flag) || !modifiers.contains(modifier))
 }
 
 impl Screen {

@@ -154,6 +154,10 @@ impl Fleetop {
     }
 
     pub(super) fn animate_search(&mut self, window: &mut Window, cx: &Context<Self>) {
+        // The stage never has the focus, so it would fight with an open main window.
+        if self.staged(window) && self.main.open(cx) {
+            return;
+        }
         let focused = self.search.focus_handle(cx).is_focused(window);
         let expanded = search_expanded(focused, &self.search.read(cx).value());
         let target = if expanded { 1. } else { 0. };

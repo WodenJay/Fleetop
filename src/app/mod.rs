@@ -119,7 +119,7 @@ impl Fleetop {
         if mode != self.layout.mode {
             self.overlays.cards_rebuilt();
             self.motion.switched = Some(std::time::Instant::now());
-            let state = self.main.bounds(window);
+            let state = window::state(window);
             if let Some(saved) = self.layout.switch_mode(mode, state)
                 && let Some(display) = window.display(cx)
                 && let Some(target) =

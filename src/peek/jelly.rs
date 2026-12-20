@@ -23,17 +23,69 @@ pub struct Shape {
     pub shadow: f32,
 }
 
-impl Shape {
-    pub fn at(progress: f32, size: Size<Pixels>) -> Self {
-        // Height leads and bounces harder; width follows about 7% later.
-        let tall = spring(progress, BOUNCE + 0.3);
-        let wide = spring(1. - (1. - progress) / 0.93, BOUNCE);
+/// How far the box is open: 0 is closed and 1 is at rest. Springs go past 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub tall: f32,
+    wide: f32,
+    opacity: f32,
+    shadow: f32,
+}
+
+impl Default for Pose {
+    fn default() -> Self {
+        Self::CLOSED
+    }
+}
+
+impl Pose {
+    pub const CLOSED: Self = Self::all(0.);
+    pub const OPEN: Self = Self::all(1.);
+
+    const fn all(share: f32) -> Self {
         Self {
-            width: f32::from(size.width) * (0.22 + 0.78 * wide),
-            height: f32::from(size.height) * tall.max(0.),
-            top: DROP * (tall.clamp(0., 1.) - 1.),
-            opacity: (progress / 0.12).min(1.),
-            shadow: (progress / 0.5).min(1.),
+            tall: share,
+            wide: share,
+            opacity: share,
+            shadow: share,
+        }
+    }
+
+    /// Springs from here to rest.
+    pub fn opening(self, progress: f32) -> Self {
+        if progress >= 1. {
+            return Self::OPEN;
+        }
+        let toward = |from: f32, share: f32| from + (1. - from) * share;
+        Self {
+            // Height leads and bounces harder; width follows about 7% later.
+            tall: toward(self.tall, spring(progress, BOUNCE + 0.3)),
+            wide: toward(self.wide, spring(1. - (1. - progress) / 0.93, BOUNCE)),
+            opacity: toward(self.opacity, (progress / 0.12).min(1.)),
+            shadow: toward(self.shadow, (progress / 0.5).min(1.)),
+        }
+    }
+
+    /// Shrinks from here. A spring played backwards would first wobble in place for
+    /// most of its time, which feels like a delay.
+    pub fn closing(self, progress: f32) -> Self {
+        let left = (1. - progress).powi(2);
+        Self {
+            tall: self.tall * left,
+            wide: self.wide * left,
+            // Fades only once the box is small.
+            opacity: self.opacity * (left / 0.15).min(1.),
+            shadow: self.shadow * left,
+        }
+    }
+
+    pub fn shape(self, size: Size<Pixels>) -> Shape {
+        Shape {
+            width: f32::from(size.width) * (0.22 + 0.78 * self.wide),
+            height: f32::from(size.height) * self.tall.max(0.),
+            top: DROP * (self.tall.clamp(0., 1.) - 1.),
+            opacity: self.opacity,
+            shadow: self.shadow,
         }
     }
 }
@@ -58,7 +110,7 @@ fn spring(t: f32, bounce: f32) -> f32 {
 pub struct Frame {
     /// The transparent native window. It never changes during the animation.
     pub stage: Bounds<DevicePixels>,
-    /// The main window content at rest.
+    /// The app at rest.
     pub content: Bounds<DevicePixels>,
     scale: f32,
 }
@@ -77,22 +129,14 @@ impl Frame {
             work.left() + DevicePixels((work.size.width.0 - size.width.0) / 2),
             work.top() + device(TOP, scale),
         );
-        Self::around(Bounds::new(origin, size), scale, work)
-    }
-
-    pub fn around(content: Bounds<DevicePixels>, scale: f32, work: Bounds<DevicePixels>) -> Self {
+        let content = Bounds::new(origin, size);
         let shadow = device(SHADOW_BLUR * 3., scale);
-        let side = shadow + device_share(content.size.width, 0.03);
-        let above = shadow + device(DROP, scale);
-        let below = shadow + device(SHADOW_DROP, scale) + device_share(content.size.height, 0.13);
-        let mut top = content.top() - above;
-        // The box slides out from behind the screen edge, not from a screen above.
-        if content.top() >= work.top() {
-            top = top.max(work.top());
-        }
+        let side = shadow + device_share(size.width, 0.03);
+        let below = shadow + device(SHADOW_DROP, scale) + device_share(size.height, 0.13);
         Self {
+            // The box slides out from behind the screen edge, not from a screen above.
             stage: Bounds::from_corners(
-                point(content.left() - side, top),
+                point(content.left() - side, work.top()),
                 point(content.right() + side, content.bottom() + below),
             ),
             content,
@@ -138,7 +182,9 @@ mod tests {
             (0.54, [1024.58, 497.03, -0.166, 1., 1.]),
             (1., [1000., 500., 0., 1., 1.]),
         ] {
-            let shape = Shape::at(progress, size(px(1000.), px(500.)));
+            let shape = Pose::CLOSED
+                .opening(progress)
+                .shape(size(px(1000.), px(500.)));
             for (got, want) in [
                 (shape.width, width),
                 (shape.height, height),
@@ -174,11 +220,10 @@ mod tests {
 
     #[test]
     fn the_stage_leaves_room_for_overshoot_and_shadow() {
-        let content = area(400, 300, 1000, 500);
-        let stage = Frame::around(content, 1., area(0, 0, 1920, 1040)).stage;
-        let overshoot = Shape::at(0.31, size(px(1000.), px(500.))).height as i32;
-        assert!(stage.bottom().0 >= 300 + overshoot + 60);
-        assert!(stage.left().0 <= 400 - 12 - 60);
-        assert!(stage.top().0 <= 300 - 28);
+        let window = size(px(1000.), px(500.));
+        let Frame { stage, content, .. } = Frame::peek(area(0, 0, 1920, 1040), 1., window);
+        let overshoot = Pose::CLOSED.opening(0.31).shape(window).height as i32;
+        assert!(stage.bottom().0 >= content.top().0 + overshoot + 60);
+        assert!(stage.left().0 <= content.left().0 - 12 - 60);
     }
 }

@@ -141,7 +141,8 @@ impl Fleetop {
         cx: &mut Context<Self>,
     ) {
         let searching = self.filter(cx).active();
-        if searching || !window.is_window_active() {
+        // The stage is never active, but the main window may be dragging meanwhile.
+        if searching || !(window.is_window_active() || self.staged(window)) {
             self.finish_drag(false, cx);
         }
         let state = &mut self.motion.reorder;

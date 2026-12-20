@@ -1,4 +1,4 @@
-use global_hotkey::hotkey::HotKey;
+use global_hotkey::hotkey::{HotKey, Modifiers};
 use gpui_kit::Keystroke;
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +92,10 @@ impl Registration {
 
     pub fn active(&self) -> bool {
         self.active.is_some()
+    }
+
+    pub fn modifiers(&self) -> Modifiers {
+        self.active.map(|hotkey| hotkey.mods).unwrap_or_default()
     }
 
     /// Whether this session can register shortcuts at all.
@@ -193,7 +197,7 @@ pub fn parse(text: &str) -> Result<HotKey, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use global_hotkey::hotkey::{Code, Modifiers};
+    use global_hotkey::hotkey::Code;
 
     fn stroke(text: &'static str) -> Keystroke {
         Keystroke::parse(text).unwrap()

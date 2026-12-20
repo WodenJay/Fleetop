@@ -123,11 +123,6 @@ struct TileTransition {
 }
 
 impl Fleetop {
-    /// Whether the window is still changing into or out of a tile.
-    pub(crate) fn resizing(&self) -> bool {
-        self.motion.tile.is_some()
-    }
-
     fn filter(&self, cx: &App) -> Filter {
         Filter::new(&self.search.read(cx).value())
     }

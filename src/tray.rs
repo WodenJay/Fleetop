@@ -1,5 +1,4 @@
 use gpui_kit::{AsyncApp, Entity, QuitMode};
-use std::time::Instant;
 use tray_icon::{
     MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem},
@@ -47,10 +46,9 @@ pub async fn run(
     let shortcut = send.clone();
     global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(
         move |event: global_hotkey::GlobalHotKeyEvent| {
-            let now = Instant::now();
             let event = match event.state {
-                global_hotkey::HotKeyState::Pressed => peek::Event::Press(now),
-                global_hotkey::HotKeyState::Released => peek::Event::Release(now),
+                global_hotkey::HotKeyState::Pressed => peek::Event::Press,
+                global_hotkey::HotKeyState::Released => peek::Event::Release,
             };
             let _ = shortcut.try_send(Command::Peek(event));
         },
@@ -96,8 +94,8 @@ pub async fn run(
                 });
                 match event {
                     // Queued before recording or switching to Quit released the shortcut.
-                    peek::Event::Press(_) if !active => {}
-                    peek::Event::Press(_) if !peeks => toggle(&view, cx).await,
+                    peek::Event::Press if !active => {}
+                    peek::Event::Press if !peeks => toggle(&view, cx).await,
                     event => peek::handle(event, &view, cx).await,
                 }
             }

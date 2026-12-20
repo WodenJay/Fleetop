@@ -1,4 +1,5 @@
-//! What GPUI cannot do to its windows: place, show and hide them without focus.
+//! What GPUI cannot do: place, show and hide windows without focus, and tell which
+//! modifier keys are down while another app has the focus.
 //!
 //! Every call may re-enter GPUI through window callbacks, so make them only while
 //! no GPUI context is borrowed, e.g. between the awaits of a foreground task.
@@ -17,7 +18,7 @@ mod x11;
 #[cfg(target_os = "linux")]
 use x11 as platform;
 
-pub use platform::Native;
+pub use platform::{Native, holds};
 
 use gpui_kit::{Bounds, DevicePixels, Window, point, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};

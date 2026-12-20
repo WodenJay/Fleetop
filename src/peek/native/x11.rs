@@ -1,5 +1,6 @@
 use super::{Screen, area, raw};
 use anyhow::{Context, bail};
+use global_hotkey::hotkey::Modifiers;
 use gpui_kit::{Bounds, DevicePixels, Window};
 use raw_window_handle::RawWindowHandle;
 use std::rc::Rc;
@@ -9,8 +10,7 @@ use x11rb::{
         randr::ConnectionExt as _,
         shape::{self, ConnectionExt as _},
         xproto::{
-            AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux, ConnectionExt as _,
-            EventMask, StackMode, UNMAP_NOTIFY_EVENT, UnmapNotifyEvent,
+            AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, KeyButMask, StackMode,
         },
     },
     rust_connection::RustConnection,
@@ -135,63 +135,23 @@ impl Native {
         Ok(())
     }
 
-    /// X11 leaves such animations to the compositor.
-    pub fn animate(&self, _: bool) {}
-
-    /// The content area on the desktop.
-    pub fn bounds(&self) -> anyhow::Result<Bounds<DevicePixels>> {
-        let connection = &self.display.connection;
-        let size = connection.get_geometry(self.window)?.reply()?;
-        let origin = connection
-            .translate_coordinates(self.window, self.display.root, 0, 0)?
-            .reply()?;
-        Ok(area(
-            origin.dst_x.into(),
-            origin.dst_y.into(),
-            size.width.into(),
-            size.height.into(),
-        ))
-    }
-
-    pub fn screen(&self, scale: f32) -> anyhow::Result<Screen> {
-        let center = self.bounds()?.center();
-        self.display.screen(center.x.0, center.y.0, scale)
-    }
-
-    /// Shows the window without focusing it, optionally elsewhere.
-    pub fn show(&self, at: Option<Bounds<DevicePixels>>) {
+    /// Shows the window at `at` without focusing it.
+    pub fn show(&self, at: Bounds<DevicePixels>) {
         if let Err(error) = self.try_show(at) {
             eprintln!("Cannot show X11 window: {error:#}");
         }
     }
 
-    fn try_show(&self, at: Option<Bounds<DevicePixels>>) -> anyhow::Result<()> {
+    fn try_show(&self, at: Bounds<DevicePixels>) -> anyhow::Result<()> {
         let connection = &self.display.connection;
-        if let Some(at) = at {
-            let place = ConfigureWindowAux::new()
-                .x(at.left().0)
-                .y(at.top().0)
-                .width(at.size.width.0 as u32)
-                .height(at.size.height.0 as u32)
-                .stack_mode(StackMode::ABOVE);
-            connection.configure_window(self.window, &place)?;
-        }
+        let place = ConfigureWindowAux::new()
+            .x(at.left().0)
+            .y(at.top().0)
+            .width(at.size.width.0 as u32)
+            .height(at.size.height.0 as u32)
+            .stack_mode(StackMode::ABOVE);
+        connection.configure_window(self.window, &place)?;
         connection.map_window(self.window)?;
-        if let Some(at) = at {
-            // A window manager may place a newly mapped window itself. Static gravity
-            // (10) positions the content instead of the frame around it.
-            let flags = 10 | 0b1111 << 8 | 1 << 12;
-            let data = [
-                flags,
-                at.left().0 as u32,
-                at.top().0 as u32,
-                at.size.width.0 as u32,
-                at.size.height.0 as u32,
-            ];
-            let kind = self.display.atom("_NET_MOVERESIZE_WINDOW")?;
-            self.tell_manager(ClientMessageEvent::new(32, self.window, kind, data))?;
-        }
-        // GPUI activates over another connection, which must see the window mapped.
         connection.sync()?;
         Ok(())
     }
@@ -204,27 +164,28 @@ impl Native {
 
     fn try_hide(&self) -> anyhow::Result<()> {
         self.display.connection.unmap_window(self.window)?;
-        // ICCCM 4.1.4: this is how a client withdraws a managed window.
-        self.tell_manager(UnmapNotifyEvent {
-            response_type: UNMAP_NOTIFY_EVENT,
-            sequence: 0,
-            event: self.display.root,
-            window: self.window,
-            from_configure: false,
-        })?;
         self.display.connection.sync()?;
         Ok(())
     }
+}
 
-    fn tell_manager(&self, event: impl Into<[u8; 32]>) -> anyhow::Result<()> {
-        self.display.connection.send_event(
-            false,
-            self.display.root,
-            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
-            event,
-        )?;
-        Ok(())
-    }
+/// Whether all of `modifiers` are down. If the server does not answer, the release of
+/// the main key still ends the peek.
+pub fn holds(modifiers: Modifiers) -> bool {
+    let down = || {
+        let display = Display::shared()?;
+        let pointer = display.connection.query_pointer(display.root)?.reply()?;
+        anyhow::Ok(pointer.mask)
+    };
+    let Ok(down) = down() else { return true };
+    [
+        (Modifiers::CONTROL, KeyButMask::CONTROL),
+        (Modifiers::ALT, KeyButMask::MOD1),
+        (Modifiers::SHIFT, KeyButMask::SHIFT),
+        (Modifiers::META, KeyButMask::MOD4),
+    ]
+    .iter()
+    .all(|&(modifier, mask)| down.contains(mask) || !modifiers.contains(modifier))
 }
 
 impl Screen {
