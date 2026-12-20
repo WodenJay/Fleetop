@@ -3,6 +3,8 @@ use super::*;
 #[cfg(windows)]
 #[test]
 fn helper_waits_for_exit_and_cleans_up_after_success_or_rollback() -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
     let dir = tempfile::Builder::new()
         .prefix("Fleetop test ' ")
         .tempdir()?;
@@ -11,7 +13,9 @@ fn helper_waits_for_exit_and_cleans_up_after_success_or_rollback() -> Result<()>
     let stub = root.join("stub.exe");
     fs::write(
         &source,
+        // The helper starts Fleetop through the shell, which gives a console app a window.
         r#"
+        #![windows_subsystem = "windows"]
         use std::{env, fs, time::Duration};
         fn main() {
             if env::args().nth(1).is_some() {
@@ -27,9 +31,15 @@ fn helper_waits_for_exit_and_cleans_up_after_success_or_rollback() -> Result<()>
     "#,
     )?;
     assert!(
-        crate::process::spawn(Command::new("rustc").arg(source).arg("-o").arg(&stub))?
-            .wait()?
-            .success()
+        crate::process::spawn(
+            Command::new("rustc")
+                .creation_flags(CREATE_NO_WINDOW)
+                .arg(source)
+                .arg("-o")
+                .arg(&stub)
+        )?
+        .wait()?
+        .success()
     );
     for rollback in [false, true] {
         let target = root.join("Fleetop test.exe");

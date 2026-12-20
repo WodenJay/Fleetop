@@ -109,7 +109,9 @@ mod tests {
     use futures_lite::future::block_on;
 
     fn powershell(script: &str) -> Command {
+        use async_process::windows::CommandExt;
         let mut cmd = Command::new("powershell.exe");
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         cmd.kill_on_drop(true)
             .args(["-NoProfile", "-NonInteractive", "-Command", script]);
         cmd

@@ -1,6 +1,6 @@
 use super::{Screen, area, raw};
 use anyhow::{Context, bail};
-use gpui_kit::{Bounds, DevicePixels, Window};
+use gpui_kit::{Bounds, DevicePixels, Size, Window};
 use raw_window_handle::RawWindowHandle;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
@@ -14,12 +14,12 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         WindowsAndMessaging::{
-            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW,
-            GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, LWA_ALPHA, SW_HIDE, SW_SHOWNA,
-            SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPlacement,
-            SetWindowPos, ShowWindow, WINDOWPLACEMENT, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-            WS_EX_TRANSPARENT, WS_POPUP,
+            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetSystemMetrics,
+            GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, LWA_ALPHA,
+            SM_XVIRTUALSCREEN, SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes,
+            SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT,
+            WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
 };
@@ -154,6 +154,18 @@ impl Native {
                 );
             }
         }
+    }
+
+    /// Shows a UI harness window off every display, without a taskbar button, so it
+    /// never disturbs the desktop. The harness drives it by window messages.
+    pub fn park(&self, size: Size<DevicePixels>) {
+        let left = unsafe {
+            let old = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
+            let style = old & !(WS_EX_APPWINDOW as isize) | WS_EX_NOACTIVATE as isize;
+            SetWindowLongPtrW(self.0, GWL_EXSTYLE, style);
+            GetSystemMetrics(SM_XVIRTUALSCREEN) - 8000
+        };
+        self.show(Some(area(left, 0, size.width.0, size.height.0)));
     }
 
     pub fn hide(&self) {

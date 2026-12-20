@@ -216,11 +216,28 @@ pub fn open(
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<Fleetop> + 'static,
 ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Fleetop>)>> {
-    gpui_kit::open_window(options, cx, move |window, cx| {
+    #[cfg(windows)]
+    let parked = crate::UI_SMOKE
+        .get()
+        .and(options.window_bounds)
+        .map(|bounds| bounds.get_bounds().size);
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
         window.set_window_title("Fleetop");
-        park(window);
         build(window, cx)
-    })
+    });
+    #[cfg(windows)]
+    if let Some(size) = parked {
+        return cx.spawn(async move |cx| {
+            let opened = opening.await?;
+            let (native, size) = opened.0.update(cx, |_, window, _| {
+                let size = size.to_device_pixels(window.scale_factor());
+                Native::of(window).map(|native| (native, size))
+            })??;
+            native.park(size);
+            Ok(opened)
+        });
+    }
+    opening
 }
 
 pub fn options(layout: &Layout, last: Option<WindowBounds>, cx: &App) -> WindowOptions {
@@ -228,6 +245,8 @@ pub fn options(layout: &Layout, last: Option<WindowBounds>, cx: &App) -> WindowO
     WindowOptions {
         // The UI harness must not take the foreground from the desktop.
         focus: crate::UI_SMOKE.get().is_none(),
+        // GPUI shows a window on a display before we can move it, so `open` shows it.
+        show: cfg!(not(windows)) || crate::UI_SMOKE.get().is_none(),
         window_bounds: Some(bounds),
         display_id,
         // No window_min_size: a tile may be resized freely.
@@ -266,40 +285,6 @@ fn state(window: &Window) -> WindowBounds {
     } else {
         state
     }
-}
-
-/// Moves a UI harness window off every display before it first shows, so it never
-/// covers the desktop or meets the real pointer. GPUI replaces off-display launch
-/// bounds, so this runs after creation. The harness drives it by window messages.
-fn park(window: &Window) {
-    #[cfg(windows)]
-    if crate::UI_SMOKE.get().is_some() {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, SM_XVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowPos,
-        };
-        let handle = HasWindowHandle::window_handle(window).expect("UI smoke window handle");
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            unreachable!("Windows window handle");
-        };
-        // SAFETY: plain Win32 calls on this live window.
-        unsafe {
-            let x = GetSystemMetrics(SM_XVIRTUALSCREEN) - 8000;
-            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-            SetWindowPos(
-                handle.hwnd.get() as _,
-                std::ptr::null_mut(),
-                x,
-                0,
-                0,
-                0,
-                flags,
-            );
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = window;
 }
 
 #[cfg(test)]
