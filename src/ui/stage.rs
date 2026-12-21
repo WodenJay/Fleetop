@@ -11,61 +11,71 @@ pub struct Stage(pub Entity<Fleetop>);
 impl Render for Stage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let stage = div().size_full();
-        let Some((frame, pose)) = self.0.update(cx, |app, _| app.peek.tick()) else {
+        let Some((placement, pose)) = self.0.update(cx, |app, cx| app.peek.tick(window, cx)) else {
             return stage;
         };
         if self.0.read(cx).peek.moving() {
             window.request_animation_frame();
         }
-        let size = frame.size();
+        let bounds = placement.bounds;
+        let size = bounds.size;
+        // The spanning stage may have inherited either display's DPI.
+        let zoom = placement.zoom;
+        window.set_rem_size(component::Theme::global(cx).font_size * zoom);
         // Breakpoints are in dp, as in the app.
         let width = f32::from(size.width) / super::scale(window);
         let shape = pose.shape(size);
-        let left = frame.inset().x + (size.width - px(shape.width)) / 2.;
+        let left = bounds.left() + (size.width - px(shape.width)) / 2.;
         let p = palette(cx);
         let shadow = BoxShadow::new(
             px(0.),
-            px(SHADOW_DROP),
+            px(SHADOW_DROP * zoom),
             black().opacity(0.55 * shape.shadow),
         )
-        .blur_radius(px(SHADOW_BLUR));
-        stage.child(
-            div()
-                .absolute()
-                .left(left)
-                .top(frame.inset().y + px(shape.top))
-                .w(px(shape.width))
-                .h(px(shape.height))
-                .opacity(shape.opacity)
-                .rounded(px(RADIUS))
-                .bg(rgb(p.bg))
-                .shadow(vec![shadow])
-                .overflow_hidden()
-                .children(
-                    self.0
-                        .read(cx)
-                        .titlebar_fill(width)
-                        .map(|(height, opacity)| {
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .top_0()
-                                .h(height)
-                                .opacity(opacity)
-                                .rounded_t(px(RADIUS))
-                                .bg(rgb(p.title))
-                        }),
-                )
-                .child(Content {
-                    app: self.0.clone().into_any_element(),
-                    size,
-                }),
-        )
+        .blur_radius(px(SHADOW_BLUR * zoom));
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .top(placement.clip_top)
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .left(left)
+                    .top(bounds.top() - placement.clip_top + px(shape.top * zoom))
+                    .w(px(shape.width))
+                    .h(px(shape.height))
+                    .opacity(shape.opacity)
+                    .rounded(px(RADIUS * zoom))
+                    .bg(rgb(p.bg))
+                    .shadow(vec![shadow])
+                    .overflow_hidden()
+                    .children(
+                        self.0
+                            .read(cx)
+                            .titlebar_fill(width)
+                            .map(|(height, opacity)| {
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top_0()
+                                    .h(height)
+                                    .opacity(opacity)
+                                    .rounded_t(px(RADIUS * zoom))
+                                    .bg(rgb(p.title))
+                            }),
+                    )
+                    .child(Content {
+                        app: self.0.clone().into_any_element(),
+                        size,
+                    }),
+            )
     }
 }
 
-/// The app at its final size, aligned with the top center of its parent.
 struct Content {
     app: AnyElement,
     size: Size<Pixels>,

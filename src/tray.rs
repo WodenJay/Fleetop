@@ -60,18 +60,28 @@ pub async fn run(
         let _ = peeking.try_send(Command::Peek(event));
     };
     peek::start(&view, send_peek, cx);
-    let show = send.clone();
+    let tray_commands = send.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
-        if matches!(
-            event,
-            TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
+        let TrayIconEvent::Click {
+            button,
+            button_state,
+            ..
+        } = event
+        else {
+            return;
+        };
+        let command = match (button, button_state) {
+            (MouseButton::Left, MouseButtonState::Up) => Command::Show,
+            // The offscreen harness must not register a real shortcut.
+            (MouseButton::Middle, state) if crate::UI_SMOKE.get().is_some() => {
+                Command::Peek(match state {
+                    MouseButtonState::Down => peek::Event::Press,
+                    MouseButtonState::Up => peek::Event::Release,
+                })
             }
-        ) {
-            let _ = show.try_send(Command::Show);
-        }
+            _ => return,
+        };
+        let _ = tray_commands.try_send(command);
     }));
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |_| {
         let _ = send.try_send(Command::Exit);
@@ -86,6 +96,9 @@ pub async fn run(
             Command::Show => {
                 peek::dismiss(&view, cx).await;
                 window::show(&view, cx).await;
+            }
+            Command::Peek(event) if crate::UI_SMOKE.get().is_some() => {
+                peek::handle(event, &view, cx).await;
             }
             Command::Peek(event) => {
                 let (active, peeks) = cx.update(|cx| {

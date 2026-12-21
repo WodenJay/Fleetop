@@ -11,6 +11,7 @@ enum Phase {
     Gone,
     /// Springing open, or resting open while the shortcut is held.
     Opening,
+    Handoff,
     Closing,
 }
 
@@ -28,12 +29,13 @@ impl Gesture {
         match self.phase {
             Phase::Gone => Pose::CLOSED,
             Phase::Opening => self.from.opening(self.progress),
+            Phase::Handoff => Pose::moving(self.progress),
             Phase::Closing => self.from.closing(self.progress),
         }
     }
 
     pub fn held(&self) -> bool {
-        self.phase == Phase::Opening
+        matches!(self.phase, Phase::Opening | Phase::Handoff)
     }
 
     /// Whether the animation has yet to reach its end.
@@ -48,6 +50,10 @@ impl Gesture {
             self.start(Phase::Opening);
         }
         gone
+    }
+
+    pub fn start_handoff(&mut self) {
+        self.start(Phase::Handoff);
     }
 
     pub fn release(&mut self) {
@@ -68,7 +74,7 @@ impl Gesture {
         let duration = match self.phase {
             Phase::Gone => return,
             Phase::Opening => OPEN,
-            Phase::Closing => CLOSE,
+            Phase::Handoff | Phase::Closing => CLOSE,
         };
         self.progress = (self.progress + dt.as_secs_f32() / duration).min(1.);
     }
@@ -115,6 +121,42 @@ mod tests {
         assert!(gesture.settle());
         assert!(!gesture.settle());
         assert!(gesture.press());
+    }
+
+    #[test]
+    fn a_visible_main_window_moves_without_springing_open() {
+        let mut gesture = Gesture::default();
+        gesture.press();
+        gesture.start_handoff();
+        assert!(gesture.held());
+        assert_eq!(gesture.pose().travel, 1.);
+        gesture.advance(ms(90));
+        let midway = gesture.pose();
+        assert_eq!(midway.travel, 0.25);
+        assert_eq!(midway.tall, 1.);
+        gesture.advance(ms(90));
+        assert_eq!(gesture.pose(), Pose::OPEN);
+        assert!(!gesture.moving());
+    }
+
+    #[test]
+    fn releasing_in_flight_shrinks_and_keeps_moving_without_a_jump() {
+        let mut gesture = Gesture::default();
+        gesture.press();
+        gesture.start_handoff();
+        gesture.advance(ms(60));
+        let moving = gesture.pose();
+        gesture.release();
+        assert_eq!(gesture.pose(), moving);
+        gesture.advance(ms(30));
+        let closing = gesture.pose();
+        assert!(closing.travel < moving.travel && closing.tall < moving.tall);
+        assert!(!gesture.press());
+        assert_eq!(gesture.pose(), closing);
+        gesture.advance(ms(30));
+        assert!(gesture.pose().travel < closing.travel);
+        gesture.advance(ms(520));
+        assert_eq!(gesture.pose(), Pose::OPEN);
     }
 
     #[test]

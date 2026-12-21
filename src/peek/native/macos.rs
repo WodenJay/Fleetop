@@ -47,6 +47,14 @@ impl Native {
         }
     }
 
+    pub fn prepare_handoff(&self) -> Option<Bounds<DevicePixels>> {
+        if !self.0.isVisible() || self.0.isMiniaturized() {
+            return None;
+        }
+        self.0.setAnimationBehavior(NSWindowAnimationBehavior::None);
+        Some(flip(self.0.frame(), primary_height().ok()?))
+    }
+
     /// Shows the window at `at` without focusing it.
     pub fn show(&self, at: Bounds<DevicePixels>) {
         if let Ok(height) = primary_height() {

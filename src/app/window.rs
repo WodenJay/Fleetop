@@ -16,6 +16,7 @@ pub struct MainWindow {
     /// Stays after its window is gone. Updating it then fails.
     handle: AnyWindowHandle,
     last: Option<WindowBounds>,
+    last_display: Option<DisplayId>,
 }
 
 impl MainWindow {
@@ -23,6 +24,7 @@ impl MainWindow {
         Self {
             handle: window.window_handle(),
             last: None,
+            last_display: None,
         }
     }
 
@@ -40,7 +42,7 @@ impl MainWindow {
 
     /// Where the window opens when it is gone.
     pub fn launch_bounds(&self, layout: &Layout, cx: &App) -> (Option<DisplayId>, WindowBounds) {
-        launch_bounds(layout, self.last, cx)
+        launch_bounds(layout, Some(self), cx)
     }
 
     /// Remembers the bounds for the next launch. `target` is the size an animation ends
@@ -85,6 +87,7 @@ impl Fleetop {
     /// What closing needs while the window is still there.
     /// Without a tray the app quits anyway once its last window closes.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.main.last_display = window.display(cx).map(|display| display.id());
         self.save_window_size(window);
         self.suspend_settings(window, cx);
         if self.layout.close == CloseAction::Quit {
@@ -130,7 +133,7 @@ pub async fn show(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     let view = view.clone();
     let opening = cx.update(|cx| {
         let app = view.read(cx);
-        let options = options(&app.layout, app.main.last, cx);
+        let options = options(&app.layout, Some(&app.main), cx);
         open(options, cx, move |window, cx| {
             view.update(cx, |app, cx| app.reattach(window, cx));
             view
@@ -170,8 +173,8 @@ pub fn open(
     opening
 }
 
-pub fn options(layout: &Layout, last: Option<WindowBounds>, cx: &App) -> WindowOptions {
-    let (display_id, bounds) = launch_bounds(layout, last, cx);
+pub fn options(layout: &Layout, main: Option<&MainWindow>, cx: &App) -> WindowOptions {
+    let (display_id, bounds) = launch_bounds(layout, main, cx);
     WindowOptions {
         // The UI harness must not take the foreground from the desktop.
         focus: crate::UI_SMOKE.get().is_none(),
@@ -194,11 +197,12 @@ pub fn options(layout: &Layout, last: Option<WindowBounds>, cx: &App) -> WindowO
 
 fn launch_bounds(
     layout: &Layout,
-    last: Option<WindowBounds>,
+    main: Option<&MainWindow>,
     cx: &App,
 ) -> (Option<DisplayId>, WindowBounds) {
     layout.launch_bounds(
-        last,
+        main.and_then(|main| main.last),
+        main.and_then(|main| main.last_display),
         cx.displays().iter().map(|d| (d.id(), d.bounds())),
         |size| Bounds::centered(None, size, cx),
     )
@@ -228,6 +232,7 @@ mod tests {
         let mut main = MainWindow {
             handle: WindowHandle::<gpui_kit::EmptyView>::new(WindowId::from(1)).into(),
             last: None,
+            last_display: None,
         };
         let shown = Bounds::new(point(px(360.), px(12.)), size(px(1200.), px(700.)));
         let target = size(px(1200.), px(400.));

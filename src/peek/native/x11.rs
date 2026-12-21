@@ -10,8 +10,8 @@ use x11rb::{
         randr::ConnectionExt as _,
         shape::{self, ConnectionExt as _},
         xproto::{
-            AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, KeyButMask, Rectangle,
-            StackMode,
+            AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, KeyButMask, MapState,
+            PropMode, Rectangle, StackMode,
         },
     },
     rust_connection::RustConnection,
@@ -169,6 +169,36 @@ impl Native {
             .check()?;
         self.input.set(Some(input));
         Ok(())
+    }
+
+    pub fn prepare_handoff(&self) -> Option<Bounds<DevicePixels>> {
+        let connection = &self.display.connection;
+        let attributes = connection.get_window_attributes(self.window).ok()?;
+        let origin = connection
+            .translate_coordinates(self.window, self.display.root, 0, 0)
+            .ok()?;
+        let size = connection.get_geometry(self.window).ok()?;
+        if attributes.reply().ok()?.map_state != MapState::VIEWABLE {
+            return None;
+        }
+        let origin = origin.reply().ok()?;
+        let size = size.reply().ok()?;
+        // KWin would otherwise animate a second copy of the retiring window.
+        if let Ok(skip) = self.display.atom("_KDE_NET_WM_SKIP_CLOSE_ANIMATION") {
+            let _ = connection.change_property32(
+                PropMode::REPLACE,
+                self.window,
+                skip,
+                AtomEnum::CARDINAL,
+                &[1],
+            );
+        }
+        Some(area(
+            origin.dst_x.into(),
+            origin.dst_y.into(),
+            size.width.into(),
+            size.height.into(),
+        ))
     }
 
     /// Shows the window at `at` without focusing it.

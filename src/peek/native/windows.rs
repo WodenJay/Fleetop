@@ -19,10 +19,11 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetSystemMetrics,
-            GetWindowLongPtrW, GetWindowRect, LWA_ALPHA, SM_XVIRTUALSCREEN, SW_HIDE, SW_SHOWNA,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-            WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
+            GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, LWA_ALPHA,
+            SM_XVIRTUALSCREEN, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+            ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+            WS_POPUP,
         },
     },
 };
@@ -40,11 +41,9 @@ impl Native {
         }
     }
 
-    /// Makes the window never take the focus, and ignore the pointer until `accept`.
-    pub fn make_stage(&self) -> anyhow::Result<()> {
+    // A system fade on either window would leave a second copy behind the move.
+    fn disable_transitions(&self) {
         let disabled = 1i32;
-        // Only a layered window passes the pointer on to other processes.
-        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
         unsafe {
             DwmSetWindowAttribute(
                 self.0,
@@ -52,6 +51,15 @@ impl Native {
                 (&raw const disabled).cast(),
                 size_of::<i32>() as u32,
             );
+        }
+    }
+
+    /// Makes the window never take the focus, and ignore the pointer until `accept`.
+    pub fn make_stage(&self) -> anyhow::Result<()> {
+        self.disable_transitions();
+        // Only a layered window passes the pointer on to other processes.
+        let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        unsafe {
             let old = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
             SetWindowLongPtrW(self.0, GWL_EXSTYLE, old | style as isize);
             // Windows gives a window without WS_POPUP a caption, and with it a shadow
@@ -108,6 +116,21 @@ impl Native {
         }
     }
 
+    /// Occlusion is fine, but a minimized window has no on-screen starting point.
+    pub fn prepare_handoff(&self) -> Option<Bounds<DevicePixels>> {
+        if unsafe { IsIconic(self.0) != 0 || IsWindowVisible(self.0) == 0 } {
+            return None;
+        }
+        let rect = self.client()?;
+        self.disable_transitions();
+        Some(area(
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        ))
+    }
+
     /// Shows the window at `at` without focusing it.
     pub fn show(&self, at: Bounds<DevicePixels>) {
         self.place(at);
@@ -139,13 +162,12 @@ impl Native {
     /// Shows a UI harness window off every display, without a taskbar button, so it
     /// never disturbs the desktop. The harness drives it by window messages.
     pub fn park(&self, size: Size<DevicePixels>) {
-        let left = unsafe {
+        unsafe {
             let old = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
             let style = old & !(WS_EX_APPWINDOW as isize) | WS_EX_NOACTIVATE as isize;
             SetWindowLongPtrW(self.0, GWL_EXSTYLE, style);
-            GetSystemMetrics(SM_XVIRTUALSCREEN) - 8000
         };
-        self.show(area(left, 0, size.width.0, size.height.0));
+        self.show(area(parked_left(), 0, size.width.0, size.height.0));
     }
 
     pub fn hide(&self) {
@@ -167,9 +189,19 @@ pub fn holds(modifiers: Modifiers) -> bool {
     .all(|&(modifier, down)| down || !modifiers.contains(modifier))
 }
 
+fn parked_left() -> i32 {
+    unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) - 8000 }
+}
+
 impl Screen {
     /// The screen under the pointer.
-    pub fn at_pointer(_: f32) -> anyhow::Result<Self> {
+    pub fn at_pointer(scale: f32) -> anyhow::Result<Self> {
+        if crate::UI_SMOKE.get().is_some() {
+            return Ok(Self {
+                work: area(parked_left(), 0, 1920, 1080),
+                scale,
+            });
+        }
         let mut pointer = POINT::default();
         // SAFETY: plain Win32 calls with a valid out pointer.
         screen(unsafe {

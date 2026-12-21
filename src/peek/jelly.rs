@@ -1,4 +1,4 @@
-use gpui_kit::{Bounds, DevicePixels, Pixels, Point, Size, point, px, size};
+use gpui_kit::{Bounds, DevicePixels, Pixels, Size, point, px, size};
 
 const BOUNCE: f32 = 0.35;
 /// Gap between the window and the top of the screen.
@@ -27,6 +27,8 @@ pub struct Shape {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     pub tall: f32,
+    /// Fraction of the distance back to the main window.
+    pub(super) travel: f32,
     wide: f32,
     opacity: f32,
     shadow: f32,
@@ -44,10 +46,18 @@ impl Pose {
 
     const fn all(share: f32) -> Self {
         Self {
+            travel: 0.,
             tall: share,
             wide: share,
             opacity: share,
             shadow: share,
+        }
+    }
+
+    pub fn moving(progress: f32) -> Self {
+        Self {
+            travel: remaining(progress),
+            ..Self::OPEN
         }
     }
 
@@ -58,6 +68,7 @@ impl Pose {
         }
         let toward = |from: f32, share: f32| from + (1. - from) * share;
         Self {
+            travel: self.travel * remaining(progress),
             // Height leads and bounces harder; width follows about 7% later.
             tall: toward(self.tall, spring(progress, BOUNCE + 0.3)),
             wide: toward(self.wide, spring(1. - (1. - progress) / 0.93, BOUNCE)),
@@ -69,8 +80,9 @@ impl Pose {
     /// Shrinks from here. A spring played backwards would first wobble in place for
     /// most of its time, which feels like a delay.
     pub fn closing(self, progress: f32) -> Self {
-        let left = (1. - progress).powi(2);
+        let left = remaining(progress);
         Self {
+            travel: self.travel * left,
             tall: self.tall * left,
             wide: self.wide * left,
             // Fades only once the box is small.
@@ -90,6 +102,10 @@ impl Pose {
     }
 }
 
+fn remaining(progress: f32) -> f32 {
+    (1. - progress).powi(2)
+}
+
 /// Under-damped spring that settles at exactly 1.
 fn spring(t: f32, bounce: f32) -> f32 {
     if t <= 0. {
@@ -105,6 +121,14 @@ fn spring(t: f32, bounce: f32) -> f32 {
     1. - (-decay * t).exp() * ((damped * t).cos() + decay / damped * (damped * t).sin())
 }
 
+/// Where and at what scale to draw the live app within the stage.
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    pub bounds: Bounds<Pixels>,
+    pub zoom: f32,
+    pub clip_top: Pixels,
+}
+
 /// Where the animation plays, in native desktop coordinates.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
@@ -112,6 +136,9 @@ pub struct Frame {
     pub stage: Bounds<DevicePixels>,
     /// The app at rest.
     pub content: Bounds<DevicePixels>,
+    source: Bounds<DevicePixels>,
+    source_scale: f32,
+    work_top: DevicePixels,
     scale: f32,
     /// The tallest the content may become.
     cap: DevicePixels,
@@ -146,6 +173,9 @@ impl Frame {
                 point(content.right() + side, bottom),
             ),
             content,
+            source: content,
+            source_scale: scale,
+            work_top: work.top(),
             scale,
             cap,
         }
@@ -162,17 +192,31 @@ impl Frame {
         Bounds::new(self.content.origin - self.stage.origin, self.content.size)
     }
 
-    pub fn size(&self) -> Size<Pixels> {
-        self.content.size.to_pixels(self.scale)
+    /// Keep the native window still, even when travelling between displays.
+    pub fn extend_from(&mut self, main: Bounds<DevicePixels>, scale: f32) {
+        self.source = main;
+        self.source_scale = scale;
+        let padding = device(SHADOW_BLUR * 3. + SHADOW_DROP, scale);
+        self.stage = self.stage.union(&main.dilate(padding));
     }
 
-    /// The resting content inside the stage.
-    pub fn inset(&self) -> Point<Pixels> {
-        let inset = self.content.origin - self.stage.origin;
-        point(
-            px(inset.x.0 as f32 / self.scale),
-            px(inset.y.0 as f32 / self.scale),
-        )
+    /// Stage-local bounds of the live app, before the spring or closing clip.
+    pub fn layout(&self, pose: Pose, stage_scale: f32) -> Placement {
+        let end = self.hit().to_pixels(stage_scale);
+        let start = (self.source - self.stage.origin).to_pixels(stage_scale);
+        let t = pose.travel;
+        let bounds = Bounds::from_corners(
+            end.origin + (start.origin - end.origin) * t,
+            end.bottom_right() + (start.bottom_right() - end.bottom_right()) * t,
+        );
+        // A move may start on a display above the target, but the closing clip
+        // still ends at the target screen edge.
+        let top = (self.work_top - self.stage.top()).0 as f32;
+        Placement {
+            bounds,
+            zoom: (self.scale + (self.source_scale - self.scale) * t) / stage_scale,
+            clip_top: px(top * (1. - t) / stage_scale),
+        }
     }
 }
 
@@ -230,10 +274,37 @@ mod tests {
         assert_eq!(frame.content, area(-2250, 78, 1500, 900));
         // The stage never spills onto a screen above.
         assert_eq!(frame.stage.origin.y, DevicePixels(60));
-        assert_eq!(frame.inset().y, px(12.));
+        assert_eq!(frame.layout(Pose::OPEN, 1.5).bounds.top(), px(12.));
 
         let frame = Frame::peek(work, 1.5, size(px(5000.), px(5000.)));
         assert_eq!(frame.content, area(-2850, 78, 2700, 1710));
+    }
+
+    #[test]
+    fn a_move_covers_both_displays_and_interpolates_in_desktop_pixels() {
+        let main = area(98, 402, 1000, 600);
+        let mut frame = Frame::peek(area(-2400, 0, 2400, 1600), 1.5, size(px(1000.), px(600.)));
+        frame.extend_from(main, 1.);
+        assert_eq!(frame.stage.intersect(&main), main);
+        // The stage can inherit a different DPI from the pointer's screen.
+        let desktop =
+            |pose| frame.layout(pose, 1.).bounds.to_device_pixels(1.) + frame.stage.origin;
+        assert_eq!(desktop(Pose::moving(0.)), main);
+        assert_eq!(desktop(Pose::moving(0.5)), area(-1438, 114, 1375, 825));
+        assert_eq!(desktop(Pose::OPEN), area(-1950, 18, 1500, 900));
+    }
+
+    #[test]
+    fn a_move_scales_the_ui_and_restores_the_top_clip_on_the_lower_display() {
+        let mut frame = Frame::peek(area(0, 0, 1920, 1080), 1., size(px(1000.), px(600.)));
+        frame.extend_from(area(0, -1200, 1500, 900), 1.5);
+        let start = frame.layout(Pose::moving(0.), 1.);
+        assert_eq!(start.zoom, 1.5);
+        assert!(start.clip_top <= start.bounds.top());
+        assert_eq!(frame.layout(Pose::moving(0.5), 1.).zoom, 1.125);
+        let end = frame.layout(Pose::OPEN.closing(0.3), 1.);
+        assert_eq!(end.zoom, 1.);
+        assert_eq!(end.clip_top, px(-frame.stage.top().0 as f32));
     }
 
     #[test]
@@ -242,7 +313,10 @@ mod tests {
 
         frame.fit_height(px(300.));
         assert_eq!(frame.content, area(460, 12, 1000, 300));
-        assert_eq!(frame.size(), size(px(1000.), px(300.)));
+        assert_eq!(
+            frame.layout(Pose::OPEN, 1.).bounds.size,
+            size(px(1000.), px(300.))
+        );
 
         frame.fit_height(px(5000.));
         assert_eq!(frame.content, area(460, 12, 1000, 900));

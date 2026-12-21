@@ -49,9 +49,10 @@ impl Layout {
 
     /// A tray reopen may have newer bounds than the saved layout. Windows interprets
     /// their logical pixels relative to the chosen display, so select both together.
-    pub fn launch_bounds<D>(
+    pub fn launch_bounds<D: PartialEq>(
         &self,
         last: Option<WindowBounds>,
+        preferred: Option<D>,
         displays: impl IntoIterator<Item = (D, Bounds<Pixels>)>,
         center: impl FnOnce(Size<Pixels>) -> Bounds<Pixels>,
     ) -> (Option<D>, WindowBounds) {
@@ -66,7 +67,8 @@ impl Layout {
         if let Some(state) = state
             && let Some((id, _)) = displays
                 .into_iter()
-                .find(|(_, area)| area.contains(&state.get_bounds().origin))
+                .filter(|(_, area)| area.contains(&state.get_bounds().origin))
+                .min_by_key(|(id, _)| Some(id) != preferred.as_ref())
         {
             return (Some(id), state);
         }
@@ -143,24 +145,41 @@ mod tests {
         let both = [(1, primary), (2, second)];
         let center = |size| Bounds::centered_at(primary.center(), size);
         assert_eq!(
-            layout.launch_bounds(None, both, center),
+            layout.launch_bounds(None, None, both, center),
             (Some(2), Windowed(left))
         );
         let right = Bounds::new(point(px(100.), px(50.)), size(px(800.), px(600.)));
         for state in [Windowed(right), Maximized(right), Fullscreen(right)] {
             assert_eq!(
-                layout.launch_bounds(Some(state), both, center),
+                layout.launch_bounds(Some(state), None, both, center),
                 (Some(1), state)
             );
         }
         assert_eq!(
-            layout.launch_bounds(None, [(1, primary)], center),
+            layout.launch_bounds(None, None, [(1, primary)], center),
             (None, Windowed(center(left.size)))
         );
         assert_eq!(
-            layout.launch_bounds(Some(Maximized(left)), [(1, primary)], center),
+            layout.launch_bounds(Some(Maximized(left)), Some(2), [(1, primary)], center),
             (None, Maximized(center(left.size)))
         );
+    }
+
+    #[test]
+    fn reopening_prefers_the_source_display_when_logical_coordinates_overlap() {
+        let primary = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        let scaled = Bounds::new(point(px(1280.), px(0.)), primary.size);
+        let last = Windowed(Bounds::new(
+            point(px(1400.), px(80.)),
+            size(px(720.), px(640.)),
+        ));
+        let restored = Layout::default().launch_bounds(
+            Some(last),
+            Some(2),
+            [(1, primary), (2, scaled)],
+            |_| unreachable!(),
+        );
+        assert_eq!(restored, (Some(2), last));
     }
 
     #[test]
@@ -186,7 +205,7 @@ mod tests {
         assert_eq!(layout.tile_bounds, Some(tile));
         assert_eq!(layout.window_size(), Some(normal));
         let primary = Bounds::new(Default::default(), size(px(1920.), px(1080.)));
-        let (_, state) = layout.launch_bounds(None, [(1, primary)], |size| {
+        let (_, state) = layout.launch_bounds(None, None, [(1, primary)], |size| {
             Bounds::centered_at(primary.center(), size)
         });
         assert_eq!(state.get_bounds().size, tile.size);

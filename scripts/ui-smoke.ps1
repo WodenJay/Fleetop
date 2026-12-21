@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|tile|drag|search|notes|draft|select runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario tray|peek|tile|drag|search|notes|draft|select runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','tile','drag','search','notes','draft','select')][string]$Scenario
+    [ValidateSet('tray','peek','tile','drag','search','notes','draft','select')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
@@ -43,6 +43,7 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public class Shot {
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int height,bool repaint);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
@@ -52,15 +53,23 @@ public class Shot {
     [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr h,IntPtr rect,IntPtr region,uint flags);
     [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
-    public static IntPtr Tray(int pid) {
+    static IntPtr FindOwned(int pid, string cls, IntPtr excluded) {
         IntPtr h = IntPtr.Zero;
-        // tray-icon 0.28: target only this smoke process, including hidden icons.
-        while ((h = FindWindowEx(IntPtr.Zero,h,"tray_icon_app",null)) != IntPtr.Zero) {
+        while ((h = FindWindowEx(IntPtr.Zero,h,cls,null)) != IntPtr.Zero) {
             int owner;
             GetWindowThreadProcessId(h,out owner);
-            if (owner == pid) return h;
+            if (owner == pid && h != excluded && (cls != null || IsWindowVisible(h))) return h;
         }
-        throw new Exception("No smoke tray window");
+        return IntPtr.Zero;
+    }
+    public static IntPtr OtherVisibleWindow(int pid, IntPtr excluded) {
+        return FindOwned(pid, null, excluded);
+    }
+    public static IntPtr Tray(int pid) {
+        // tray-icon 0.28 also receives notifications through hidden windows.
+        IntPtr tray = FindOwned(pid, "tray_icon_app", IntPtr.Zero);
+        if (tray == IntPtr.Zero) throw new Exception("No smoke tray window");
+        return tray;
     }
 }
 '@
@@ -177,6 +186,31 @@ function Test-Interaction($process) {
                 if ($i -eq 50) { throw "Expected window visible after $step" }
             }
             Capture restored
+        }
+        'peek' {
+            $tray = [Shot]::Tray($process.Id)
+            foreach ($state in 'inactive','active') {
+                # Simulate activation only inside the fixture, never take desktop focus.
+                if ($state -eq 'active') { Send-Input $window 0x006 1 0 }
+                # Use tray messages so the fixture never grabs a global shortcut.
+                Send-Input $tray 6002 0 0x207
+                Start-Sleep -Milliseconds 600
+                $peek = [Shot]::OtherVisibleWindow($process.Id, $window)
+                if ($peek -eq [IntPtr]::Zero) { throw "Peek window missing ($state)" }
+                Wait-Frames $peek 650
+                Save-Frame $peek "$shots\peek-$state.png"
+                if ([Shot]::IsWindowVisible($window)) { throw 'Main window still visible during Peek' }
+                Send-Input $tray 6002 0 0x208
+                Wait-Frames $peek 650
+                if ([Shot]::IsWindowVisible($peek)) { throw 'Peek did not close' }
+                if ([Shot]::OtherVisibleWindow($process.Id, $peek) -ne [IntPtr]::Zero) { throw 'Main window returned after Peek' }
+                Send-Input $tray 6002 0 0x202
+                Start-Sleep -Milliseconds 600
+                $process.Refresh()
+                $window = $process.MainWindowHandle
+                if ($window -eq [IntPtr]::Zero) { throw 'Main window did not reopen' }
+                Capture "restored-$state"
+            }
         }
         'tile' {
             Click 932 24
@@ -300,8 +334,10 @@ function Test-Interaction($process) {
 }
 
 $start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", '--ui-smoke')
-if ($Scenario -eq 'tray') { $start.Arguments += ' --tray' }
+$usesTray = $Scenario -in 'tray','peek'
+if ($usesTray) { $start.Arguments += ' --tray' }
 $start.UseShellExecute = $false
+$start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
 $start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
 $notes = @{}
@@ -331,7 +367,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
             Save-Window $p 1100 "$root\screenshots\$theme-$scale-wide.png"
             Save-Window $p 440 "$root\screenshots\$theme-$scale-narrow.png"
         } finally {
-            if (!$p.HasExited -and ($Scenario -eq 'tray' -or !$p.CloseMainWindow() -or !$p.WaitForExit(5000))) { $p.Kill() }
+            if (!$p.HasExited -and ($usesTray -or !$p.CloseMainWindow() -or !$p.WaitForExit(5000))) { $p.Kill() }
             $p.Dispose()
         }
     }

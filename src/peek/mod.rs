@@ -1,7 +1,7 @@
 //! Hold to peek: holding the shortcut springs the app out of the top of the screen.
 //!
 //! It plays in a window of its own, the stage. That one is transparent, never takes
-//! the focus and renders the same live app, so the main window is never touched. Once
+//! the focus and takes over the live app from the main window. Once
 //! the box rests open, the mouse works inside it; the rest of the stage passes the
 //! pointer on.
 
@@ -13,7 +13,7 @@ use crate::{app::Fleetop, settings::ShortcutMode};
 use gesture::Gesture;
 use global_hotkey::hotkey::Modifiers;
 use gpui_kit::{component::TitleBar, *};
-use jelly::Frame;
+use jelly::{Frame, Placement};
 pub use jelly::{Pose, RADIUS, SHADOW_BLUR, SHADOW_DROP};
 use native::{Native, Screen};
 use std::time::{Duration, Instant};
@@ -35,6 +35,7 @@ pub struct Peek {
     gesture: Gesture,
     stage: Option<(AnyWindowHandle, Native)>,
     frame: Option<Frame>,
+    handoff: Option<AnyWindowHandle>,
     last_tick: Option<Instant>,
     /// Watches the modifier keys while the shortcut is held.
     watch: Option<Task<()>>,
@@ -58,6 +59,7 @@ impl Peek {
 
     fn reset(&mut self) {
         self.watch = None;
+        self.handoff = None;
         self.gesture = Gesture::default();
     }
 
@@ -84,8 +86,21 @@ impl Peek {
     }
 
     /// Advances the animation by the time since the last drawn frame.
-    pub fn tick(&mut self) -> Option<(Frame, Pose)> {
+    pub fn tick(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Fleetop>,
+    ) -> Option<(Placement, Pose)> {
         let frame = self.frame?;
+        // Wait until this first frame is presented so the desktop never flashes through.
+        if let Some(main) = self.handoff.take() {
+            let view = cx.entity();
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    view.update(cx, |app, cx| app.hide(window, cx));
+                });
+            });
+        }
         let now = Instant::now();
         if self.moving() {
             let elapsed = self.last_tick.map_or(Duration::ZERO, |last| now - last);
@@ -95,7 +110,17 @@ impl Peek {
             }
         }
         self.last_tick = self.moving().then_some(now);
-        Some((frame, self.gesture.pose()))
+        let pose = self.gesture.pose();
+        Some((frame.layout(pose, desktop_scale(window)), pose))
+    }
+}
+
+// AppKit already uses points for desktop coordinates.
+fn desktop_scale(window: &Window) -> f32 {
+    if cfg!(target_os = "macos") {
+        1.
+    } else {
+        window.scale_factor()
     }
 }
 
@@ -116,8 +141,13 @@ impl Fleetop {
 
     /// The size the app fills in `window`.
     pub fn content_size(&self, window: &Window) -> Size<Pixels> {
-        match &self.peek.frame {
-            Some(frame) if self.staged(window) => frame.size(),
+        match self.peek.frame {
+            Some(frame) if self.staged(window) => {
+                frame
+                    .layout(self.peek.gesture.pose(), desktop_scale(window))
+                    .bounds
+                    .size
+            }
             _ => window.viewport_size(),
         }
     }
@@ -185,14 +215,6 @@ pub async fn dismiss(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
 
 async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
     let reveals = cx.update(|cx| {
-        let main = view.read(cx).main.handle();
-        // The app is already in front of the user.
-        if main
-            .update(cx, |_, window, _| window.is_window_active())
-            .unwrap_or(false)
-        {
-            return false;
-        }
         view.update(cx, |app, cx| {
             app.peek.watch = Some(watch(app.hotkey.modifiers(), cx));
             cx.notify();
@@ -225,17 +247,34 @@ async fn reveal(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()>
     let (handle, stage) = stage(view, cx).await?;
     let scale = handle.update(cx, |_, window, _| window.scale_factor())?;
     let screen = Screen::at_pointer(scale)?;
+    let main = cx.update(|cx| view.read(cx).main.handle());
+    let source = main
+        .update(cx, |_, window, _| Native::of(window))
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|native| native.prepare_handoff());
     let frame = cx.update(|cx| {
-        let main = view.read(cx).main.handle();
-        // Both windows share their scroll position. A larger peek could not scroll as
-        // far, and would move the main window's content.
-        let open = main.update(cx, |_, window, _| window.viewport_size()).ok();
+        let main_size = main.update(cx, |_, window, _| {
+            let size = if source.is_some() {
+                window.viewport_size()
+            } else {
+                window.window_bounds().get_bounds().size
+            };
+            (size, desktop_scale(window))
+        });
         view.update(cx, |app, cx| {
-            let size = open.unwrap_or_else(|| {
-                let (_, bounds) = app.main.launch_bounds(&app.layout, cx);
-                bounds.get_bounds().size
+            let (size, scale) = main_size.unwrap_or_else(|_| {
+                (
+                    app.main.launch_bounds(&app.layout, cx).1.get_bounds().size,
+                    screen.scale,
+                )
             });
-            let frame = Frame::peek(screen.work, screen.scale, size);
+            let mut frame = Frame::peek(screen.work, screen.scale, size);
+            if let Some(source) = source {
+                frame.extend_from(source, scale);
+                app.peek.gesture.start_handoff();
+                app.peek.handoff = Some(main);
+            }
             app.peek.frame = Some(frame);
             app.peek.last_tick = None;
             cx.notify();
