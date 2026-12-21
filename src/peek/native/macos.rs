@@ -1,7 +1,7 @@
 use super::{Screen, area, raw};
 use anyhow::{Context, bail};
 use global_hotkey::hotkey::Modifiers;
-use gpui_kit::{Bounds, DevicePixels, Window};
+use gpui_kit::{Bounds, DevicePixels, Window, point};
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{
     NSEvent, NSEventModifierFlags, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
@@ -22,13 +22,29 @@ impl Native {
         Ok(Self(view.window().context("view has no window")?))
     }
 
-    /// Makes the window ignore the pointer. Its panel never takes the focus.
+    /// Makes the window ignore the pointer until `accept`. Its panel never takes the
+    /// focus.
     pub fn make_stage(&self) -> anyhow::Result<()> {
         self.0.setAnimationBehavior(NSWindowAnimationBehavior::None);
         self.0.setIgnoresMouseEvents(true);
         // The stage draws its own; AppKit's would trace an earlier frame.
         self.0.setHasShadow(false);
         Ok(())
+    }
+
+    /// Lets the pointer reach the window only inside `area`, in window points. AppKit
+    /// passes the pointer on everywhere or nowhere, so this must follow the pointer.
+    pub fn accept(&self, area: Option<Bounds<DevicePixels>>) {
+        let inside = area.is_some_and(|area| {
+            let pointer = self.0.mouseLocationOutsideOfEventStream();
+            // AppKit measures upwards from the bottom of the window.
+            let y = self.0.frame().size.height - pointer.y;
+            let point = point(DevicePixels(pointer.x as i32), DevicePixels(y as i32));
+            area.contains(&point)
+        });
+        if self.0.ignoresMouseEvents() == inside {
+            self.0.setIgnoresMouseEvents(!inside);
+        }
     }
 
     /// Shows the window at `at` without focusing it.

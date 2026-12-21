@@ -109,7 +109,7 @@ pub(super) fn card(
             if app.motion.reorder.accepts_click()
                 && !event.is_right_click()
                 && !event.is_middle_click()
-                && !app.select_click(&alias, event.modifiers(), cx)
+                && !app.select_click(&alias, event.modifiers(), window, cx)
             {
                 app.open_detail(alias.clone(), bounds.clone(), window, cx);
             }

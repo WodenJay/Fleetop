@@ -1,7 +1,7 @@
 use super::{Screen, area, raw};
 use anyhow::bail;
 use global_hotkey::hotkey::Modifiers;
-use gpui_kit::{Bounds, DevicePixels, Size, Window};
+use gpui_kit::{Bounds, DevicePixels, Size, Window, point};
 use raw_window_handle::RawWindowHandle;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
@@ -9,7 +9,7 @@ use windows_sys::Win32::{
         Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute},
         Gdi::{
             ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-            MonitorFromPoint,
+            MonitorFromPoint, ScreenToClient,
         },
     },
     UI::{
@@ -40,7 +40,7 @@ impl Native {
         }
     }
 
-    /// Makes the window ignore the pointer and never take the focus.
+    /// Makes the window never take the focus, and ignore the pointer until `accept`.
     pub fn make_stage(&self) -> anyhow::Result<()> {
         let disabled = 1i32;
         // Only a layered window passes the pointer on to other processes.
@@ -71,6 +71,27 @@ impl Native {
             }
         }
         Ok(())
+    }
+
+    /// Lets the pointer reach the window only inside `area`, in window pixels. A layered
+    /// window either passes the pointer on everywhere or nowhere, so this must follow
+    /// the pointer.
+    pub fn accept(&self, area: Option<Bounds<DevicePixels>>) {
+        let mut pointer = POINT::default();
+        // SAFETY: plain Win32 calls with valid out pointers.
+        unsafe {
+            let inside = area.is_some_and(|area| {
+                GetCursorPos(&mut pointer) != 0
+                    && ScreenToClient(self.0, &mut pointer) != 0
+                    && area.contains(&point(DevicePixels(pointer.x), DevicePixels(pointer.y)))
+            });
+            let old = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
+            let passes = WS_EX_TRANSPARENT as isize;
+            let new = if inside { old & !passes } else { old | passes };
+            if new != old {
+                SetWindowLongPtrW(self.0, GWL_EXSTYLE, new);
+            }
+        }
     }
 
     fn client(&self) -> Option<RECT> {

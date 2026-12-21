@@ -96,6 +96,13 @@ impl Fleetop {
         self.save_window_bounds(window, None);
     }
 
+    /// Gives the closed main window the size it opens at next.
+    pub fn save_closed_bounds(&mut self, state: WindowBounds, target: Size<Pixels>) {
+        if self.main.remember(state, Some(target), &mut self.layout) {
+            self.layout.save();
+        }
+    }
+
     pub fn save_window_bounds(&mut self, window: &Window, target: Option<Size<Pixels>>) {
         if self.main.remember(state(window), target, &mut self.layout) {
             self.layout.save();

@@ -113,18 +113,22 @@ pub struct Frame {
     /// The app at rest.
     pub content: Bounds<DevicePixels>,
     scale: f32,
+    /// The tallest the content may become.
+    cap: DevicePixels,
 }
 
 impl Frame {
     pub fn peek(work: Bounds<DevicePixels>, scale: f32, window: Size<Pixels>) -> Self {
+        let cap = |available: DevicePixels| available.0 as f32 * MAX_SHARE;
         let fit = |length: Pixels, available: DevicePixels| {
-            let length = (f32::from(length) * scale).min(available.0 as f32 * MAX_SHARE);
+            let length = (f32::from(length) * scale).min(cap(available));
             DevicePixels(length.round() as i32)
         };
         let size = size(
             fit(window.width, work.size.width),
             fit(window.height, work.size.height),
         );
+        let cap = DevicePixels(cap(work.size.height).round() as i32);
         let origin = point(
             work.left() + DevicePixels((work.size.width.0 - size.width.0) / 2),
             work.top() + device(TOP, scale),
@@ -133,15 +137,29 @@ impl Frame {
         let shadow = device(SHADOW_BLUR * 3., scale);
         let side = shadow + device_share(size.width, 0.03);
         let below = shadow + device(SHADOW_DROP, scale) + device_share(size.height, 0.13);
+        // Leaving a tile may grow the content up to the cap while it shows.
+        let bottom = (content.bottom() + below).max(content.top() + cap + shadow);
         Self {
             // The box slides out from behind the screen edge, not from a screen above.
             stage: Bounds::from_corners(
                 point(content.left() - side, work.top()),
-                point(content.right() + side, content.bottom() + below),
+                point(content.right() + side, bottom),
             ),
             content,
             scale,
+            cap,
         }
+    }
+
+    /// Resizes the content to `height` of the main window, as far as the cap allows.
+    pub fn fit_height(&mut self, height: Pixels) {
+        let height = (f32::from(height) * self.scale).round() as i32;
+        self.content.size.height = DevicePixels(height.min(self.cap.0));
+    }
+
+    /// The content within the stage, the only part that takes the pointer.
+    pub fn hit(&self) -> Bounds<DevicePixels> {
+        Bounds::new(self.content.origin - self.stage.origin, self.content.size)
     }
 
     pub fn size(&self) -> Size<Pixels> {
@@ -216,6 +234,21 @@ mod tests {
 
         let frame = Frame::peek(work, 1.5, size(px(5000.), px(5000.)));
         assert_eq!(frame.content, area(-2850, 78, 2700, 1710));
+    }
+
+    #[test]
+    fn a_tile_in_a_peek_keeps_its_top_and_never_grows_past_the_cap() {
+        let mut frame = Frame::peek(area(0, 0, 1920, 1000), 1., size(px(1000.), px(500.)));
+
+        frame.fit_height(px(300.));
+        assert_eq!(frame.content, area(460, 12, 1000, 300));
+        assert_eq!(frame.size(), size(px(1000.), px(300.)));
+
+        frame.fit_height(px(5000.));
+        assert_eq!(frame.content, area(460, 12, 1000, 900));
+        // The stage was made tall enough for that from the start.
+        assert!(frame.stage.bottom().0 >= 912 + SHADOW_DROP as i32);
+        assert_eq!(frame.hit(), area(102, 12, 1000, 900));
     }
 
     #[test]

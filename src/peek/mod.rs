@@ -1,7 +1,9 @@
 //! Hold to peek: holding the shortcut springs the app out of the top of the screen.
 //!
-//! It plays in a window of its own, the stage. That one is transparent, ignores the
-//! pointer and renders the same live app, so the main window is never touched.
+//! It plays in a window of its own, the stage. That one is transparent, never takes
+//! the focus and renders the same live app, so the main window is never touched. Once
+//! the box rests open, the mouse works inside it; the rest of the stage passes the
+//! pointer on.
 
 mod gesture;
 mod jelly;
@@ -63,6 +65,24 @@ impl Peek {
         self.gesture.moving()
     }
 
+    pub fn showing(&self) -> bool {
+        self.frame.is_some()
+    }
+
+    /// Follows the main window into or out of a tile while showing.
+    pub fn fit_height(&mut self, height: Pixels) {
+        if let Some(frame) = &mut self.frame {
+            frame.fit_height(height);
+        }
+    }
+
+    /// Where the stage takes the pointer: nowhere while the box springs.
+    fn input(&self) -> Option<(Native, Option<Bounds<DevicePixels>>)> {
+        let (_, native) = self.stage.clone()?;
+        let resting = self.gesture.held() && !self.moving();
+        Some((native, self.frame.filter(|_| resting).map(|f| f.hit())))
+    }
+
     /// Advances the animation by the time since the last drawn frame.
     pub fn tick(&mut self) -> Option<(Frame, Pose)> {
         let frame = self.frame?;
@@ -103,6 +123,17 @@ impl Fleetop {
     }
 }
 
+/// The modifiers of a click in a peek, without those held for the shortcut itself.
+pub fn without_shortcut(clicked: gpui_kit::Modifiers, shortcut: Modifiers) -> gpui_kit::Modifiers {
+    gpui_kit::Modifiers {
+        control: clicked.control && !shortcut.contains(Modifiers::CONTROL),
+        alt: clicked.alt && !shortcut.contains(Modifiers::ALT),
+        shift: clicked.shift && !shortcut.contains(Modifiers::SHIFT),
+        platform: clicked.platform && !shortcut.contains(Modifiers::META),
+        ..clicked
+    }
+}
+
 pub fn start(view: &Entity<Fleetop>, send: impl Fn(Event) + 'static, cx: &mut AsyncApp) {
     cx.update(|cx| {
         view.update(cx, |app, _| {
@@ -116,13 +147,20 @@ pub async fn handle(event: Event, view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     let result = match event {
         Event::Press => press(view, cx).await,
         Event::Release => {
-            cx.update(|cx| {
+            let stage = cx.update(|cx| {
                 view.update(cx, |app, cx| {
                     app.peek.watch = None;
                     app.peek.gesture.release();
                     cx.notify();
+                    app.peek.stage.clone()
                 })
             });
+            if let Some((handle, native)) = stage {
+                native.accept(None);
+                let _ = handle.update(cx, |_, window, cx| {
+                    view.update(cx, |app, cx| app.let_go(window, cx));
+                });
+            }
             Ok(())
         }
         Event::Settle => {
@@ -167,10 +205,14 @@ async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// The system reports only when the main key of a shortcut goes up.
+/// The system reports only when the main key of a shortcut goes up. The pointer, too,
+/// must be followed while the shortcut is held.
 fn watch(modifiers: Modifiers, cx: &Context<Fleetop>) -> Task<()> {
     cx.spawn(async move |view, cx| {
         while native::holds(modifiers) {
+            if let Ok(Some((native, area))) = view.update(cx, |app, _| app.peek.input()) {
+                native.accept(area);
+            }
             cx.background_executor()
                 .timer(Duration::from_millis(10))
                 .await;
@@ -289,4 +331,39 @@ async fn painted(window: AnyWindowHandle, cx: &mut AsyncApp) {
     });
     let timeout = cx.background_executor().timer(Duration::from_millis(200));
     futures_lite::future::or(async { drawn.recv().await.unwrap_or_default() }, timeout).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_shortcut;
+    use global_hotkey::hotkey::Modifiers;
+
+    #[test]
+    fn a_click_ignores_only_the_modifiers_of_the_shortcut() {
+        let clicked = gpui_kit::Modifiers {
+            control: true,
+            alt: true,
+            shift: true,
+            platform: true,
+            function: false,
+        };
+        let left = without_shortcut(clicked, Modifiers::ALT | Modifiers::SHIFT);
+        assert_eq!(
+            left,
+            gpui_kit::Modifiers {
+                control: true,
+                platform: true,
+                ..Default::default()
+            }
+        );
+        let left = without_shortcut(clicked, Modifiers::CONTROL | Modifiers::META);
+        assert_eq!(
+            left,
+            gpui_kit::Modifiers {
+                alt: true,
+                shift: true,
+                ..Default::default()
+            }
+        );
+    }
 }

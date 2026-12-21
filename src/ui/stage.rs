@@ -18,6 +18,8 @@ impl Render for Stage {
             window.request_animation_frame();
         }
         let size = frame.size();
+        // Breakpoints are in dp, as in the app.
+        let width = f32::from(size.width) / super::scale(window);
         let shape = pose.shape(size);
         let left = frame.inset().x + (size.width - px(shape.width)) / 2.;
         let p = palette(cx);
@@ -39,16 +41,22 @@ impl Render for Stage {
                 .bg(rgb(p.bg))
                 .shadow(vec![shadow])
                 .overflow_hidden()
-                .children(self.0.read(cx).titlebar_height().map(|height| {
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .top_0()
-                        .h(height)
-                        .rounded_t(px(RADIUS))
-                        .bg(rgb(p.title))
-                }))
+                .children(
+                    self.0
+                        .read(cx)
+                        .titlebar_fill(width)
+                        .map(|(height, opacity)| {
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top_0()
+                                .h(height)
+                                .opacity(opacity)
+                                .rounded_t(px(RADIUS))
+                                .bg(rgb(p.title))
+                        }),
+                )
                 .child(Content {
                     app: self.0.clone().into_any_element(),
                     size,
@@ -115,5 +123,16 @@ impl Element for Content {
         cx: &mut App,
     ) {
         self.app.paint(window, cx);
+    }
+}
+
+impl Fleetop {
+    /// Releasing the shortcut ends the peek for the mouse too: nothing in the stage may
+    /// wait for a button that now goes up elsewhere.
+    pub(crate) fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_drag(false, cx);
+        cx.stop_active_drag(window);
+        // An open menu or select has the focus, and closes on this.
+        window.dispatch_action(Box::new(base::actions::Cancel), cx);
     }
 }

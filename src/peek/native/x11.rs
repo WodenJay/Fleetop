@@ -3,14 +3,15 @@ use anyhow::{Context, bail};
 use global_hotkey::hotkey::Modifiers;
 use gpui_kit::{Bounds, DevicePixels, Window};
 use raw_window_handle::RawWindowHandle;
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 use x11rb::{
     connection::Connection,
     protocol::{
         randr::ConnectionExt as _,
         shape::{self, ConnectionExt as _},
         xproto::{
-            AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, KeyButMask, StackMode,
+            AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, KeyButMask, Rectangle,
+            StackMode,
         },
     },
     rust_connection::RustConnection,
@@ -22,6 +23,8 @@ use x11rb::{
 pub struct Native {
     display: Rc<Display>,
     window: u32,
+    /// The input shape last set, which need not be sent again.
+    input: Rc<Cell<Option<Option<(i16, i16, u16, u16)>>>>,
 }
 
 struct Display {
@@ -112,14 +115,43 @@ impl Native {
             RawWindowHandle::Xcb(handle) => Ok(Self {
                 display: Display::shared()?,
                 window: handle.window.get(),
+                input: Rc::default(),
             }),
             _ => bail!("Not an X11 window"),
         }
     }
 
-    /// Makes the window ignore the pointer. It never takes the focus, because the
-    /// window manager does not manage popups.
+    /// Makes the window ignore the pointer until `accept`. It never takes the focus,
+    /// because the window manager does not manage popups.
     pub fn make_stage(&self) -> anyhow::Result<()> {
+        self.set_input(None)
+    }
+
+    /// Lets the pointer reach the window only inside `area`, in window pixels.
+    pub fn accept(&self, area: Option<Bounds<DevicePixels>>) {
+        let input = area.map(|area| {
+            (
+                area.left().0 as i16,
+                area.top().0 as i16,
+                area.size.width.0 as u16,
+                area.size.height.0 as u16,
+            )
+        });
+        if self.input.get() == Some(input) {
+            return;
+        }
+        if let Err(error) = self.set_input(input) {
+            eprintln!("Cannot shape X11 window input: {error:#}");
+        }
+    }
+
+    fn set_input(&self, input: Option<(i16, i16, u16, u16)>) -> anyhow::Result<()> {
+        let rectangles = input.map(|(x, y, width, height)| Rectangle {
+            x,
+            y,
+            width,
+            height,
+        });
         self.display
             .connection
             .shape_rectangles(
@@ -129,9 +161,10 @@ impl Native {
                 self.window,
                 0,
                 0,
-                &[],
+                rectangles.as_slice(),
             )?
             .check()?;
+        self.input.set(Some(input));
         Ok(())
     }
 

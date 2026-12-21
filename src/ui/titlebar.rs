@@ -97,9 +97,11 @@ impl Fleetop {
             .child(segment(Mode::Overview, "Overview"))
     }
 
-    /// The filled bar's height. A tile has no title bar.
-    pub(crate) fn titlebar_height(&self) -> Option<Rems> {
-        (!self.layout.tile).then(|| dp(BAR))
+    /// The filled part of the title bar, as tall as it shows, and its opacity. A tile
+    /// has no title bar.
+    pub(crate) fn titlebar_fill(&self, width: f32) -> Option<(Rems, f32)> {
+        let open = 1. - self.tile_progress();
+        (open > 0.).then(|| (dp(BAR.min(self.bar_height(width) * open)), open))
     }
 
     pub(super) fn bar_height(&self, width: f32) -> f32 {
@@ -339,29 +341,35 @@ impl Fleetop {
                 )
             })
             .child(gear);
-        let bar = TitleBar::new()
-            // Linux's custom close button bypasses the native close request.
-            .on_close_window(cx.listener(|app, _, window, cx| app.hide(window, cx)))
-            .h(dp(BAR))
-            .bg(if self.staged(window) {
-                // The stage fills the bar, to round it with its own corners.
-                transparent_black()
-            } else {
-                rgb(p.title).into()
-            })
-            .border_b_1()
-            .border_color(rgb(p.line))
-            .child(
-                row()
-                    .flex_1()
-                    .px(dp(10.))
-                    .gap(dp(if width > 550. { 16. } else { 4. }))
-                    .whitespace_nowrap()
-                    .child(brand)
-                    .when(inline, |bar| bar.child(Self::summary(totals, width, p)))
-                    .child(div().flex_1())
-                    .child(controls),
-            );
+        let content = row()
+            .flex_1()
+            .px(dp(10.))
+            .gap(dp(if width > 550. { 16. } else { 4. }))
+            .whitespace_nowrap()
+            .child(brand)
+            .when(inline, |bar| bar.child(Self::summary(totals, width, p)))
+            .child(div().flex_1())
+            .child(controls);
+        let bar = if self.staged(window) {
+            // A peek cannot be moved, maximized or closed, and the stage fills the bar
+            // to round it with its own corners.
+            row()
+                .h(dp(BAR))
+                .border_b_1()
+                .border_color(rgb(p.line))
+                .child(content)
+                .into_any_element()
+        } else {
+            TitleBar::new()
+                // Linux's custom close button bypasses the native close request.
+                .on_close_window(cx.listener(|app, _, window, cx| app.hide(window, cx)))
+                .h(dp(BAR))
+                .bg(rgb(p.title))
+                .border_b_1()
+                .border_color(rgb(p.line))
+                .child(content)
+                .into_any_element()
+        };
         div().flex_shrink_0().child(bar).when(!inline, |view| {
             view.child(Self::summary(totals, width, p).justify_center().h(dp(30.)))
         })

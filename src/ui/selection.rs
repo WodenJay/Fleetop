@@ -79,9 +79,13 @@ impl Fleetop {
     pub(super) fn select_click(
         &mut self,
         alias: &str,
-        modifiers: Modifiers,
+        mut modifiers: Modifiers,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.staged(window) {
+            modifiers = crate::peek::without_shortcut(modifiers, self.hotkey.modifiers());
+        }
         if modifiers.secondary(cx) {
             self.selection.toggle(alias);
         } else if modifiers.shift {

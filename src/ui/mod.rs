@@ -120,6 +120,15 @@ struct TileTransition {
     from: Pixels,
     to: Pixels,
     detail: Option<(String, detail::Origin)>,
+    /// Started in a peek, which must open the pending detail where its card was.
+    peek: bool,
+}
+
+impl TileTransition {
+    fn eased(&self) -> f32 {
+        let t = (self.started.elapsed().as_secs_f32() / 0.18).min(1.);
+        t * t * (3. - 2. * t)
+    }
 }
 
 impl Fleetop {
@@ -127,50 +136,101 @@ impl Fleetop {
         Filter::new(&self.search.read(cx).value())
     }
 
+    /// The main window owns the size of a tile, even while it is closed. A peek
+    /// changes that size and follows it.
     fn toggle_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.motion.tile.is_some() {
             return;
         }
-        let from = window.viewport_size().height;
-        let width = f32::from(window.viewport_size().width) / scale(window);
+        let mut shown = None;
+        if self.staged(window) {
+            let _ = self.main.handle().update(cx, |_, main, _| {
+                self.save_window_size(main);
+                shown = Some(main.viewport_size());
+            });
+        } else {
+            self.save_window_size(window);
+            shown = Some(window.viewport_size());
+        }
+        let closed = match shown {
+            Some(_) => None,
+            None => Some(self.main.launch_bounds(&self.layout, cx).1),
+        };
+        let main = shown.or(closed.map(|state| state.get_bounds().size));
+        let Some(main) = main else { return };
+        // A peek may be capped smaller, but a tile is the same from either window.
+        let width = f32::from(main.width) / scale(window);
         let removed =
-            px((self.bar_height(width) + self.dashboard_chrome(from) - 26.) * scale(window));
-        self.save_window_size(window);
+            px((self.bar_height(width) + self.dashboard_chrome(main.height) - 26.) * scale(window));
         self.motion.restore_hover = false;
         let to = self
             .layout
-            .toggle_tile(from, removed, px(26. * scale(window)));
+            .toggle_tile(main.height, removed, px(26. * scale(window)));
+        if let Some(state) = closed {
+            self.save_closed_bounds(state, size(main.width, to));
+        }
         self.motion.tile = Some(TileTransition {
             started: std::time::Instant::now(),
-            from,
+            from: main.height,
             to,
             detail: None,
+            peek: self.staged(window),
         });
         window.blur(cx);
         cx.notify();
     }
 
+    /// How far the title bar is folded away: 1 in a tile.
+    fn tile_progress(&self) -> f32 {
+        let t = self.motion.tile.as_ref().map_or(1., TileTransition::eased);
+        if self.layout.tile { t } else { 1. - t }
+    }
+
     fn tile_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
-        let Some(animation) = self.motion.tile.as_ref().filter(|_| !self.staged(window)) else {
-            return if self.layout.tile { 1. } else { 0. };
+        let progress = self.tile_progress();
+        let Some(animation) = self.motion.tile.as_ref() else {
+            return progress;
         };
-        let t = (animation.started.elapsed().as_secs_f32() / 0.18).min(1.);
-        let t = t * t * (3. - 2. * t);
-        let mut target = window.viewport_size();
-        target.height = animation.from + (animation.to - animation.from) * t;
-        if target != window.viewport_size() {
-            window.resize(target);
-        }
-        if t < 1. {
-            window.request_animation_frame();
+        let t = animation.eased();
+        let height = animation.from + (animation.to - animation.from) * t;
+        if self.staged(window) {
+            self.peek.fit_height(height);
         } else {
-            let pending = self.motion.tile.take().and_then(|a| a.detail);
-            self.save_window_bounds(window, Some(target));
-            if let Some((alias, origin)) = pending {
-                self.open_detail(alias, origin, window, cx);
+            let mut target = window.viewport_size();
+            target.height = height;
+            if target != window.viewport_size() {
+                window.resize(target);
             }
         }
-        if self.layout.tile { t } else { 1. - t }
+        let peek_finishes = animation.peek && self.peek.showing();
+        if t < 1. {
+            window.request_animation_frame();
+        } else if self.staged(window) || !peek_finishes {
+            self.finish_tile(window, cx);
+        }
+        progress
+    }
+
+    /// Either window may get there first: a covered main window may not draw at all.
+    fn finish_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(animation) = self.motion.tile.take() else {
+            return;
+        };
+        let save = |app: &mut Self, main: &mut Window| {
+            let target = size(main.viewport_size().width, animation.to);
+            if target != main.viewport_size() {
+                main.resize(target);
+            }
+            app.save_window_bounds(main, Some(target));
+        };
+        if self.staged(window) {
+            let _ = self.main.handle().update(cx, |_, main, _| save(self, main));
+        } else {
+            save(self, window);
+        }
+        if let Some((alias, origin)) = animation.detail {
+            self.open_detail(alias, origin, window, cx);
+        }
     }
 }
 
