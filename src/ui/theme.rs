@@ -1,4 +1,5 @@
 mod palettes;
+mod spread;
 mod widgets;
 
 use crate::settings::{Appearance, Layout, Scale};
@@ -169,7 +170,10 @@ impl Fade {
 }
 
 pub(super) type Colors = Palette;
-pub(super) const USER_COLORS: usize = 7;
+/// Past this many users colors repeat; new ones would barely differ from the rest anyway.
+pub(super) const USER_COLORS: usize = 64;
+/// Hand-tuned per theme; the widget accents reuse them.
+const PICKED_USER_COLORS: usize = 7;
 
 pub(super) fn palette(cx: &App) -> Colors {
     cx.global::<Fade>().current

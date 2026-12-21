@@ -14,8 +14,10 @@ pub(super) fn memory(memory: &Memory) -> String {
 }
 
 pub(super) fn track(height: f32, p: Colors) -> Div {
+    // The gap keeps the boundary visible between two users with similar colors.
     row()
         .h(dp(height))
+        .gap(px(1.))
         .rounded_full()
         .overflow_hidden()
         .bg(rgb(p.line))
@@ -35,13 +37,13 @@ pub(super) fn ram_bar(ram: &Memory, height: f32, p: Colors) -> Div {
 }
 
 /// Palette slots for every user in the fleet, so one user has one color on
-/// every host. Each user takes their hashed slot, or the next free one when
-/// someone sorted earlier holds it. Slots repeat only past the palette size.
+/// every server. A user keeps the first slot they get until Fleetop restarts,
+/// even after leaving, so a color never moves to someone else.
 #[derive(Default)]
 pub(crate) struct UserColors(HashMap<String, usize>);
 
 impl UserColors {
-    pub(super) fn new<'a>(hosts: impl IntoIterator<Item = &'a Snapshot>) -> Self {
+    pub(super) fn observe<'a>(&mut self, hosts: impl IntoIterator<Item = &'a Snapshot>) {
         let users: BTreeSet<&str> = hosts
             .into_iter()
             .flat_map(|host| {
@@ -59,34 +61,21 @@ impl UserColors {
                     .filter(|name| *name != host.ssh_user)
             })
             .collect();
-        let mut taken = [false; USER_COLORS];
-        let slots = users
-            .into_iter()
-            .map(|name| {
-                let start = home(name);
-                let slot = (start..start + USER_COLORS)
-                    .map(|i| i % USER_COLORS)
-                    .find(|&i| !taken[i])
-                    .unwrap_or(start);
-                taken[slot] = true;
-                (name.to_owned(), slot)
-            })
-            .collect();
-        Self(slots)
+        for name in users {
+            if !self.0.contains_key(name) {
+                self.0.insert(name.to_owned(), self.0.len());
+            }
+        }
     }
 
     pub(super) fn color(&self, user: &str, login: &str, p: Colors) -> u32 {
         if user == login {
             return p.mine;
         }
-        p.users[self.0.get(user).copied().unwrap_or_else(|| home(user))]
+        self.0
+            .get(user)
+            .map_or(p.muted, |&slot| p.users[slot % USER_COLORS])
     }
-}
-
-fn home(name: &str) -> usize {
-    name.bytes()
-        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b.into())) as usize
-        % USER_COLORS
 }
 
 impl super::motion::GpuDisplay<'_> {
@@ -123,18 +112,29 @@ mod tests {
     use crate::settings::Appearance;
 
     #[test]
-    fn users_get_distinct_colors_across_the_fleet() {
+    fn users_keep_their_colors_while_others_come_and_go() {
         let p = Appearance::ALL[0].palette();
         let host = |users: &[&str]| crate::model::Snapshot {
             ssh_user: "me".into(),
             logged_in: Some(users.iter().map(|u| u.to_string()).collect()),
             ..Default::default()
         };
-        // kqian10 and rcampbe2 share a hashed slot; gchen111 hashes to the slot rcampbe2 moves to.
-        let hosts = [host(&["kqian10", "rcampbe2"]), host(&["gchen111", "me"])];
-        let users = UserColors::new(&hosts);
-        let colors = ["kqian10", "rcampbe2", "gchen111"].map(|u| users.color(u, "me", p));
-        assert!(colors[0] != colors[1] && colors[1] != colors[2] && colors[0] != colors[2]);
+        let mut users = UserColors::default();
+        users.observe(&[host(&["mike", "me"])]);
+        let mike = users.color("mike", "me", p);
+        let crowd: Vec<String> = (0..20).map(|i| format!("user{i}")).collect();
+        let crowd: Vec<&str> = crowd.iter().map(String::as_str).collect();
+        users.observe(&[host(&crowd), host(&["alice"])]);
+        users.observe(&[host(&["mike"])]);
+        assert_eq!(users.color("mike", "me", p), mike);
+        let colors: Vec<u32> = crowd
+            .iter()
+            .chain(&["alice", "mike"])
+            .map(|u| users.color(u, "me", p))
+            .collect();
+        for (i, color) in colors.iter().enumerate() {
+            assert!(!colors[..i].contains(color), "color {i} repeats");
+        }
         assert_eq!(users.color("me", "me", p), p.mine);
     }
 }

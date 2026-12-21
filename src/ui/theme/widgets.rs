@@ -26,7 +26,7 @@ impl Palette {
         paint!(self.ink => primary_foreground, button_primary_foreground, sidebar_primary_foreground, danger_foreground, button_danger_foreground, info_foreground, button_info_foreground, success_foreground, button_success_foreground, warning_foreground, button_warning_foreground);
         paint!(self.online => success, button_success, chart_bullish);
         paint!(self.error => danger, button_danger, chart_bearish);
-        let [cyan, orange, pink, green, blue, purple, red] = self.users;
+        let [cyan, orange, pink, green, blue, purple, red, ..] = self.users;
         paint!(cyan => cyan, cyan_light, chart_1);
         paint!(orange => yellow, yellow_light, chart_2, warning, button_warning);
         paint!(pink => chart_3);

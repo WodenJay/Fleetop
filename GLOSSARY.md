@@ -10,6 +10,12 @@ An entry in `~/.ssh/config` that Fleetop monitors and shows as a card.
 _Avoid_: host, machine, node
 _Code_: `Host`, `hosts`, `alias`; the UI says "host".
 
+**User**:
+A person on a Server, known by their login name. The same name on different
+Servers is the same User. Your own login is shown as "You".
+_Avoid_: account, owner
+_Code_: `user`, `Allocation::user`; your own login is `ssh_user`.
+
 **Pin group**:
 The "Pinned" group at the top, holding the servers the user chose to keep first.
 _Avoid_: pin or pinned on their own

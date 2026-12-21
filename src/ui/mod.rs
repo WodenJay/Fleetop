@@ -261,7 +261,7 @@ impl Render for Fleetop {
             self.motion.fold.take_if(|f| !f.held(&self.motion.reorder));
         }
         let hosts = || self.sessions.hosts();
-        self.motion.users = metrics::UserColors::new(hosts());
+        self.motion.users.observe(hosts());
         for host in hosts() {
             if self.motion.update(host, now) {
                 window.request_animation_frame();
