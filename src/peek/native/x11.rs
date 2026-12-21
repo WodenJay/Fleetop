@@ -18,13 +18,16 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
+/// Where a window takes the pointer: x, y, width and height, or nowhere.
+type InputShape = Option<(i16, i16, u16, u16)>;
+
 /// A window reached over our own connection: GPUI does not share its own.
 #[derive(Clone)]
 pub struct Native {
     display: Rc<Display>,
     window: u32,
     /// The input shape last set, which need not be sent again.
-    input: Rc<Cell<Option<Option<(i16, i16, u16, u16)>>>>,
+    input: Rc<Cell<Option<InputShape>>>,
 }
 
 struct Display {
@@ -145,7 +148,7 @@ impl Native {
         }
     }
 
-    fn set_input(&self, input: Option<(i16, i16, u16, u16)>) -> anyhow::Result<()> {
+    fn set_input(&self, input: InputShape) -> anyhow::Result<()> {
         let rectangles = input.map(|(x, y, width, height)| Rectangle {
             x,
             y,
