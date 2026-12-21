@@ -27,7 +27,7 @@ pub(super) fn fill_users(p: &mut Palette) {
             p.users[..PICKED_USER_COLORS]
                 .iter()
                 .chain([&p.mine])
-                .map(|&taken| dist(*lab, oklab(taken)))
+                .map(|&taken| oklab_distance(*lab, oklab(taken)))
                 .fold(f32::INFINITY, f32::min)
         })
         .collect();
@@ -38,7 +38,7 @@ pub(super) fn fill_users(p: &mut Palette) {
         let (color, lab) = candidates[best];
         p.users[slot] = color;
         for (near, (_, other)) in nearest.iter_mut().zip(&candidates) {
-            *near = near.min(dist(lab, *other));
+            *near = near.min(oklab_distance(lab, *other));
         }
     }
 }
@@ -46,10 +46,10 @@ pub(super) fn fill_users(p: &mut Palette) {
 /// Perceptual distance in OKLab, where about 0.02 is the smallest visible step.
 #[cfg(test)]
 pub(super) fn distance(a: u32, b: u32) -> f32 {
-    dist(oklab(a), oklab(b))
+    oklab_distance(oklab(a), oklab(b))
 }
 
-fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+fn oklab_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     a.iter()
         .zip(b)
         .map(|(x, y)| (x - y).powi(2))

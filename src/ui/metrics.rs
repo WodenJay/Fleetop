@@ -14,10 +14,8 @@ pub(super) fn memory(memory: &Memory) -> String {
 }
 
 pub(super) fn track(height: f32, p: Colors) -> Div {
-    // The gap keeps the boundary visible between two users with similar colors.
     row()
         .h(dp(height))
-        .gap(px(1.))
         .rounded_full()
         .overflow_hidden()
         .bg(rgb(p.line))
@@ -97,13 +95,17 @@ pub(super) fn memory_segment(
     p: Colors,
 ) -> Div {
     let tint = name.map_or(p.muted, |name| users.color(name, login, p));
-    segment(fraction, tint).when(name == Some(login), |bar| {
-        bar.child(
-            div()
-                .size_full()
-                .bg(pattern_slash(rgba(p.panel << 8 | 0x70), 2.5, 5.)),
-        )
-    })
+    // The border sits inside the width, so the bar still adds up to the total memory.
+    segment(fraction, tint)
+        .border_l(px(1.))
+        .border_color(rgb(p.line))
+        .when(name == Some(login), |bar| {
+            bar.child(
+                div()
+                    .size_full()
+                    .bg(pattern_slash(rgba(p.panel << 8 | 0x70), 2.5, 5.)),
+            )
+        })
 }
 
 #[cfg(test)]

@@ -12,9 +12,9 @@ _Code_: `Host`, `hosts`, `alias`; the UI says "host".
 
 **User**:
 A person on a Server, known by their login name. The same name on different
-Servers is the same User. Your own login is shown as "You".
+Servers is the same User.
 _Avoid_: account, owner
-_Code_: `user`, `Allocation::user`; your own login is `ssh_user`.
+_Code_: `user`, `Allocation::user`; your own login is `ssh_user`, UI "You".
 
 **Pin group**:
 The "Pinned" group at the top, holding the servers the user chose to keep first.
