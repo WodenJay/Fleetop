@@ -10,6 +10,7 @@
 - For Windows UI checks, run `scripts/ui-smoke.ps1` and inspect the screenshots under `target/ui-smoke/`.
 - To publish a committed version bump, use `bash scripts/release.sh vX.Y.Z < notes.md` (Markdown bullets). It waits for Desktop CI before tagging.
 - For agents: do NOT change or create `README.md`.
+- Add or change a `GLOSSARY.md` term only after discussing it with the user and getting their explicit approval.
 
 ## Agent skills
 
