@@ -1,4 +1,5 @@
 mod sessions;
+mod update;
 pub mod window;
 
 use sessions::Sessions;
@@ -41,6 +42,8 @@ pub fn totals<'a>(hosts: impl Iterator<Item = &'a crate::model::Snapshot>) -> To
 pub struct Fleetop {
     _shortcut: Subscription,
     pub main: window::MainWindow,
+    /// When the app last went to the background, or started.
+    pub last_shown: std::time::Instant,
     pub sessions: Sessions<Task<()>>,
     pub search: Entity<InputState>,
     pub updates: Entity<crate::ui::updates::Updates>,
@@ -55,10 +58,17 @@ pub struct Fleetop {
 }
 
 impl Fleetop {
-    pub fn new(layout: Layout, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        layout: Layout,
+        resume: crate::update::Resume,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self::watch_close(window, cx);
-        let updates = cx.new(crate::ui::updates::Updates::new);
+        let updates =
+            cx.new(|cx| crate::ui::updates::Updates::new(layout.updates, resume.error, cx));
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        Self::watch_updates(&updates, cx);
         let search = cx.new(|cx| {
             InputState::new(window, cx)
                 .clean_on_escape()
@@ -85,6 +95,7 @@ impl Fleetop {
             let _ = this.update(cx, |app, cx| {
                 app.aliases = aliases;
                 app.sync_visibility(cx);
+                app.sessions.resume_alerts(resume.alerts);
                 cx.notify();
             });
         })
@@ -94,6 +105,7 @@ impl Fleetop {
             sessions: Sessions::default(),
             _shortcut: Self::intercept_shortcuts(cx),
             main: window::MainWindow::new(window),
+            last_shown: std::time::Instant::now(),
             updates,
             settings: None,
             search,

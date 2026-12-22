@@ -1,8 +1,48 @@
+use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf, thread, time::Duration};
 #[cfg(unix)]
 use std::{io, path::Path, time::Instant};
 
 const HANDOFF: &str = "FLEETOP_RESTART_DIR";
+
+const RESUME: &str = "FLEETOP_RESUME";
+pub(super) const ERROR: &str = "FLEETOP_UPDATE_ERROR";
+
+/// What the app carries over an update restart, whether or not the update works out.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Resume {
+    /// Start without opening the main window.
+    pub background: bool,
+    /// Servers with an armed GPU alert.
+    pub alerts: Vec<String>,
+    /// Why the update was rolled back.
+    #[serde(skip)]
+    pub error: Option<String>,
+}
+
+impl Resume {
+    pub(super) fn pass_to(&self, helper: &mut std::process::Command) -> anyhow::Result<()> {
+        helper.env(RESUME, serde_json::to_string(self)?);
+        Ok(())
+    }
+
+    /// Call before any thread starts. Removes the variables, so that terminals
+    /// opened from Fleetop do not inherit them.
+    pub fn take() -> Self {
+        let take = |name: &str| {
+            let value = std::env::var(name).ok();
+            // SAFETY: `main` has not started another thread yet.
+            unsafe { std::env::remove_var(name) };
+            value
+        };
+        let mut resume: Self = take(RESUME)
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        resume.error = take(ERROR);
+        resume
+    }
+}
 
 pub fn restart_dir() -> Option<PathBuf> {
     let name = std::env::var(HANDOFF).ok()?;
@@ -13,8 +53,13 @@ pub fn restart_dir() -> Option<PathBuf> {
     {
         return None;
     }
-    let work = super::destination().ok()?.with_file_name(name);
-    work.is_dir().then_some(work)
+    let sibling = super::destination().ok()?.with_file_name(&name);
+    // Windows versions after 0.6.7 stage updates in the data directory.
+    let mut places = vec![sibling];
+    if cfg!(windows) {
+        places.push(crate::instance::directory().join(&name));
+    }
+    places.into_iter().find(|work| work.is_dir())
 }
 
 pub fn window_opened(work: PathBuf) {

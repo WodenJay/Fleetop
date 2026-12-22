@@ -21,11 +21,13 @@ fn helper_waits_for_exit_and_cleans_up_after_success_or_rollback() -> Result<()>
             if env::args().nth(1).is_some() {
                 std::thread::sleep(Duration::from_secs(30));
             } else if let Ok(name) = env::var("FLEETOP_RESTART_DIR") {
-                let dir = env::current_exe().unwrap().with_file_name(name);
+                let dir = env::current_exe().unwrap().with_file_name("data").join(name);
                 assert!(dir.join("previous.exe").is_file());
                 if env::var_os("REJECT_UPDATE").is_some() { return; }
                 fs::write(dir.join("ready"), "").unwrap();
                 std::thread::sleep(Duration::from_millis(500));
+            } else if let Ok(error) = env::var("FLEETOP_UPDATE_ERROR") {
+                fs::write(env::current_exe().unwrap().with_file_name("error"), error).unwrap();
             }
         }
     "#,
@@ -41,12 +43,17 @@ fn helper_waits_for_exit_and_cleans_up_after_success_or_rollback() -> Result<()>
         .wait()?
         .success()
     );
+    let data = root.join("data");
+    fs::create_dir(&data)?;
     for rollback in [false, true] {
         let target = root.join("Fleetop test.exe");
         fs::copy(&stub, &target)?;
+        // Explorer keeps an icon in place only while its file stays the same file.
+        let same_file = root.join(format!("link {rollback}"));
+        fs::hard_link(&target, &same_file)?;
         let work = tempfile::Builder::new()
             .prefix(".fleetop-")
-            .tempdir_in(root)?;
+            .tempdir_in(&data)?;
         let next = work.path().join("fleetop.exe");
         fs::copy(&stub, &next)?;
         fs::OpenOptions::new()
@@ -67,9 +74,22 @@ fn helper_waits_for_exit_and_cleans_up_after_success_or_rollback() -> Result<()>
         old.wait()?;
         assert_eq!(helper.wait()?.success(), !rollback);
         assert_eq!(fs::read(&target)?.ends_with(b"new"), !rollback);
+        assert!(fs::read(&same_file)? == fs::read(&target)?);
         assert!(!work.path().exists());
         thread::sleep(Duration::from_millis(550));
+        assert_eq!(root.join("error").exists(), rollback);
     }
+    let target = root.join("Fleetop test.exe");
+    let before = fs::read(&target)?;
+    let work = tempfile::tempdir_in(&data)?;
+    let mut old = crate::process::spawn(Command::new(&target).arg("old"))?;
+    let cmd = command_for(&target, work.path(), &root.join("startup.lock"), old.id())?;
+    let helper = start_waiting(cmd, work.path())?;
+    Prepared { helper, work }.cancel();
+    old.kill()?;
+    old.wait()?;
+    assert!(fs::read(&target)? == before);
+    assert!(fs::read_dir(&data)?.next().is_none());
     Ok(())
 }
 

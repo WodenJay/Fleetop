@@ -6,11 +6,13 @@ use super::Verified;
 #[cfg(any(not(windows), test))]
 use anyhow::ensure;
 use anyhow::{Context, Result, bail};
-pub use handoff::{restart_dir, window_opened};
+pub use handoff::{Resume, restart_dir, window_opened};
+use helper::Prepared;
 #[cfg(unix)]
 pub use helper::run_helper;
 use std::{
     fs,
+    io::Seek,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -104,14 +106,40 @@ fn command(path: &Path) -> Command {
     }
 }
 
-pub fn restart(package: Verified) -> Result<()> {
+const NOT_WRITABLE: &str = "Cannot write to the installation directory. Install manually";
+
+#[cfg(windows)]
+fn staging(target: &Path) -> Result<PathBuf> {
+    // A running executable reports a sharing violation, unless access is denied anyway.
+    if let Err(err) = fs::OpenOptions::new().write(true).open(target)
+        && err.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        return Err(err).context(NOT_WRITABLE);
+    }
+    // Not beside the target: on the desktop, the directory would show up as an icon.
+    let dir = crate::instance::directory();
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Swapping the applications needs both on one file system.
+#[cfg(unix)]
+fn staging(target: &Path) -> Result<PathBuf> {
+    Ok(target.parent().context("Invalid install path")?.to_owned())
+}
+
+/// Does everything that can be done while Fleetop still runs.
+pub fn prepare(package: &Verified, resume: &Resume) -> Result<Prepared> {
     let target = destination()?;
     let work = tempfile::Builder::new()
         .prefix(".fleetop-")
-        .tempdir_in(target.parent().context("Invalid install path")?)
-        .context("Cannot write to the installation directory. Install manually")?;
-    stage(package.0, work.path())?;
-    helper::start(&target, work)
+        .tempdir_in(staging(&target)?)
+        .context(NOT_WRITABLE)?;
+    // The clone shares its position with a package that an earlier attempt has read.
+    let mut file = package.0.try_clone()?;
+    file.rewind()?;
+    stage(file, work.path())?;
+    Prepared::start(&target, work, resume)
 }
 
 #[cfg(unix)]

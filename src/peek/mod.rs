@@ -319,6 +319,7 @@ async fn clear_stage(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     let stage = cx.update(|cx| {
         view.update(cx, |app, cx| {
             app.peek.frame.take()?;
+            app.last_shown = std::time::Instant::now();
             cx.notify();
             app.peek.stage.clone()
         })
@@ -337,7 +338,9 @@ async fn configure(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<
     let stage = cx.update(|cx| {
         view.update(cx, |app, _| {
             app.peek.reset();
-            app.peek.frame = None;
+            if app.peek.frame.take().is_some() {
+                app.last_shown = std::time::Instant::now();
+            }
             app.peek.stage.take()
         })
     });

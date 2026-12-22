@@ -4,6 +4,16 @@ $target = $env:FLEETOP_TARGET
 $next = [IO.Path]::Combine($work, 'fleetop.exe')
 $backup = [IO.Path]::Combine($work, 'previous.exe')
 $ready = [IO.Path]::Combine($work, 'ready')
+# Antivirus scanners can hold a new or just closed executable for a moment.
+function Invoke-Retry([scriptblock]$action) {
+    for ($i = 0; ; $i++) {
+        try { return & $action }
+        catch {
+            if ($i -ge 20) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
 $old = [Diagnostics.Process]::GetProcessById([int]$env:FLEETOP_PARENT)
 # Pin the process handle before acknowledging startup. Never look up the PID again.
 $null = $old.Handle
@@ -19,7 +29,13 @@ try {
     $env:FLEETOP_RESTART_DIR = [IO.Path]::GetFileName($work)
     $env:FLEETOP_PARENT = $env:FLEETOP_WORK = $env:FLEETOP_TARGET = $env:FLEETOP_GATE = $null
     try {
-        [IO.File]::Replace($next, $target, $backup)
+        [IO.File]::Copy($target, $backup)
+        # Fail here, while the original is still whole, if it cannot be written.
+        Invoke-Retry { [IO.File]::Open($target, 'Open', 'ReadWrite', 'None').Dispose() }
+        # Overwrite the file instead of swapping it: Explorer takes a swapped file for a
+        # new one and moves its icon to the next free spot.
+        $changed = $true
+        Invoke-Retry { [IO.File]::Copy($next, $target, $true) }
         $app = [Diagnostics.Process]::Start($target)
         $timer = [Diagnostics.Stopwatch]::StartNew()
         while (![IO.File]::Exists($ready)) {
@@ -31,21 +47,19 @@ try {
             }
         }
     } catch {
-        if ([IO.File]::Exists($backup)) {
-            if ([IO.File]::Exists($target)) { [IO.File]::Replace($backup, $target, $next) }
-            else { [IO.File]::Move($backup, $target) }
-        }
+        $env:FLEETOP_UPDATE_ERROR = $_.Exception.Message
+        # A failure here ends the script and leaves the backup.
+        if ($changed) { Invoke-Retry { [IO.File]::Copy($backup, $target, $true) } }
         $env:FLEETOP_RESTART_DIR = $null
         $gate.Dispose()
         $null = [Diagnostics.Process]::Start($target)
-        [IO.File]::Delete($next)
         $failed = $true
     }
 } finally {
     $gate.Dispose()
 }
 # Delete only our files. Keep ready until the backup is gone for legacy clients.
-foreach ($path in @($backup, $ready, [IO.Path]::Combine($work, 'waiting'), $work)) {
+foreach ($path in @($next, $backup, $ready, [IO.Path]::Combine($work, 'waiting'), $work)) {
     for ($i = 0; ; $i++) {
         try {
             if ($path -eq $work) { [IO.Directory]::Delete($path) }

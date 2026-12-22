@@ -11,9 +11,33 @@ use gpui_kit::{
     *,
 };
 
-use crate::ui::{dp, palette, row, titlebar::LOGO, updates::Updates};
+use crate::{
+    app::Fleetop,
+    settings::UpdateMode,
+    ui::{dp, palette, row, titlebar::LOGO, updates::Updates},
+};
 
-pub(super) fn page(updates: Entity<Updates>) -> SettingPage {
+pub(super) fn page(view: WeakEntity<Fleetop>, updates: Entity<Updates>) -> SettingPage {
+    let shown = view.clone();
+    let automatic = SettingField::switch(
+        move |cx| {
+            shown
+                .upgrade()
+                .is_some_and(|app| app.read(cx).layout.updates == UpdateMode::Automatic)
+        },
+        move |on, cx| {
+            let mode = if on {
+                UpdateMode::Automatic
+            } else {
+                UpdateMode::Manual
+            };
+            let _ = view.update(cx, |app, cx| {
+                app.edit_preferences(|layout| layout.updates = mode, cx);
+                app.updates
+                    .update(cx, |updates, cx| updates.set_mode(mode, cx));
+            });
+        },
+    );
     let header = SettingItem::render(|_, _, cx| {
         let p = palette(cx);
         row()
@@ -47,15 +71,21 @@ pub(super) fn page(updates: Entity<Updates>) -> SettingPage {
                 .on_click(move |_, _, cx| cx.open_url(url))
         })
     };
+    let mut group = SettingGroup::new()
+        .title("Updates")
+        .item(SettingItem::render(move |_, _, _| updates.clone()));
+    // Cargo installations cannot update themselves.
+    if crate::update::DISTRIBUTION {
+        group = group.item(
+            SettingItem::new("Update automatically", automatic)
+                .description("Installs updates and restarts while Fleetop is hidden in the tray."),
+        );
+    }
     SettingPage::new("About")
         .icon(IconName::Info)
         .resettable(false)
         .group(SettingGroup::new().item(header))
-        .group(
-            SettingGroup::new()
-                .title("Updates")
-                .item(SettingItem::render(move |_, _, _| updates.clone())),
-        )
+        .group(group)
         .group(
             SettingGroup::new()
                 .title("Links")

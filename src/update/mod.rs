@@ -1,7 +1,7 @@
 mod install;
 #[cfg(unix)]
 pub use install::run_helper;
-pub use install::{restart, restart_dir, window_opened};
+pub use install::{Resume, prepare, restart_dir, window_opened};
 
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, blocking::Client};
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use std::{
     fs,
     io::{Read, Seek, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -51,36 +51,64 @@ fn client(timeout: u64) -> Result<Client> {
         .build()?)
 }
 
-fn due(path: &Path, now: u64, manual: bool) -> bool {
-    if !manual
-        && let Some(last) = fs::read_to_string(path)
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-        && last <= now
-        && now - last < 86400
-    {
-        return false;
-    }
-    // An unwritable cache must not disable checks.
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent).and_then(|_| fs::write(path, now.to_string()));
-    }
-    true
+fn cache(name: &str) -> Option<PathBuf> {
+    Some(dirs::cache_dir()?.join("Fleetop").join(name))
 }
 
-pub fn check(manual: bool) -> Result<Option<Release>> {
+fn remember(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, text)
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// A little under a day. The hourly timer would otherwise just miss it, and wait
+/// for the next hour.
+const CHECK_INTERVAL: u64 = 24 * 60 * 60 - 10 * 60;
+
+fn due_at(path: &Path, now: u64) -> bool {
+    !fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .is_some_and(|last| last <= now && now - last < CHECK_INTERVAL)
+}
+
+/// Whether the last successful check was a day ago.
+pub fn due() -> bool {
+    crate::UI_SMOKE.get().is_none() && cache("last-check").is_none_or(|path| due_at(&path, now()))
+}
+
+/// Whether installing `tag` was already tried. Still running an older version then
+/// means that it failed.
+pub fn attempted(tag: &str) -> bool {
+    cache("attempted-update").is_some_and(|path| fs::read_to_string(path).is_ok_and(|t| t == tag))
+}
+
+pub fn remember_attempt(tag: &str) -> Result<()> {
+    let path = cache("attempted-update").context("No cache directory")?;
+    remember(&path, tag).context("Cannot record the update")
+}
+
+pub fn check() -> Result<Option<Release>> {
     if crate::UI_SMOKE.get().is_some() {
         return Ok(None);
     }
-    if let Some(dir) = dirs::cache_dir()
-        && !due(
-            &dir.join("Fleetop/last-check"),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
-            manual,
-        )
-    {
-        return Ok(None);
+    let release = latest()?;
+    // An unwritable cache must not disable checks.
+    if let Some(path) = cache("last-check") {
+        let _ = remember(&path, &now().to_string());
     }
+    Ok(release)
+}
+
+fn latest() -> Result<Option<Release>> {
     let response = client(20)?.get(API).send()?;
     if response.status() == StatusCode::NOT_FOUND {
         return Ok(None);
@@ -192,14 +220,15 @@ mod tests {
     }
 
     #[test]
-    fn daily_check_survives_restart_and_manual_bypasses_it() {
+    fn a_successful_check_lasts_a_day() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("check");
-        assert!(due(&path, 10, false));
-        assert!(!due(&path, 86409, false));
-        assert!(due(&path, 86410, false));
-        assert!(due(&path, 86411, true));
-        assert!(due(&path, 1, false));
+        let path = dir.path().join("Fleetop/check");
+        assert!(due_at(&path, 10));
+        remember(&path, "100").unwrap();
+        assert!(!due_at(&path, 100 + 23 * 3600));
+        // The timer started just before the last check finished.
+        assert!(due_at(&path, 95 + 24 * 3600));
+        assert!(due_at(&path, 1));
     }
     #[test]
     fn only_newer_stable_tags() {

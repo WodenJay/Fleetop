@@ -53,6 +53,16 @@ pub enum CloseAction {
     Hide,
 }
 
+/// Who downloads and installs updates. Checking for them happens either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateMode {
+    Manual,
+    #[default]
+    #[serde(other)]
+    Automatic,
+}
+
 /// What the show/hide shortcut does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -124,6 +134,7 @@ pub struct Layout {
     pub theme: Appearance,
     pub alert_sound: AlertSound,
     pub close: CloseAction,
+    pub updates: UpdateMode,
     pub window_hotkey: crate::hotkey::Binding,
     pub shortcut_mode: ShortcutMode,
     pub scale: Scale,
@@ -429,6 +440,16 @@ mod tests {
                 AlertSound::Glass
             );
         }
+    }
+
+    #[test]
+    fn updates_are_automatic_until_turned_off() {
+        let mut layout: Layout = serde_json::from_str("{}").unwrap();
+        assert_eq!(layout.updates, UpdateMode::Automatic);
+        layout.updates = UpdateMode::Manual;
+        let saved = serde_json::to_string(&layout).unwrap();
+        let loaded: Layout = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.updates, UpdateMode::Manual);
     }
 
     #[test]

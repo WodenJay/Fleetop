@@ -26,16 +26,54 @@ fn command_for(target: &Path, work: &Path, gate: &Path, parent: u32) -> Result<C
     Ok(cmd)
 }
 
-pub(super) fn start(target: &Path, work: tempfile::TempDir) -> Result<()> {
+/// A staged update whose helper waits for the word to install it.
+pub struct Prepared {
+    helper: Child,
+    work: tempfile::TempDir,
+}
+
+impl Prepared {
+    pub(super) fn start(target: &Path, work: tempfile::TempDir, resume: &Resume) -> Result<Self> {
+        let mut cmd = helper_command(target, &work)?;
+        resume.pass_to(&mut cmd)?;
+        let helper = start_waiting(cmd, work.path())?;
+        Ok(Self { helper, work })
+    }
+
+    /// The helper installs the update as soon as this process exits.
+    pub fn commit(mut self) -> Result<()> {
+        self.helper
+            .stdin
+            .take()
+            .context("Update helper is gone")?
+            .write_all(b"install\n")?;
+        let _ = self.work.keep();
+        #[cfg(unix)]
+        let _ = thread::Builder::new().spawn(|| {
+            thread::sleep(Duration::from_secs(5));
+            // SAFETY: terminate only this old process if graceful shutdown stalled.
+            unsafe { libc::_exit(0) }
+        });
+        Ok(())
+    }
+
+    /// Blocks until the helper has let go of the staged update.
+    pub fn cancel(mut self) {
+        // `wait` closes the input first, which the helper takes as a no.
+        let _ = self.helper.wait();
+    }
+}
+
+fn helper_command(target: &Path, work: &tempfile::TempDir) -> Result<Command> {
     #[cfg(windows)]
-    let cmd = command_for(
+    return command_for(
         target,
         work.path(),
         &crate::instance::directory().join("startup.lock"),
         std::process::id(),
-    )?;
+    );
     #[cfg(unix)]
-    let cmd = {
+    {
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.arg("--install-update")
             .env("FLEETOP_RESTART_DIR", work.path().file_name().unwrap());
@@ -44,18 +82,8 @@ pub(super) fn start(target: &Path, work: tempfile::TempDir) -> Result<()> {
             target.parent() == work.path().parent(),
             "Invalid update path"
         );
-        cmd
-    };
-    let mut helper = start_waiting(cmd, work.path())?;
-    helper.stdin.take().unwrap().write_all(b"install\n")?;
-    let _ = work.keep();
-    #[cfg(unix)]
-    let _ = thread::Builder::new().spawn(|| {
-        thread::sleep(Duration::from_secs(5));
-        // SAFETY: terminate only this old process if graceful shutdown stalled.
-        unsafe { libc::_exit(0) }
-    });
-    Ok(())
+        Ok(cmd)
+    }
 }
 
 fn start_waiting(mut cmd: Command, work: &Path) -> Result<Child> {
@@ -102,7 +130,10 @@ pub fn run_helper() -> Result<()> {
         Installation::Updated => Ok(()),
         Installation::Original(err) => {
             drop(instance);
-            command(&target).env_remove("FLEETOP_RESTART_DIR").spawn()?;
+            command(&target)
+                .env_remove("FLEETOP_RESTART_DIR")
+                .env(handoff::ERROR, err.to_string())
+                .spawn()?;
             Err(err).context("Update failed; restarted original application")
         }
     }

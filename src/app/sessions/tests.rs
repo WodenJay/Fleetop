@@ -18,6 +18,19 @@ fn hiding_or_cancelling_only_disarms_that_host() {
 }
 
 #[test]
+fn alerts_resume_only_on_servers_that_remain() {
+    let mut old = Sessions::<()>::default();
+    let mut layout = Layout::default();
+    old.sync(&["a".into(), "b".into()], &mut layout, |_| ());
+    old.set_alert("a", true);
+    old.set_alert("b", true);
+    let mut new = Sessions::<()>::default();
+    new.sync(&["b".into(), "c".into()], &mut layout, |_| ());
+    new.resume_alerts(old.armed_alerts());
+    assert_eq!(new.armed_alerts(), ["b"]);
+}
+
+#[test]
 fn gpu_alert_requires_two_consecutive_free_samples_and_fires_once() {
     let mut sessions = Sessions::<()>::default();
     let mut layout = Layout::default();

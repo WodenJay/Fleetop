@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|peek|tile|drag|search|notes|draft|select runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario tray|background|peek|tile|drag|search|notes|draft|select runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','peek','tile','drag','search','notes','draft','select')][string]$Scenario
+    [ValidateSet('tray','background','peek','tile','drag','search','notes','draft','select')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
@@ -167,6 +167,7 @@ function Test-Interaction($process) {
     Save-Window $process 1100 "$shots\before.png"
     $before = Get-Bounds $window
     switch ($Scenario) {
+        'background' { Capture opened }
         'tray' {
             $tray = [Shot]::Tray($process.Id)
             foreach ($step in 'close','click','close','relaunch') {
@@ -334,12 +335,14 @@ function Test-Interaction($process) {
 }
 
 $start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", '--ui-smoke')
-$usesTray = $Scenario -in 'tray','peek'
+$usesTray = $Scenario -in 'tray','background','peek'
 if ($usesTray) { $start.Arguments += ' --tray' }
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
 $start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
+$start.EnvironmentVariables.Remove('FLEETOP_RESUME')
+if ($Scenario -eq 'background') { $start.EnvironmentVariables['FLEETOP_RESUME'] = '{"background":true}' }
 $notes = @{}
 if (!$Scenario -or $Scenario -eq 'notes') {
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -356,6 +359,13 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
         } | ConvertTo-Json -Depth 5 | Set-Content "$root\Fleetop\layout.json" -Encoding ASCII
         $p = [Diagnostics.Process]::Start($start)
         try {
+            if ($Scenario -eq 'background') {
+                # An update restarts Fleetop without a window. The tray then opens one.
+                Start-Sleep -Seconds 4
+                if ($p.HasExited) { throw 'Fleetop exited in the background' }
+                if ([Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Window visible after a background start' }
+                Send-Input ([Shot]::Tray($p.Id)) 6002 0 0x202
+            }
             for ($i = 0; $i -lt 75; $i++) {
                 $p.Refresh()
                 if ($p.HasExited) { throw 'Fleetop exited before opening a window' }

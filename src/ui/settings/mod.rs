@@ -155,8 +155,8 @@ impl Fleetop {
                                 panel.template.clone(),
                                 self.layout.terminal.custom,
                             ))
-                            .page(alerts::page(view))
-                            .page(about::page(self.updates.clone())),
+                            .page(alerts::page(view.clone()))
+                            .page(about::page(view, self.updates.clone())),
                     ),
                 ),
         )

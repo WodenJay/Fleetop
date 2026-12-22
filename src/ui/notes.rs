@@ -52,7 +52,7 @@ impl Fleetop {
         cx.notify();
     }
 
-    fn finish_note(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn finish_note(&mut self, cx: &mut Context<Self>) {
         if let Some(editor) = self.overlays.take_editor() {
             self.save_draft(editor, cx);
             cx.notify();

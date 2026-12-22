@@ -55,6 +55,21 @@ impl<T> Sessions<T> {
         }
     }
 
+    pub(super) fn armed_alerts(&self) -> Vec<String> {
+        let mut aliases: Vec<_> = self.alerts.keys().cloned().collect();
+        aliases.sort();
+        aliases
+    }
+
+    /// Arms the alerts that were armed before an update, as far as the servers remain.
+    pub(super) fn resume_alerts(&mut self, aliases: Vec<String>) {
+        for alias in aliases {
+            if self.tasks.contains_key(&alias) {
+                self.set_alert(&alias, true);
+            }
+        }
+    }
+
     fn take_ready_alert(&mut self, alias: &str, reading: Option<&Snapshot>) -> bool {
         let Some(previous_free) = self.alerts.get_mut(alias) else {
             return false;

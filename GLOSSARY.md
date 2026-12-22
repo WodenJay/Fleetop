@@ -52,3 +52,7 @@ A compact state with the title bar folded away, leaving a one-line summary and
 the server grid. It is remembered, and both the Main window and the Peek use it.
 _Avoid_: pin, compact mode
 _Code_: `layout.tile`, `toggle_tile`; UI "Pin as tile".
+
+**Background**:
+Fleetop running with the Main window hidden and no Peek showing.
+_Avoid_: idle, minimized

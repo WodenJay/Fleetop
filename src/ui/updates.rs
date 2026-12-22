@@ -1,5 +1,8 @@
 use super::dp;
-use crate::update::{self, Release, Verified};
+use crate::{
+    settings::UpdateMode,
+    update::{self, Release, Verified},
+};
 use gpui_kit::{
     component::{
         Sizable,
@@ -8,26 +11,101 @@ use gpui_kit::{
     prelude::*,
     *,
 };
+use std::time::Duration;
+
+/// Asks the app to restart into the downloaded update.
+pub struct RestartRequested;
+
+impl EventEmitter<RestartRequested> for Updates {}
 
 #[derive(Default)]
 pub struct Updates {
+    mode: UpdateMode,
     release: Option<Release>,
     busy: Option<String>,
     error: Option<String>,
     package: Option<Verified>,
+    /// Why the last installation failed. A later check does not clear it.
+    failure: Option<String>,
+    /// Installing `release` has failed before, so that is up to the user now.
+    attempted: bool,
 }
 
 impl Updates {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut state = Self::default();
-        state.check(false, cx);
-        state
+    pub fn new(mode: UpdateMode, failure: Option<String>, cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |this, cx| {
+            // Hourly, so that a failed check or download is soon made up for.
+            while this.update(cx, Self::tick).is_ok() {
+                cx.background_executor()
+                    .timer(Duration::from_secs(60 * 60))
+                    .await;
+            }
+        })
+        .detach();
+        Self {
+            mode,
+            failure: failure.map(|error| {
+                format!(
+                    "Update failed, so Fleetop went back to {}: {error}",
+                    env!("CARGO_PKG_VERSION")
+                )
+            }),
+            ..Self::default()
+        }
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        if update::due() {
+            self.check(cx);
+        } else {
+            self.download_unasked(cx);
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: UpdateMode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.download_unasked(cx);
+    }
+
+    fn automatic(&self) -> bool {
+        self.mode == UpdateMode::Automatic && !self.attempted
+    }
+
+    fn download_unasked(&mut self, cx: &mut Context<Self>) {
+        if update::DISTRIBUTION && self.automatic() && self.busy.is_none() && self.package.is_none()
+        {
+            self.download(cx);
+        }
+    }
+
+    /// Whether an update waits for the app to be in the background.
+    pub fn installs_itself(&self) -> bool {
+        self.automatic() && self.busy.is_none() && self.package.is_some()
+    }
+
+    fn found(&mut self, release: Option<Release>, cx: &mut Context<Self>) {
+        let tag = |release: &Option<Release>| release.as_ref().map(|r| r.tag_name.clone());
+        let found = tag(&release);
+        if found != tag(&self.release) {
+            self.package = None;
+        }
+        self.release = release;
+        self.attempted = found.as_deref().is_some_and(update::attempted);
+        if !self.attempted {
+            self.failure = None;
+        } else if self.failure.is_none() {
+            self.failure = Some("The last attempt to install it failed.".into());
+        }
+        self.download_unasked(cx);
     }
 
     /// Settings may open long after the throttled startup check skipped the request.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.available() && self.busy.is_none() {
-            self.check(true, cx);
+            self.check(cx);
         }
     }
 
@@ -35,18 +113,16 @@ impl Updates {
         self.release.is_some()
     }
 
-    fn check(&mut self, manual: bool, cx: &mut Context<Self>) {
+    fn check(&mut self, cx: &mut Context<Self>) {
         self.busy = Some("Checking for updates…".into());
         self.error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { update::check(manual) })
-                .await;
+            let result = cx.background_spawn(async { update::check() }).await;
             let _ = this.update(cx, |state, cx| {
                 state.busy = None;
                 match result {
-                    Ok(release) => state.release = release,
+                    Ok(release) => state.found(release, cx),
                     Err(e) => state.error = Some(format!("Check failed: {e:#}")),
                 }
                 cx.notify();
@@ -90,26 +166,30 @@ impl Updates {
         .detach();
     }
 
-    fn restart(&mut self, cx: &mut Context<Self>) {
-        let Some(package) = self.package.take() else {
-            return;
-        };
+    pub fn begin_install(&mut self, cx: &mut Context<Self>) -> Option<(String, Verified)> {
+        let tag = self.release.as_ref()?.tag_name.clone();
+        let package = self.package.take()?;
+        self.error = None;
+        self.failure = None;
         self.busy = Some("Installing…".into());
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { update::restart(package) })
-                .await;
-            let _ = this.update(cx, |state, cx| match result {
-                Ok(()) => cx.quit(),
-                Err(e) => {
-                    state.busy = None;
-                    state.error = Some(format!("Install failed: {e:#}"));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        Some((tag, package))
+    }
+
+    /// The app keeps running: the installation was called off, or failed.
+    pub fn end_install(
+        &mut self,
+        package: Verified,
+        error: Option<anyhow::Error>,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = None;
+        self.package = Some(package);
+        if let Some(error) = error {
+            self.attempted = true;
+            self.failure = Some(format!("Install failed: {error:#}"));
+        }
+        cx.notify();
     }
 }
 
@@ -125,6 +205,9 @@ impl Render for Updates {
         if let Some(busy) = &self.busy {
             lines.push(busy.clone().into());
         } else {
+            if let Some(failure) = &self.failure {
+                lines.push(failure.clone().into());
+            }
             if let Some(error) = &self.error {
                 lines.push(error.clone().into());
             }
@@ -141,7 +224,7 @@ impl Render for Updates {
                         } else {
                             "Check for updates"
                         })
-                        .on_click(cx.listener(|state, _, _, cx| state.check(true, cx))),
+                        .on_click(cx.listener(|state, _, _, cx| state.check(cx))),
                 );
             } else if !update::DISTRIBUTION {
                 const INSTALL: &str = "cargo install fleetop --locked --force";
@@ -153,7 +236,7 @@ impl Render for Updates {
                 actions.push(
                     action
                         .label("Restart to Update")
-                        .on_click(cx.listener(|state, _, _, cx| state.restart(cx))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(RestartRequested))),
                 );
             } else {
                 actions.push(

@@ -7,9 +7,11 @@ use super::Fleetop;
 #[cfg(windows)]
 use crate::peek::native::Native;
 use crate::settings::{CloseAction, Layout};
+use anyhow::Context as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AsyncApp, Bounds, Context, DisplayId, Entity, Pixels, Size, Task, Window,
-    WindowBounds, WindowOptions, component::TitleBar,
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, DisplayId, EmptyView, Entity,
+    Pixels, Point, Size, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, component::TitleBar, px, size,
 };
 
 pub struct MainWindow {
@@ -87,6 +89,7 @@ impl Fleetop {
     /// What closing needs while the window is still there.
     /// Without a tray the app quits anyway once its last window closes.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_shown = std::time::Instant::now();
         self.main.last_display = window.display(cx).map(|display| display.id());
         self.save_window_size(window);
         self.suspend_settings(window, cx);
@@ -142,6 +145,41 @@ pub async fn show(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     if let Err(error) = opening.await {
         eprintln!("Cannot restore Fleetop: {error:#}");
     }
+}
+
+/// Builds the app for a start in the background, without showing its window.
+/// Editors need some window to be made in, so this opens one and drops it again.
+pub fn open_background(
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<Fleetop> + 'static,
+) -> Task<anyhow::Result<Entity<Fleetop>>> {
+    let options = WindowOptions {
+        // X11 maps every new window, so this one must have nothing to see.
+        kind: WindowKind::PopUp,
+        window_background: WindowBackgroundAppearance::Transparent,
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            Point::default(),
+            size(px(1.), px(1.)),
+        ))),
+        titlebar: None,
+        focus: false,
+        show: false,
+        ..TitleBar::window_options()
+    };
+    let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let opening = cx.open_window(options, {
+        let built = built.clone();
+        move |window, cx| {
+            *built.borrow_mut() = Some(build(window, cx));
+            cx.new(|_| EmptyView)
+        }
+    });
+    cx.spawn(async move |cx| {
+        opening
+            .await?
+            .update(cx, |_, window, _| window.remove_window())?;
+        built.take().context("Fleetop was not built")
+    })
 }
 
 pub fn open(

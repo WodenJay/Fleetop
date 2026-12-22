@@ -48,6 +48,7 @@ fn main() {
         }
         _ => {}
     }
+    let resume = update::Resume::take();
     let handoff = update::restart_dir();
     let dir = UI_SMOKE.get().cloned().unwrap_or_else(instance::directory);
     let Some(_instance) =
@@ -71,7 +72,12 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
+            let background = resume.background;
+            cx.set_quit_mode(if background {
+                gpui_kit::QuitMode::Explicit
+            } else {
+                gpui_kit::QuitMode::LastWindowClosed
+            });
             let path = UI_SMOKE
                 .get()
                 .cloned()
@@ -79,11 +85,26 @@ fn main() {
                 .map(|dir| dir.join("Fleetop/layout.json"));
             let layout = settings::Layout::open(path);
             let options = app::window::options(&layout, None, cx);
-            let opening = app::window::open(options, cx, move |window, cx| {
-                cx.new(|cx| app::Fleetop::new(layout, window, cx))
-            });
+            let build = move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                cx.new(|cx| app::Fleetop::new(layout, resume, window, cx))
+            };
+            let opening = if background {
+                app::window::open_background(cx, build)
+            } else {
+                let opening = app::window::open(options, cx, build);
+                cx.spawn(async move |_| Ok(opening.await?.1))
+            };
             cx.spawn(async move |cx| {
-                let (_, view) = opening.await?;
+                let view = match opening.await {
+                    Ok(view) => view,
+                    Err(err) => {
+                        // No window will close to end the app. The helper then rolls back.
+                        if background {
+                            cx.update(|cx| cx.quit());
+                        }
+                        return Err(err);
+                    }
+                };
                 if let Some(work) = handoff {
                     update::window_opened(work);
                 }
@@ -92,11 +113,24 @@ fn main() {
                         .nth(2)
                         .is_some_and(|arg| arg == "--tray")
                 {
-                    tray::run(view, relaunches, cx).await?;
+                    let result = tray::run(view.clone(), relaunches, cx).await;
+                    if result.is_err() && background {
+                        // Without a tray, only a window can bring the app back.
+                        app::window::show(&view, cx).await;
+                        cx.update(|cx| {
+                            cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
+                            if !view.read(cx).main.open(cx) {
+                                cx.quit();
+                            }
+                        });
+                    }
+                    result?;
                 }
                 anyhow::Ok(())
             })
             .detach_and_log_err(cx);
-            cx.activate(true);
+            if !background {
+                cx.activate(true);
+            }
         });
 }
