@@ -49,7 +49,7 @@ fn marker(view: &GpuDisplay, p: Colors, scale: f32) -> Div {
     }
 }
 
-fn reading(view: GpuDisplay) -> String {
+fn reading(view: &GpuDisplay) -> String {
     let gpu = view.frame;
     let users = view.fallback.map(str::to_owned).unwrap_or_else(|| {
         view.owners
@@ -64,6 +64,46 @@ fn reading(view: GpuDisplay) -> String {
         percent(gpu.utilization),
         memory(&gpu.memory)
     )
+}
+
+/// Time since each owner's oldest process on this GPU started. Owners are only
+/// named when they share it, as the reading above already names a sole owner.
+fn runtime(view: &GpuDisplay) -> Option<String> {
+    let index = view.frame.index;
+    let times: Vec<_> = view
+        .owners
+        .iter()
+        .filter_map(|owner| {
+            let secs = view
+                .host
+                .processes
+                .iter()
+                .flatten()
+                .filter(|job| job.user.as_ref() == Some(&owner.user))
+                .filter(|job| job.devices.iter().any(|d| d.index == index))
+                .filter_map(|job| job.runtime_secs)
+                .max()?;
+            Some(if view.owners.len() > 1 {
+                format!("{} {}", owner.user, duration(secs))
+            } else {
+                duration(secs)
+            })
+        })
+        .collect();
+    (!times.is_empty()).then(|| times.join(" · "))
+}
+
+fn duration(secs: u64) -> String {
+    let (days, hours, mins) = (secs / 86400, secs / 3600 % 24, secs / 60 % 60);
+    if days > 0 {
+        format!("{days}d {hours}h {mins}m")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else if mins > 0 {
+        format!("{mins}m")
+    } else {
+        "<1m".into()
+    }
 }
 
 fn slot(
@@ -92,15 +132,19 @@ fn slot(
             let entity = entity.clone();
             let alias = alias.clone();
             Tooltip::element(move |_, cx| {
-                let text = entity.upgrade().and_then(|entity| {
+                let muted = rgb(palette(cx).muted);
+                let lines = entity.upgrade().and_then(|entity| {
                     let app = entity.read(cx);
                     let host = crate::ui::dashboard::find_host(app.sessions.sections(), &alias)?;
                     app.motion
                         .gpus(host)
                         .find(|gpu| gpu.frame.index == index)
-                        .map(reading)
+                        .map(|gpu| (reading(&gpu), runtime(&gpu)))
                 });
-                div().children(text)
+                div().when_some(lines, |tip, (reading, runtime)| {
+                    tip.child(reading)
+                        .children(runtime.map(|time| div().text_color(muted).child(time)))
+                })
             })
             .build(window, cx)
         })
@@ -188,4 +232,45 @@ pub(super) fn card(
         body.children(status(host, p))
     };
     frame(card).rounded(dp(12.)).child(header).child(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{duration, runtime};
+    use crate::ui::motion::Motion;
+
+    #[test]
+    fn runtime_follows_the_oldest_process_of_each_owner_on_the_gpu() {
+        let host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0, T4, 50, 500, 16384, Disabled
+1, T4, 50, 500, 16384, Disabled
+2, T4, 0, 0, 16384, Disabled
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 1 100
+job 0 2 100
+gpu 0
+job 1 2 100
+job 1 3 100
+gpu 1
+gpu 2
+ps 1 lee 1 93600
+ps 2 lee 1 600
+ps 3 sam 1 7200
+@fleetop:end
+",
+        );
+        let motion = Motion::default();
+        let lines: Vec<_> = motion.gpus(&host).map(|gpu| runtime(&gpu)).collect();
+        assert_eq!(
+            lines,
+            [
+                Some("1d 2h 0m".into()),
+                Some("lee 10m · sam 2h 0m".into()),
+                None
+            ]
+        );
+        assert_eq!(duration(59), "<1m");
+    }
 }
