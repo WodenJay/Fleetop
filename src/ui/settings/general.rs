@@ -18,7 +18,12 @@ use gpui_kit::{
 const TOGGLE: &str = "toggle";
 const HOLD: &str = "hold";
 
-pub(super) fn page(view: WeakEntity<Fleetop>, recorder: FocusHandle, hiding: bool) -> SettingPage {
+pub(super) fn page(
+    view: WeakEntity<Fleetop>,
+    recorder: FocusHandle,
+    hiding: bool,
+    shortcut: Option<&str>,
+) -> SettingPage {
     let close = choice(
         view.clone(),
         "close",
@@ -45,7 +50,7 @@ pub(super) fn page(view: WeakEntity<Fleetop>, recorder: FocusHandle, hiding: boo
                 )
                 .item(
                     SettingItem::new("Shortcut mode", shortcut_mode(view))
-                        .description("Hold to peek shows Fleetop only while you hold the shortcut.")
+                        .description(crate::hotkey::peek_hint(shortcut))
                         .disabled(!hiding),
                 ),
         )

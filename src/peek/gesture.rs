@@ -38,6 +38,15 @@ impl Gesture {
         matches!(self.phase, Phase::Opening | Phase::Handoff)
     }
 
+    pub fn gone(&self) -> bool {
+        self.phase == Phase::Gone
+    }
+
+    /// Whether a press now keeps the peek: it comes while the window goes back.
+    pub fn keeps(&self) -> bool {
+        self.phase == Phase::Closing && self.moving()
+    }
+
     /// Whether the animation has yet to reach its end.
     pub fn moving(&self) -> bool {
         self.phase != Phase::Gone && self.progress < 1.
@@ -198,6 +207,25 @@ mod tests {
         assert!(!gesture.press());
         assert!(!gesture.settle());
         assert!(gesture.moving());
+    }
+
+    #[test]
+    fn a_press_keeps_the_peek_only_while_the_window_goes_back() {
+        let mut gesture = Gesture::default();
+        assert!(!gesture.keeps());
+        gesture.press();
+        assert!(!gesture.keeps());
+        gesture.advance(ms(520));
+        assert!(!gesture.keeps());
+
+        gesture.release();
+        assert!(gesture.keeps());
+        gesture.advance(ms(170));
+        assert!(gesture.keeps());
+        gesture.advance(ms(11));
+        assert!(!gesture.keeps());
+        assert!(gesture.settle());
+        assert!(gesture.gone());
     }
 
     #[test]

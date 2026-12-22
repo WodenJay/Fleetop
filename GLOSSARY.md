@@ -41,6 +41,12 @@ moved or resized.
 _Avoid_: stage, overlay
 _Code_: `Stage`, `stage`
 
+**Keep peek**:
+Pressing the shortcut's main key again while a Peek is going back, its modifiers
+held all along, to bring up the Main window instead.
+_Avoid_: pin, pop out, dock
+_Code_: `keep`
+
 **Tile**:
 A compact state with the title bar folded away, leaving a one-line summary and
 the server grid. It is remembered, and both the Main window and the Peek use it.

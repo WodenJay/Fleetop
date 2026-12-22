@@ -134,6 +134,17 @@ impl Registration {
     }
 }
 
+/// Explains Hold to peek, and how to keep a peek with `shortcut`.
+pub fn peek_hint(shortcut: Option<&str>) -> String {
+    let mut hint = String::from("Hold to peek shows Fleetop only while you hold the shortcut.");
+    if let Some((modifiers, key)) = shortcut.and_then(|text| text.rsplit_once('+')) {
+        hint.push_str(&format!(
+            " To keep it, release {key} and tap it again while holding {modifiers}."
+        ));
+    }
+    hint
+}
+
 /// Turns a recorded keystroke into the stored shortcut text.
 /// `Ok(None)` means only modifiers are held so far.
 pub fn record(stroke: &Keystroke) -> Result<Option<String>, &'static str> {
@@ -240,6 +251,15 @@ mod tests {
             let hotkey = parse(&text).unwrap();
             assert_eq!((hotkey.mods, hotkey.key), (mods, key), "{text}");
         }
+    }
+
+    #[test]
+    fn the_peek_hint_names_the_keys_of_the_shortcut() {
+        assert!(
+            peek_hint(Some("Ctrl+Shift+F5"))
+                .ends_with(" To keep it, release F5 and tap it again while holding Ctrl+Shift.")
+        );
+        assert!(peek_hint(None).ends_with("hold the shortcut."));
     }
 
     #[test]

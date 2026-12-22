@@ -37,8 +37,12 @@ pub struct Peek {
     frame: Option<Frame>,
     handoff: Option<AnyWindowHandle>,
     last_tick: Option<Instant>,
-    /// Watches the modifier keys while the shortcut is held.
+    /// Watches the modifier keys while the shortcut is held, and while the window goes
+    /// back with them still down.
     watch: Option<Task<()>>,
+    /// The modifiers have stayed down since the last press, so that pressing the main
+    /// key again as the window goes back keeps the peek.
+    held: bool,
 }
 
 impl Peek {
@@ -59,6 +63,7 @@ impl Peek {
 
     fn reset(&mut self) {
         self.watch = None;
+        self.held = false;
         self.handoff = None;
         self.gesture = Gesture::default();
     }
@@ -179,7 +184,10 @@ pub async fn handle(event: Event, view: &Entity<Fleetop>, cx: &mut AsyncApp) {
         Event::Release => {
             let stage = cx.update(|cx| {
                 view.update(cx, |app, cx| {
-                    app.peek.watch = None;
+                    // Both the main key and the modifiers report going up.
+                    if !app.peek.gesture.held() {
+                        return None;
+                    }
                     app.peek.gesture.release();
                     cx.notify();
                     app.peek.stage.clone()
@@ -216,13 +224,22 @@ pub async fn dismiss(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
 async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
     let reveals = cx.update(|cx| {
         view.update(cx, |app, cx| {
+            if app.peek.held && app.peek.gesture.keeps() {
+                return None;
+            }
+            app.peek.held = true;
             app.peek.watch = Some(watch(app.hotkey.modifiers(), cx));
             cx.notify();
-            app.peek.gesture.press()
+            Some(app.peek.gesture.press())
         })
     });
-    if reveals {
-        reveal(view, cx).await?;
+    match reveals {
+        None => {
+            dismiss(view, cx).await;
+            crate::app::window::show(view, cx).await;
+        }
+        Some(true) => reveal(view, cx).await?,
+        Some(false) => {}
     }
     Ok(())
 }
@@ -232,14 +249,24 @@ async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> 
 fn watch(modifiers: Modifiers, cx: &Context<Fleetop>) -> Task<()> {
     cx.spawn(async move |view, cx| {
         while native::holds(modifiers) {
-            if let Ok(Some((native, area))) = view.update(cx, |app, _| app.peek.input()) {
-                native.accept(area);
+            let Ok(input) = view.update(cx, |app, _| {
+                (!app.peek.gesture.gone()).then(|| app.peek.input())
+            }) else {
+                return;
+            };
+            match input {
+                None => break,
+                Some(Some((native, area))) => native.accept(area),
+                Some(None) => {}
             }
             cx.background_executor()
                 .timer(Duration::from_millis(10))
                 .await;
         }
-        let _ = view.update(cx, |app, _| app.peek.send(Event::Release));
+        let _ = view.update(cx, |app, _| {
+            app.peek.held = false;
+            app.peek.send(Event::Release);
+        });
     })
 }
 
