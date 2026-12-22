@@ -18,12 +18,12 @@ use windows_sys::Win32::{
             GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
         },
         WindowsAndMessaging::{
-            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetSystemMetrics,
-            GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, LWA_ALPHA,
-            SM_XVIRTUALSCREEN, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-            ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
-            WS_POPUP,
+            DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos,
+            GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible,
+            LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, SM_XVIRTUALSCREEN, SW_HIDE, SW_SHOWNA,
+            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_TIMER,
+            WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
 };
@@ -189,6 +189,26 @@ pub fn holds(modifiers: Modifiers) -> bool {
     .all(|&(modifier, down)| down || !modifiers.contains(modifier))
 }
 
+/// Runs the timers that are due. Windows delivers them only once no other message waits,
+/// which a busy window can put off for seconds, and `global_hotkey` notices the main key
+/// going up in one.
+pub fn run_due_timers() {
+    let mut message = MSG::default();
+    // SAFETY: plain Win32 calls with a valid out pointer, on this thread's own queue.
+    unsafe {
+        while PeekMessageW(
+            &mut message,
+            std::ptr::null_mut(),
+            WM_TIMER,
+            WM_TIMER,
+            PM_REMOVE,
+        ) != 0
+        {
+            DispatchMessageW(&message);
+        }
+    }
+}
+
 fn parked_left() -> i32 {
     unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) - 8000 }
 }
@@ -234,4 +254,34 @@ fn screen(monitor: HMONITOR) -> anyhow::Result<Screen> {
         ),
         scale: dpi as f32 / 96.,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, ptr::null_mut, time::Duration};
+    use windows_sys::Win32::{
+        Foundation::HWND,
+        System::Threading::GetCurrentThreadId,
+        UI::WindowsAndMessaging::{KillTimer, PostThreadMessageW, SetTimer, WM_APP},
+    };
+
+    thread_local!(static RAN: Cell<bool> = const { Cell::new(false) });
+
+    unsafe extern "system" fn ran(_: HWND, _: u32, _: usize, _: u32) {
+        RAN.set(true);
+    }
+
+    #[test]
+    fn a_due_timer_runs_while_other_messages_wait() {
+        // SAFETY: plain Win32 calls on this thread's own message queue.
+        unsafe {
+            let timer = SetTimer(null_mut(), 0, 10, Some(ran));
+            assert_ne!(timer, 0);
+            assert_ne!(PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0, 0), 0);
+            std::thread::sleep(Duration::from_millis(50));
+            super::run_due_timers();
+            KillTimer(null_mut(), timer);
+        }
+        assert!(RAN.get());
+    }
 }

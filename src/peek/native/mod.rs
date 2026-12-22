@@ -18,6 +18,8 @@ mod x11;
 #[cfg(target_os = "linux")]
 use x11 as platform;
 
+#[cfg(windows)]
+pub use platform::run_due_timers;
 pub use platform::{Native, holds};
 
 use gpui_kit::{Bounds, DevicePixels, Window, point, size};

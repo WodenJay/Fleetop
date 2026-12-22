@@ -249,6 +249,8 @@ async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> 
 fn watch(modifiers: Modifiers, cx: &Context<Fleetop>) -> Task<()> {
     cx.spawn(async move |view, cx| {
         while native::holds(modifiers) {
+            #[cfg(windows)]
+            native::run_due_timers();
             let Ok(input) = view.update(cx, |app, _| {
                 (!app.peek.gesture.gone()).then(|| app.peek.input())
             }) else {
