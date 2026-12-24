@@ -23,6 +23,7 @@ pub struct StatusOptions {
     pub scope: GroupScope,
     pub filter: Filter,
     pub device_rows: bool,
+    pub free_only: bool,
     pub fresh: bool,
     pub timeout: Duration,
     pub jobs: Jobs,
@@ -36,6 +37,7 @@ impl Default for StatusOptions {
             scope: GroupScope::default(),
             filter: Filter::default(),
             device_rows: false,
+            free_only: false,
             fresh: false,
             timeout: Duration::from_secs(15),
             jobs: Jobs::None,
@@ -130,6 +132,7 @@ pub struct JobDevice {
 #[derive(Serialize, Deserialize)]
 pub struct Status {
     pub servers: Vec<Server>,
+    pub has_free_evidence: bool,
     pub removed: Vec<String>,
     pub inspection: Option<super::inspect::Inspection>,
     pub(super) device_data: std::collections::BTreeMap<String, super::devices::DeviceData>,
@@ -1106,6 +1109,7 @@ impl Readings {
         let settings = &self.document.settings;
         let mut servers = Vec::new();
         let mut device_data = BTreeMap::new();
+        let mut has_free_evidence = false;
         let mut inspection = None;
         let mut live = Vec::new();
         for host in self.selected(aliases, options) {
@@ -1121,11 +1125,16 @@ impl Readings {
             {
                 continue;
             }
-            let devices: Vec<_> = host
-                .gpus
-                .iter()
-                .filter(|gpu| !options.device_rows || selection.device(gpu))
-                .collect();
+            let devices = if options.free_only {
+                let availability = selection.availability();
+                has_free_evidence |= eligible && availability.has_evidence;
+                availability.devices
+            } else {
+                host.gpus
+                    .iter()
+                    .filter(|gpu| !options.device_rows || selection.device(gpu))
+                    .collect()
+            };
             if eligible {
                 live.push(host);
                 device_data.insert(
@@ -1150,6 +1159,15 @@ impl Readings {
                 &selection,
                 &devices,
             );
+            if options.free_only {
+                server.diagnostics.retain(|d| match d.measurement {
+                    Measurement::Inventory | Measurement::Processes => true,
+                    Measurement::UsedMemory | Measurement::TotalMemory => {
+                        options.filter.min_memory_mib.is_some()
+                    }
+                    _ => false,
+                });
+            }
             let group = settings.organization.original_group(&host.alias);
             let totals = groups.entry(group.to_owned()).or_default();
             if host.failure.is_some() || eligible {
@@ -1189,6 +1207,7 @@ impl Readings {
             self.revision,
             Status {
                 servers,
+                has_free_evidence,
                 removed,
                 inspection,
                 device_data,

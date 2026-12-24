@@ -5,7 +5,7 @@ use crate::{
 };
 use fleetop_core::{
     daemon::{Client, Server, State, Status, StatusOptions},
-    model::{Measurement, Occupancy},
+    model::Occupancy,
 };
 use std::{process::ExitCode, time::Duration};
 
@@ -58,6 +58,7 @@ pub fn run(
     let mut watch = watch::Watch::default();
     let mut query = StatusOptions {
         device_rows: matches!(command, "devices" | "free"),
+        free_only: command == "free",
         ..Default::default()
     };
     let mut ps = crate::ps::Flags::default();
@@ -197,7 +198,7 @@ fn report(
         share,
     } = *flags;
     let mut errors = Error::removed(status);
-    let mut usable = false;
+    let mut usable = status.has_free_evidence;
     for row in &status.servers {
         errors.extend(connection_error(row));
         let diagnostics = if matches!(command, "devices" | "inspect") {
@@ -206,21 +207,13 @@ fn report(
             &row.diagnostics
         };
         let failures = diagnostics.iter().filter(|d| {
-            (d.code.is_failure()
-                || (command == "inspect" && d.code == fleetop_core::model::Cause::Incomplete))
-                && (command != "free"
-                    || matches!(
-                        d.measurement,
-                        Measurement::Inventory | Measurement::Processes
-                    ))
+            d.code.is_failure()
+                || (command == "inspect" && d.code == fleetop_core::model::Cause::Incomplete)
         });
         usable |= row.error.is_none()
             && (matches!(command, "status" | "inspect")
                 || failures.clone().next().is_none()
-                || row
-                    .devices
-                    .iter()
-                    .any(|d| command != "free" || d.occupancy != Occupancy::Unknown));
+                || !row.devices.is_empty());
         for diagnostic in failures {
             errors.push(Error {
                 code: "vendor_error",

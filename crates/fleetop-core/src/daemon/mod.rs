@@ -8,6 +8,8 @@ mod local;
 mod local;
 
 mod alerts;
+mod autostart;
+mod tray;
 pub use alerts::{Alert, AlertDevice, Condition, Trigger};
 mod devices;
 pub use devices::{DeviceDetails, DeviceUser};
@@ -34,6 +36,32 @@ use std::{
 };
 
 const ENTRY: &str = "--fleetop-resident";
+
+fn gui_executable() -> io::Result<PathBuf> {
+    let name = format!("fleetop-gui{}", env::consts::EXE_SUFFIX);
+    Ok(env::current_exe()?.with_file_name(name))
+}
+
+#[cfg(unix)]
+fn launch_command(exe: PathBuf) -> io::Result<process::Command> {
+    // A temporary AppImage mount goes away with the launching client.
+    #[cfg(target_os = "linux")]
+    if let Some(image) = appimage(&exe)? {
+        let mut command = process::Command::new(image);
+        command.arg("--appimage-extract-and-run");
+        return Ok(command);
+    }
+    Ok(process::Command::new(exe))
+}
+
+#[cfg(target_os = "linux")]
+pub fn appimage(exe: &Path) -> io::Result<Option<PathBuf>> {
+    if !env::var_os("APPDIR").is_some_and(|dir| exe.starts_with(dir)) {
+        return Ok(None);
+    }
+    let image = env::var_os("APPIMAGE").ok_or_else(|| io::Error::other("Missing AppImage path"))?;
+    std::fs::canonicalize(image).map(Some)
+}
 
 fn endpoint(home: Option<&Path>) -> io::Result<Endpoint> {
     let Some(home) = home else {
@@ -71,6 +99,8 @@ enum AlertEdit {
 #[derive(Serialize, Deserialize)]
 enum Request {
     Info,
+    Autostart(Option<bool>),
+    ShowGui,
     Inventory,
     Alerts,
     EditAlert(AlertEdit),
@@ -209,11 +239,8 @@ impl Client {
         local::launch()?;
         #[cfg(unix)]
         {
-            use std::{
-                os::unix::process::CommandExt,
-                process::{Command, Stdio},
-            };
-            let mut command = Command::new(env::current_exe()?);
+            use std::{os::unix::process::CommandExt, process::Stdio};
+            let mut command = launch_command(env::current_exe()?)?;
             command
                 .arg(ENTRY)
                 .stdin(Stdio::null())
@@ -243,6 +270,16 @@ impl Client {
             }
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    pub fn show_gui(&mut self) -> io::Result<()> {
+        send(&mut self.conn, Request::ShowGui)?;
+        receive::<Result<(), String>>(&mut self.conn)?.map_err(io::Error::other)
+    }
+
+    pub fn autostart(&mut self, change: Option<bool>) -> io::Result<bool> {
+        send(&mut self.conn, Request::Autostart(change))?;
+        receive::<Result<bool, String>>(&mut self.conn)?.map_err(io::Error::other)
     }
 
     pub fn info(&mut self) -> io::Result<Info> {
@@ -523,7 +560,10 @@ impl Subscription<'_> {
 }
 
 pub fn entry() {
-    if env::args_os().nth(1).as_deref() == Some(ENTRY.as_ref()) {
+    if matches!(
+        env::args_os().nth(1).as_deref().and_then(|a| a.to_str()),
+        Some(ENTRY | "--autostart")
+    ) {
         // Keep the restart request open until process exit. Releasing it
         // earlier lets its caller reconnect to this run's dying listener.
         let result = serve();
@@ -546,8 +586,12 @@ fn startup_lock() -> io::Result<std::fs::File> {
 
 fn serve() -> io::Result<Connection> {
     let guard = startup_lock()?;
-    let mut listener = endpoint(home().as_deref())?.listen()?;
+    let listener = endpoint(home().as_deref())?.listen()?;
     drop(guard);
+    tray::run(move || monitor(listener))
+}
+
+fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
     let (sources, file, fields) = crate::inventory::open()?;
     let document = live::Document::open(fields)?;
     let executor = async_executor::LocalExecutor::new();
@@ -591,6 +635,13 @@ fn serve() -> io::Result<Connection> {
                 };
                 while let Ok(request) = receive(&mut conn) {
                     let result = match request {
+                        Request::ShowGui => {
+                            send(&mut conn, tray::show().map_err(|e| e.to_string()))
+                        }
+                        Request::Autostart(change) => send(
+                            &mut conn,
+                            autostart::preference(change).map_err(|e| e.to_string()),
+                        ),
                         Request::Info => {
                             send(&mut conn, live.info(clients.load(Ordering::Relaxed)))
                         }

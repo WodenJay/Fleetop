@@ -52,6 +52,12 @@ fn mixed_devices_keep_measured_totals_and_only_attribute_known_active_usage() {
             {"alias":"train", "vendors":{"amd":["0"], "tpu":["0"]}}
         ])
     );
+    let exact = fleet.json(&["free", "--min-memory", "63980MiB"], 0);
+    assert_eq!(
+        exact["data"]["servers"],
+        json!([{"alias":"train", "vendors":{"amd":["0"]}}])
+    );
+    fleet.json(&["free", "--min-memory", "63981MiB", "--require-match"], 5);
     let result = fleet.json(&["devices"], 0);
     let rows = result["data"]["devices"].as_array().unwrap();
     assert_eq!(rows.len(), 4);
