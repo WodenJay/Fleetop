@@ -115,6 +115,7 @@ pub(super) fn card(
             .when(fill, |c| c.size_full())
             .into_any_element();
     }
+    let qualified = host.vendor_labels();
     let count = host.gpus.len();
     let cols = columns(count, width);
     let model = host.gpus.first().map_or("—", |g| g.model.as_str());
@@ -132,22 +133,25 @@ pub(super) fn card(
                 .children(organize::alert_bell(app, &host.alias))
                 .child(div().truncate().child(name.to_owned())),
         )
-        .when(subtitle(host, name), |title| {
-            title.child(
-                div()
-                    .mt(dp(3.))
-                    .text_size(dp(11.5))
-                    .text_color(rgb(p.muted))
-                    .truncate()
-                    .child(if count == 0 {
-                        host.alias.clone()
-                    } else if name == host.alias {
-                        format!("{model}  ×{count}")
-                    } else {
-                        format!("{} · {model}  ×{count}", host.alias)
-                    }),
-            )
-        });
+        .when(
+            subtitle(host, name) && (!qualified || name != host.alias),
+            |title| {
+                title.child(
+                    div()
+                        .mt(dp(3.))
+                        .text_size(dp(11.5))
+                        .text_color(rgb(p.muted))
+                        .truncate()
+                        .child(if count == 0 || qualified {
+                            host.alias.clone()
+                        } else if name == host.alias {
+                            format!("{model}  ×{count}")
+                        } else {
+                            format!("{} · {model}  ×{count}", host.alias)
+                        }),
+                )
+            },
+        );
     let header =
         row()
             .gap(dp(6.))
@@ -190,7 +194,7 @@ pub(super) fn card(
                 .text_color(rgb(p.secondary))
                 .child(memory(ram)),
         )
-        .when(cols >= 4, |r| {
+        .when(!qualified && cols >= 4, |r| {
             r.child(div().flex_1())
                 .child(
                     div()
@@ -223,11 +227,12 @@ pub(super) fn card(
         .when(
             count > 0 && !matches!(placement, Placement::Measure { grid: false, .. }),
             |body| {
-                body.child(
-                    grid(cols)
-                        .opacity(if host.live() { 1. } else { 0.5 })
-                        .children(app.motion.gpus(host).map(|gpu| cell(gpu, p))),
-                )
+                let devices = if qualified {
+                    super::groups(host, app, |gpu| cell(gpu, p).into_any_element(), false)
+                } else {
+                    grid(cols).children(app.motion.gpus(host).map(|gpu| cell(gpu, p)))
+                };
+                body.child(devices.opacity(if host.live() { 1. } else { 0.5 }))
             },
         );
     let card = card

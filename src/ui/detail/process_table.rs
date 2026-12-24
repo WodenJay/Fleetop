@@ -4,6 +4,27 @@ use std::collections::HashSet;
 
 type Identity = (u32, Option<u64>);
 impl Process {
+    fn device_labels(&self, host: &Snapshot, expanded: bool) -> Vec<String> {
+        let qualified = host.vendor_labels();
+        self.devices
+            .iter()
+            .map(|d| {
+                let name = if qualified {
+                    d.id.vendor.device_label(&d.index)
+                } else if expanded {
+                    format!("GPU {}", d.index)
+                } else {
+                    d.index.clone()
+                };
+                if expanded {
+                    format!("{name}: {}", gb(d.mib, qualified))
+                } else {
+                    name
+                }
+            })
+            .collect()
+    }
+
     fn identity(&self) -> Identity {
         (self.pid, self.start_ticks)
     }
@@ -107,21 +128,34 @@ impl Table {
         cx: &Context<Fleetop>,
     ) -> Div {
         let colors = palette(cx);
+        let qualified = host.vendor_labels();
         let mut title = heading("Processes", colors);
         let Some(jobs) = host.processes.as_deref() else {
-            return div().child(title).child(
-                panel(colors)
-                    .text_color(rgb(colors.muted))
-                    .child("GPU process data unavailable."),
-            );
+            return div()
+                .child(title)
+                .child(
+                    panel(colors)
+                        .text_color(rgb(colors.muted))
+                        .child(if qualified {
+                            "Device process data unavailable."
+                        } else {
+                            "GPU process data unavailable."
+                        }),
+                );
         };
         title = title.child(format!("{} running", jobs.len()));
         if jobs.is_empty() {
-            return div().child(title).child(
-                panel(colors)
-                    .text_color(rgb(colors.muted))
-                    .child("No GPU processes on this host."),
-            );
+            return div()
+                .child(title)
+                .child(
+                    panel(colors)
+                        .text_color(rgb(colors.muted))
+                        .child(if qualified {
+                            "No device processes on this host."
+                        } else {
+                            "No GPU processes on this host."
+                        }),
+                );
         }
         let header = row()
             .h(dp(34.))
@@ -131,6 +165,11 @@ impl Table {
             .text_size(dp(10.5))
             .font_weight(FontWeight::SEMIBOLD)
             .children(COLUMNS.iter().enumerate().map(|(i, &(by, label, _))| {
+                let label = match (qualified, by) {
+                    (true, Column::Gpu) => "DEVICE",
+                    (true, Column::Memory) => "DEVICE MEM",
+                    _ => label,
+                };
                 let selected = self.column == by;
                 let suffix = if !selected {
                     ""
@@ -140,6 +179,7 @@ impl Table {
                     " ▲"
                 };
                 cell(i)
+                    .when(qualified && by == Column::Gpu, |cell| cell.w(dp(175.)))
                     .id(("sort", i))
                     .cursor_pointer()
                     .text_color(rgb(if selected { colors.text } else { colors.muted }))
@@ -164,7 +204,11 @@ impl Table {
                     .map(|(p, open)| process(p, open, host, users, cx)),
             );
         div()
-            .child(title.child("Click a row for the full command and memory by GPU"))
+            .child(title.child(if qualified {
+                "Click a row for the full command and memory by device"
+            } else {
+                "Click a row for the full command and memory by GPU"
+            }))
             .child(div().id("process-scroll").overflow_x_scroll().child(body))
     }
 }
@@ -179,12 +223,10 @@ fn process(
     let colors = palette(cx);
     let id = p.identity();
     let command = p.command.clone().unwrap_or_else(|| "—".into());
+    let qualified = host.vendor_labels();
     let devices = p
-        .devices
-        .iter()
-        .map(|d| d.index.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
+        .device_labels(host, false)
+        .join(if qualified { ", " } else { "," });
     let cells = row()
         .gap(dp(10.))
         .h(dp(36.))
@@ -199,8 +241,12 @@ fn process(
                 .text_color(rgb(colors.secondary))
                 .child(p.pid.to_string()),
         )
-        .child(cell(2).child(devices))
-        .child(cell(3).child(gb(p.memory_mib())))
+        .child(
+            cell(2)
+                .when(qualified, |cell| cell.w(dp(175.)))
+                .child(devices),
+        )
+        .child(cell(3).child(gb(p.memory_mib(), qualified)))
         .child(
             cell(4).child(
                 p.cpu_percent
@@ -235,11 +281,7 @@ fn process(
                             .gap(dp(12.))
                             .flex_wrap()
                             .text_color(rgb(colors.secondary))
-                            .children(
-                                p.devices
-                                    .iter()
-                                    .map(|d| format!("GPU {}: {}", d.index, gb(d.mib))),
-                            ),
+                            .children(p.device_labels(host, true)),
                     ),
             )
         })
@@ -254,6 +296,31 @@ fn process(
 #[cfg(test)]
 mod tests {
     use super::{Column, Process, Table};
+
+    #[test]
+    fn shared_job_lists_each_vendor_and_only_reported_memory() {
+        let host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0,H100,0,1024,81920
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 10 1024
+@fleetop:source amd
+0,MI300X,0,-,-
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 10 -
+@fleetop:end
+",
+        );
+        let job = &host.processes.as_ref().unwrap()[0];
+        assert_eq!(job.device_labels(&host, false), ["NVIDIA 0", "AMD 0"]);
+        assert_eq!(
+            job.device_labels(&host, true),
+            ["NVIDIA 0: 1.0 GiB", "AMD 0: —"]
+        );
+        assert_eq!(job.memory_mib(), None);
+    }
 
     #[test]
     fn sorting_uses_combined_memory_and_expansion_groups_physical_devices() {

@@ -8,9 +8,14 @@ pub(super) fn percent(value: Option<u8>) -> String {
 }
 
 pub(super) fn memory(memory: &Memory) -> String {
+    memory_units(memory, false)
+}
+
+pub(super) fn memory_units(memory: &Memory, qualified: bool) -> String {
+    let unit = if qualified { "GiB" } else { "GB" };
     let gb =
         |mib: Option<u64>| mib.map_or_else(|| "—".into(), |n| format!("{:.0}", n as f64 / 1024.));
-    format!("{}/{} GB", gb(memory.used_mib), gb(memory.total_mib))
+    format!("{}/{} {unit}", gb(memory.used_mib), gb(memory.total_mib))
 }
 
 pub(super) fn track(height: f32, p: Colors) -> Div {

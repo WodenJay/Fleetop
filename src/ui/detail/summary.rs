@@ -82,8 +82,15 @@ fn gpu_memory(host: &Snapshot, colors: &UserColors, p: Colors) -> Div {
         }
     }
     panel(p)
-        .child(label("GPU MEMORY", p))
-        .child(value(memory(&sum)))
+        .child(label(
+            if host.vendor_labels() {
+                "DEVICE MEMORY"
+            } else {
+                "GPU MEMORY"
+            },
+            p,
+        ))
+        .child(value(metrics::memory_units(&sum, host.vendor_labels())))
         .child(
             track(6., p).when_some(sum.total_mib.filter(|t| *t > 0), |bar, total| {
                 bar.children(users.iter().map(|(name, mib)| {
@@ -97,7 +104,7 @@ fn gpu_memory(host: &Snapshot, colors: &UserColors, p: Colors) -> Div {
                 Some(
                     div()
                         .text_color(rgb(colors.color(name, &host.ssh_user, p)))
-                        .child(format!("{name} {}", gb(Some(mib)))),
+                        .child(format!("{name} {}", gb(Some(mib), host.vendor_labels()))),
                 )
             }),
         ))

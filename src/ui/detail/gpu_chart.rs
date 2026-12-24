@@ -1,18 +1,19 @@
 use super::*;
 use crate::{
-    model::Snapshot,
+    model::{Snapshot, Vendor},
     ui::{
-        metrics::{memory, percent},
+        metrics::{memory_units, percent},
         motion::{GpuDisplay, Motion},
     },
 };
 
 pub(super) fn devices(host: &Snapshot, motion: &Motion, width: f32, p: Colors) -> Div {
+    let qualified = host.vendor_labels();
     div()
         .child(
-            heading("GPUs", p)
+            heading(if qualified { "Accelerators" } else { "GPUs" }, p)
                 .child(div().w(dp(14.)).h(dp(2.)).bg(rgb(p.mine)))
-                .child("Utilization")
+                .child(if qualified { "Activity" } else { "Utilization" })
                 .child(
                     row()
                         .gap(dp(2.))
@@ -22,12 +23,16 @@ pub(super) fn devices(host: &Snapshot, motion: &Motion, width: f32, p: Colors) -
                 .child("Last 60 s"),
         )
         .when(host.gpus.is_empty(), |d| {
-            d.text_color(rgb(p.muted)).child("No GPU data")
+            d.text_color(rgb(p.muted)).child(if qualified {
+                "No accelerator data"
+            } else {
+                "No GPU data"
+            })
         })
         .child(
             div()
                 .grid()
-                .grid_cols(((width + 10.) / 300.) as u16)
+                .grid_cols((((width + 10.) / 300.) as u16).max(1))
                 .gap(dp(10.))
                 .children(motion.gpus(host).map(|g| device(g, p))),
         )
@@ -36,12 +41,18 @@ pub(super) fn devices(host: &Snapshot, motion: &Motion, width: f32, p: Colors) -
 fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
     let gpu = view.frame;
     let host = view.host;
+    let qualified = host.vendor_labels();
+    let vendor = gpu.id.vendor;
     let mine = view.mine;
     let tint = view.tint(p);
     let title = row()
         .gap(dp(6.))
         .min_h(dp(20.))
-        .child(div().font_family(MONO).child(format!("GPU {}", gpu.index)))
+        .child(div().font_family(MONO).child(if qualified {
+            vendor.device_label(&gpu.index)
+        } else {
+            format!("GPU {}", gpu.index)
+        }))
         .when(gpu.mig_enabled, |row| row.child(label("MIG Enabled", p)))
         .child(
             row()
@@ -70,11 +81,32 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
         None => format!("{w:.0} W"),
     });
     let readings = [
-        ("MEMORY", Some(memory(&gpu.memory))),
+        (
+            if vendor == Vendor::Tpu {
+                "HBM"
+            } else {
+                "MEMORY"
+            },
+            Some(memory_units(&gpu.memory, qualified)),
+        ),
         ("TEMP", gpu.temperature_c.map(|n| format!("{n}°C"))),
-        ("POWER", power),
-        ("FAN", Some(percent(gpu.fan_percent))),
-        ("SM CLOCK", gpu.sm_clock_mhz.map(|n| format!("{n} MHz"))),
+        (
+            if vendor == Vendor::Ascend {
+                "CARD POWER"
+            } else {
+                "POWER"
+            },
+            power,
+        ),
+        ("FAN", gpu.fan_percent.map(|n| format!("{n}%"))),
+        (
+            if vendor == Vendor::Nvidia {
+                "SM CLOCK"
+            } else {
+                "CORE CLOCK"
+            },
+            gpu.sm_clock_mhz.map(|n| format!("{n} MHz")),
+        ),
         (
             "MEM CLOCK",
             gpu.memory_clock_mhz.map(|n| format!("{n} MHz")),
@@ -82,6 +114,16 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
     ];
     panel(p)
         .when(mine, |d| d.border_color(rgb(p.mine)).bg(rgb(p.highlight)))
+        .when(qualified, |panel| {
+            panel.child(
+                row()
+                    .gap(dp(6.))
+                    .text_color(rgb(p.secondary))
+                    .text_size(dp(11.))
+                    .child(div().flex_1().truncate().child(gpu.model.clone()))
+                    .child(vendor.activity()),
+            )
+        })
         .child(title)
         .child(div().h(dp(76.)).child(chart::chart(
             &view.observed.utilization_history,
@@ -96,13 +138,18 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
                 .pt(dp(7.))
                 .border_t_1()
                 .border_color(rgb(p.line))
-                .children(readings.into_iter().map(|(name, value)| {
-                    div().line_height(dp(15.)).child(label(name, p)).child(
-                        div()
-                            .font_family(MONO)
-                            .text_size(dp(11.5))
-                            .child(value.unwrap_or_else(|| "—".into())),
-                    )
-                })),
+                .children(
+                    readings
+                        .into_iter()
+                        .filter(|(_, value)| vendor == Vendor::Nvidia || value.is_some())
+                        .map(|(name, value)| {
+                            div().line_height(dp(15.)).child(label(name, p)).child(
+                                div()
+                                    .font_family(MONO)
+                                    .text_size(dp(11.5))
+                                    .child(value.unwrap_or_else(|| "—".into())),
+                            )
+                        }),
+                ),
         )
 }

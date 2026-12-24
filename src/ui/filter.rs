@@ -25,7 +25,9 @@ impl Filter {
                     || job.command.as_deref().is_some_and(contains)
             })
             || host.gpus.iter().any(|gpu| {
-                contains(&gpu.model) || gpu.allocations.iter().flatten().any(|a| contains(&a.user))
+                contains(&gpu.model)
+                    || contains(&gpu.id.vendor.device_label(&gpu.index))
+                    || gpu.allocations.iter().flatten().any(|a| contains(&a.user))
             })
             || (self.0 == "you" && host.gpus_used_by_login() > 0)
     }
@@ -65,6 +67,33 @@ impl Filter {
 mod tests {
     use super::Filter;
     use crate::{settings::Layout, test_support};
+
+    #[test]
+    fn personal_search_finds_a_shared_accelerator_without_memory_readings() {
+        let mut host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0,H100,0,0,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:source amd
+0,MI300X,0,-,-
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 1 -
+job 0 2 -
+ps 1 sam 1 1
+ps 2 lee 1 1
+@fleetop:end
+",
+        );
+        let layout = Layout::default();
+        let you = Filter::new("you");
+        assert!(you.matches(&host, &layout));
+        host.ssh_user = "visitor".into();
+        assert!(!you.matches(&host, &layout));
+        assert!(Filter::new("AMD 0").matches(&host, &layout));
+    }
 
     #[test]
     fn only_spaces_filter_nothing() {

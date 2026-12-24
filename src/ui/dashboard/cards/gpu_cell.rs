@@ -1,7 +1,7 @@
 use gpui_kit::{prelude::*, *};
 
 use crate::ui::dp;
-use crate::ui::metrics::{memory, memory_segment, percent, segment, track};
+use crate::ui::metrics::{memory_segment, memory_units, percent, segment, track};
 use crate::{
     model::Allocation,
     ui::{Colors, MONO, dot, motion::GpuDisplay, row},
@@ -39,15 +39,17 @@ fn usage(view: &GpuDisplay<'_>, p: Colors) -> Div {
     let idle = view.occupancy == crate::ui::motion::Occupancy::Free;
     row()
         .justify_between()
+        .when(view.host.vendor_labels(), |r| r.flex_wrap())
         .line_height(dp(15.))
         .font_family(MONO)
         .font_weight(FontWeight::SEMIBOLD)
-        .child(
-            div()
-                .text_size(dp(10.))
-                .text_color(rgb(p.muted))
-                .child(format!("GPU {}", gpu.index)),
-        )
+        .child(div().text_size(dp(10.)).text_color(rgb(p.muted)).child(
+            if view.host.vendor_labels() {
+                gpu.index.clone()
+            } else {
+                format!("GPU {}", gpu.index)
+            },
+        ))
         .child(
             div()
                 .text_size(dp(15.))
@@ -155,6 +157,20 @@ pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
         .border_color(rgb(p.line))
         .when(idle, |c| c.border_dashed().bg(rgb(p.panel)))
         .when(mine, |c| c.bg(rgb(p.highlight)).border_color(rgb(p.mine)));
+    let cell = cell.when(view.host.vendor_labels(), |cell| {
+        cell.child(
+            div()
+                .truncate()
+                .text_size(dp(11.))
+                .child(view.frame.model.clone()),
+        )
+        .child(
+            div()
+                .text_size(dp(10.))
+                .text_color(rgb(p.muted))
+                .child(view.frame.id.vendor.activity()),
+        )
+    });
     readings(cell, &view, p, true)
         .child(chips)
         .when(view.frame.mig_enabled, |cell| cell.child(mig(p)))
@@ -176,7 +192,7 @@ fn readings(column: Div, view: &GpuDisplay<'_>, p: Colors, include_usage: bool) 
                 .line_height(dp(11.))
                 .text_color(rgb(p.secondary))
                 .whitespace_nowrap()
-                .child(memory(&gpu.memory)),
+                .child(memory_units(&gpu.memory, view.host.vendor_labels())),
         )
         .child(
             track(6., p).when_some(gpu.memory.total_mib.filter(|t| *t > 0), |bar, total| {
