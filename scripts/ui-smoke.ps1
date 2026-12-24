@@ -618,6 +618,14 @@ function Test-Interaction($process) {
             }
             Capture restarted
             if ($i -eq 12) { throw "Selection or readings lost on restart: $copied" }
+            Wait-Frames $window 1600
+            Click 501 752
+            $cli.Arguments = 'alert list --json'
+            $list = [Diagnostics.Process]::Start($cli)
+            $records = ($list.StandardOutput.ReadToEnd() | ConvertFrom-Json).data.alerts
+            if (!$list.WaitForExit(5000) -or $list.ExitCode -or $records.Count -ne 1 -or
+                ($records[0].targets -join ',') -ne "lab-01,$($pick.gpus.Split(':')[0])") { throw 'Expected one alert for both picks' }
+            $list.Dispose()
             # The second pick rides along with lab-01.
             $order = Drag-FirstCard
             if ($order -ne ($aliases[$pick.order + (4..7)] -join ',')) { throw "Unexpected saved order: $order" }
