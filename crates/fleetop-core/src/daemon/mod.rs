@@ -63,9 +63,17 @@ pub struct Info {
 }
 
 #[derive(Serialize, Deserialize)]
+enum AlertEdit {
+    Set { alias: String, armed: bool },
+    Remove(String),
+}
+
+#[derive(Serialize, Deserialize)]
 enum Request {
     Info,
     Inventory,
+    Alerts,
+    EditAlert(AlertEdit),
     Dashboard(Option<u64>),
     Release,
     Change(live::Change),
@@ -301,12 +309,44 @@ impl Client {
             .map(drop)
     }
 
-    pub fn set_alert(&mut self, alias: &str, armed: bool) -> io::Result<()> {
-        self.change(live::Change::Alert {
+    pub fn alerts() -> io::Result<Vec<Alert>> {
+        if let Some(mut client) = Self::connect()? {
+            send(&mut client.conn, Request::Alerts)?;
+            return receive(&mut client.conn);
+        }
+        let (_, _, fields) = crate::inventory::open()?;
+        Ok(live::Document::open(fields)?.alerts)
+    }
+
+    pub fn remove_alert(id: &str) -> io::Result<()> {
+        let _guard = startup_lock()?;
+        if let Some(mut client) = Self::connect()? {
+            return client.edit_alert(AlertEdit::Remove(id.into())).map(drop);
+        }
+        let (_, mut file, fields) = crate::inventory::open()?;
+        let mut document = live::Document::open(fields)?;
+        document.remove_alert(id)?;
+        file.save(&document)
+    }
+
+    fn edit_alert(&mut self, edit: AlertEdit) -> io::Result<Option<Alert>> {
+        send(&mut self.conn, Request::EditAlert(edit))?;
+        receive::<Result<Option<Alert>, (bool, String)>>(&mut self.conn)?.map_err(
+            |(invalid, message)| {
+                if invalid {
+                    io::Error::new(io::ErrorKind::InvalidInput, message)
+                } else {
+                    io::Error::other(message)
+                }
+            },
+        )
+    }
+
+    pub fn set_alert(&mut self, alias: &str, armed: bool) -> io::Result<Option<Alert>> {
+        self.edit_alert(AlertEdit::Set {
             alias: alias.to_owned(),
             armed,
         })
-        .map(drop)
     }
 
     pub fn ignore(alias: String, pid: u32) -> io::Result<()> {
@@ -554,6 +594,13 @@ fn serve() -> io::Result<Connection> {
                         Request::Info => {
                             send(&mut conn, live.info(clients.load(Ordering::Relaxed)))
                         }
+                        Request::Alerts => send(&mut conn, live.alerts()),
+                        Request::EditAlert(edit) => send(
+                            &mut conn,
+                            live.edit_alert(edit).map_err(|e| {
+                                (e.kind() == io::ErrorKind::InvalidInput, e.to_string())
+                            }),
+                        ),
                         Request::Inventory => {
                             if change(live::Change::Discover).is_none() {
                                 break;

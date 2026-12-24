@@ -305,7 +305,7 @@ type Fields = serde_json::Map<String, serde_json::Value>;
 
 #[derive(Clone, Serialize)]
 pub(super) struct Document {
-    alerts: Vec<Alert>,
+    pub alerts: Vec<Alert>,
     #[serde(flatten)]
     pub settings: Settings,
     #[serde(flatten)]
@@ -313,6 +313,16 @@ pub(super) struct Document {
 }
 
 impl Document {
+    pub(super) fn remove_alert(&mut self, id: &str) -> io::Result<()> {
+        let index = self
+            .alerts
+            .iter()
+            .position(|alert| alert.id == id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown alert ID."))?;
+        self.alerts.remove(index);
+        Ok(())
+    }
+
     pub(super) fn cancel_hidden(&mut self) {
         let hidden = &self.settings.organization.hidden;
         self.alerts.retain_mut(|alert| {
@@ -372,10 +382,6 @@ pub(super) enum Change {
         pid: u32,
     },
     Preferences(Fields),
-    Alert {
-        alias: String,
-        armed: bool,
-    },
     #[serde(skip)]
     Discover,
     #[serde(skip)]
@@ -615,26 +621,6 @@ impl Live {
                 r.save(next)?;
                 return Ok(r.settings_revision);
             }
-            Change::Alert { alias, armed } => {
-                if !r.sources.aliases.contains(&alias)
-                    || r.document.settings.organization.hidden.contains(&alias)
-                {
-                    return Err(io::Error::other(
-                        "Choose a visible host. Unhide hidden hosts first.",
-                    ));
-                }
-                let mut next = r.document.clone();
-                if next.alerts.iter().any(|alert| alert.armed(&alias)) == armed {
-                    return Ok(r.settings_revision);
-                }
-                if armed {
-                    next.alerts.push(Alert::new(alias.clone())?);
-                } else {
-                    next.alerts.retain(|alert| !alert.armed(&alias));
-                }
-                r.save(next)?;
-                r.confirmations.remove(&alias);
-            }
             Change::Commit {
                 revision,
                 settings,
@@ -658,6 +644,44 @@ impl Live {
         r.revision += 1;
         self.changed.notify_all();
         Ok(r.settings_revision)
+    }
+
+    pub fn alerts(&self) -> Vec<Alert> {
+        self.readings.lock().unwrap().document.alerts.clone()
+    }
+
+    pub fn edit_alert(&self, edit: super::AlertEdit) -> io::Result<Option<Alert>> {
+        let mut r = self.readings.lock().unwrap();
+        let mut next = r.document.clone();
+        let mut added = None;
+        match edit {
+            super::AlertEdit::Remove(id) => next.remove_alert(&id)?,
+            super::AlertEdit::Set { alias, armed } => {
+                if !r.sources.aliases.contains(&alias)
+                    || next.settings.organization.hidden.contains(&alias)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Choose a visible host. Unhide hidden hosts first.",
+                    ));
+                }
+                let current = next.alerts.iter().find(|alert| alert.armed(&alias));
+                if current.is_some() == armed {
+                    return Ok(current.cloned());
+                }
+                if armed {
+                    let alert = Alert::new(alias)?;
+                    next.alerts.push(alert.clone());
+                    added = Some(alert);
+                } else {
+                    next.alerts.retain(|alert| !alert.armed(&alias));
+                }
+            }
+        }
+        r.save(next)?;
+        r.revision += 1;
+        self.changed.notify_all();
+        Ok(added)
     }
 
     pub fn reconnect(&self, aliases: &[String], wait: bool) -> Vec<Reconnect> {
@@ -969,7 +993,7 @@ impl Readings {
     fn save(&mut self, next: Document) -> io::Result<()> {
         self.file.save(&next)?;
         self.confirmations.retain(|alias, _| {
-            !next.settings.organization.hidden.contains(alias)
+            next.alerts.iter().any(|alert| alert.armed(alias))
                 && next.settings.ignored.get(alias) == self.document.settings.ignored.get(alias)
         });
         self.document = next;
