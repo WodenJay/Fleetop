@@ -5,7 +5,7 @@ use crate::{
         Colors, MONO, dp,
         metrics::{memory, percent},
         motion::GpuDisplay,
-        organize, palette, row, status, status_dot,
+        organize, palette, retry_label, row, status, status_dot,
     },
 };
 use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
@@ -245,10 +245,10 @@ pub(super) fn card(
                 .opacity(if live { 1. } else { 0.4 })
                 .children(app.motion.gpus(host).map(|view| slot(view, host, app, cx))),
         )
-    } else if host.failure.is_some() {
+    } else if let Some(failure) = &host.failure {
         body.text_size(dp(11.))
             .text_color(rgb(p.error))
-            .child("Unreachable")
+            .child(retry_label(failure.retry_in_seconds()))
     } else {
         body.children(status(host, p))
     };

@@ -45,11 +45,30 @@ pub struct Failure {
     #[serde(with = "deadline")]
     pub retry_at: Option<Instant>,
     retries_left: u8,
+    #[serde(skip)]
+    query_after: Option<Instant>,
 }
 
 impl Failure {
+    pub fn retry_in_seconds(&self) -> Option<u64> {
+        self.retry_at.map(|at| {
+            at.saturating_duration_since(Instant::now())
+                .as_secs_f64()
+                .ceil() as u64
+        })
+    }
+
     pub fn can_retry_now(&self) -> bool {
         self.retry_at.is_none_or(|at| at > Instant::now())
+    }
+
+    pub(crate) fn expedite(&mut self, now: Instant) -> bool {
+        if self.query_after.is_some_and(|at| now >= at) && self.retry_at.is_some_and(|at| now < at)
+        {
+            self.retry_at = Some(now);
+            return true;
+        }
+        false
     }
 
     pub fn retry_now(&mut self) -> bool {
@@ -60,6 +79,26 @@ impl Failure {
         self.retries_left = MAX_RETRIES;
         true
     }
+}
+
+#[test]
+fn completed_sample_renews_both_thirty_second_retries() {
+    let mut host = Snapshot::default();
+    let start = Instant::now();
+    let fail = |host: &mut Snapshot, seconds| {
+        host.connection_failed_at(
+            "offline".into(),
+            true,
+            start + Duration::from_secs(seconds),
+            None,
+        )
+    };
+    assert_eq!(fail(&mut host, 0), Some(start + Duration::from_secs(30)));
+    assert_eq!(fail(&mut host, 30), Some(start + Duration::from_secs(60)));
+    host.observe(Snapshot::default());
+    assert_eq!(fail(&mut host, 65), Some(start + Duration::from_secs(95)));
+    assert_eq!(fail(&mut host, 95), Some(start + Duration::from_secs(125)));
+    assert_eq!(fail(&mut host, 125), None);
 }
 
 #[test]
@@ -237,15 +276,26 @@ impl Snapshot {
 
 impl Snapshot {
     pub fn fail(&mut self, error: String) -> Option<Instant> {
+        self.connection_failed_at(error, false, Instant::now(), None)
+    }
+
+    pub(crate) fn connection_failed_at(
+        &mut self,
+        error: String,
+        transient: bool,
+        now: Instant,
+        delay: Option<Duration>,
+    ) -> Option<Instant> {
         let remaining = self
             .failure
             .as_ref()
             .map_or(MAX_RETRIES, |f| f.retries_left);
-        let retry_at = (remaining > 0).then(|| Instant::now() + Duration::from_secs(30));
+        let retry_at = (remaining > 0).then(|| now + delay.unwrap_or(Duration::from_secs(30)));
         self.failure = Some(Failure {
             error,
             retry_at,
             retries_left: remaining.saturating_sub(1),
+            query_after: transient.then(|| now + Duration::from_secs(1)),
         });
         retry_at
     }

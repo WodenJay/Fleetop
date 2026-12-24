@@ -186,6 +186,10 @@ impl Layout {
         self.remote
     }
 
+    pub fn reset_revision(&mut self) {
+        self.revision = None;
+    }
+
     pub fn accept(&mut self, revision: u64, settings: Settings) -> bool {
         // The subscription can already have queued a frame when our write returns.
         if self.revision.is_some_and(|current| current > revision) {

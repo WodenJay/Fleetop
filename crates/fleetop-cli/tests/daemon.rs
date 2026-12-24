@@ -214,6 +214,63 @@ fn wait_for_release(fleet: &Fleet) {
 }
 
 #[test]
+fn simultaneous_queries_spend_one_pending_transient_retry_only() {
+    let fleet = Fleet::new();
+    fleet.configure("Host offline auth key", "{}");
+    fleet.frame("auth", "failure:Permission denied (publickey).");
+    fleet.frame("key", "failure:Host key verification failed.");
+    let initial = fleet.json(&["status"], 1);
+    assert!(!initial.to_string().contains("secret"));
+    assert!(
+        (29..=30).contains(
+            &initial["data"]["servers"][0]["retry_in_seconds"]
+                .as_u64()
+                .unwrap()
+        )
+    );
+    let devices = fleet.json(&["devices", "--fresh"], 1);
+    assert!(devices["data"]["servers"][0]["retry_in_seconds"].is_number());
+    assert_eq!(fleet.sessions("offline"), 1);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::thread::scope(|s| {
+        for _ in 0..5 {
+            s.spawn(|| fleet.json(&["status"], 1));
+        }
+    });
+    assert_eq!(fleet.sessions("offline"), 2);
+    assert_eq!(fleet.sessions("auth"), 1);
+    assert_eq!(fleet.sessions("key"), 1);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let exhausted = fleet.json(&["status", "offline"], 1);
+    assert_eq!(exhausted["data"]["servers"][0]["retries_exhausted"], true);
+    fleet.json(&["status", "offline", "--fresh"], 1);
+    assert_eq!(fleet.sessions("offline"), 3);
+    fleet.json(&["reconnect", "offline"], 1);
+    let resumed = fleet.json(&["status", "offline"], 1);
+    assert_eq!(resumed["data"]["servers"][0]["retries_exhausted"], false);
+    assert_eq!(fleet.sessions("offline"), 4);
+    assert_eq!(fleet.sessions("auth"), 1);
+}
+
+#[test]
+fn reconnect_reports_each_attempt_and_leaves_healthy_sessions_alone() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train eval offline", "{}");
+    fleet.sample("train", 1024);
+    fleet.frame("eval", "disconnect");
+    fleet.json(&["status"], 3);
+    fleet.sample("eval", 2048);
+    let result = fleet.json(&["reconnect", "train", "eval", "offline"], 3);
+    assert_eq!(result["data"]["servers"][0]["outcome"], "already_online");
+    assert_eq!(result["data"]["servers"][1]["outcome"], "recovered");
+    assert_eq!(result["errors"][0]["alias"], "offline");
+    fleet.json(&["reconnect"], 1);
+    assert_eq!(fleet.sessions("train"), 1);
+    assert_eq!(fleet.sessions("eval"), 2);
+    assert_eq!(fleet.sessions("offline"), 3);
+}
+
+#[test]
 fn overlapping_fresh_queries_share_the_next_frame_and_disconnect_invalidates_it() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
@@ -462,9 +519,11 @@ fn help_and_invalid_requests_never_start_monitoring() {
         &["status"][..],
         &["hide"],
         &["unhide"],
+        &["reconnect"],
         &["daemon"],
         &["daemon", "status"],
         &["daemon", "start"],
+        &["daemon", "restart"],
     ] {
         let short = fleet.cli(command).arg("-h").output().unwrap();
         let long = fleet.cli(command).arg("--help").output().unwrap();
@@ -590,6 +649,38 @@ fn empty_status_succeeds_unless_a_match_is_required() {
         fleet.json(&["status", "--require-match"], 5)["status"],
         "success"
     );
+}
+
+#[test]
+fn restart_replaces_the_resident_and_reopens_committed_settings() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    let first = fleet.json(&["daemon", "restart"], 0);
+    fleet.json(&["status"], 0);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut frame = client.dashboard().next_frame().unwrap();
+    frame.settings.organization.rename("train", "Training");
+    let revision = client
+        .commit(frame.settings_revision, frame.settings)
+        .unwrap();
+    let mut feed = client.dashboard();
+    let run_id = feed.next_frame().unwrap().run_id;
+    let second = fleet.json(&["daemon", "restart"], 0);
+    assert_ne!(first["data"]["pid"], second["data"]["pid"]);
+    fleet.json(&["status"], 0);
+    let frame = feed.next_frame().unwrap();
+    assert_eq!(
+        frame.settings.organization.display_name("train"),
+        "Training"
+    );
+    assert_ne!(frame.run_id, run_id);
+    assert_ne!(frame.settings_revision, revision);
+    assert!(client.commit(revision, frame.settings).is_err());
+    assert_eq!(frame.hosts[0].gpus[0].memory_history.len(), 1);
+    assert_eq!(fleet.sessions("train"), 2);
 }
 
 #[test]

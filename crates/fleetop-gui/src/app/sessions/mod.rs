@@ -8,6 +8,7 @@ use gpui_kit::Context;
 
 #[derive(Default)]
 pub(crate) struct Sessions {
+    run_id: Option<u64>,
     sections: Vec<Section>,
     alerts: Vec<Alert>,
     pub(crate) error: Option<String>,
@@ -67,6 +68,13 @@ impl Fleetop {
                     .update(cx, |app, cx| {
                         match result {
                             Ok(frame) => {
+                                if app.sessions.run_id != Some(frame.run_id) {
+                                    app.sessions.run_id = Some(frame.run_id);
+                                    app.layout.reset_revision();
+                                    for alias in &app.aliases {
+                                        app.motion.invalidate(alias);
+                                    }
+                                }
                                 for alias in &frame.aliases {
                                     if app.layout.ignored(alias)
                                         != frame

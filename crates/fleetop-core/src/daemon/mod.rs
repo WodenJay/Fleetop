@@ -13,7 +13,8 @@ mod devices;
 pub use devices::{DeviceDetails, DeviceUser};
 mod live;
 pub use live::{
-    Dashboard, Device, Job, JobDevice, Jobs, Server, Settings, State, Status, StatusOptions,
+    Dashboard, Device, Job, JobDevice, Jobs, Outcome, Reconnect, Server, Settings, State, Status,
+    StatusOptions,
 };
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -66,12 +67,17 @@ enum Request {
     Dashboard(Option<u64>),
     Release,
     Change(live::Change),
+    Reconnect {
+        aliases: Vec<String>,
+        wait: bool,
+    },
     Status {
         aliases: Vec<String>,
         after: Option<u64>,
         options: StatusOptions,
         wait: bool,
     },
+    Restart,
     Shutdown,
 }
 
@@ -92,21 +98,60 @@ fn receive<T: DeserializeOwned>(conn: &mut Connection) -> io::Result<T> {
     Ok(serde_json::from_slice(&line)?)
 }
 
-pub struct Client(Connection);
+// A sleeping watch can miss both the stop and a subsequent explicit start.
+// Rotate this token only on deliberate shutdown, before any pipe closes.
+fn stop_path(isolated: Option<&Path>) -> io::Result<PathBuf> {
+    if let Some(root) = isolated {
+        return Ok(root.join("Fleetop/daemon.stop"));
+    }
+    crate::settings::path()
+        .map(|p| p.with_file_name("daemon.stop"))
+        .ok_or_else(|| io::Error::other("No settings directory"))
+}
+
+fn stop_token(isolated: Option<&Path>) -> io::Result<Vec<u8>> {
+    match std::fs::read(stop_path(isolated)?) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        result => result,
+    }
+}
+
+fn mark_stopped() -> io::Result<()> {
+    let path = stop_path(None)?;
+    let dir = path.parent().unwrap();
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    write!(
+        file,
+        "{}",
+        time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+    )?;
+    file.persist(path)?;
+    Ok(())
+}
+
+pub struct Client {
+    conn: Connection,
+    isolated: Option<PathBuf>,
+    stop_token: Vec<u8>,
+}
 
 impl Client {
     pub fn connect() -> io::Result<Option<Self>> {
-        Self::attach(&endpoint(home().as_deref())?)
+        Self::attach(&endpoint(home().as_deref())?, None)
     }
 
     pub fn connect_isolated(home: &Path) -> io::Result<Option<Self>> {
-        Self::attach(&endpoint(Some(home))?)
+        Self::attach(&endpoint(Some(home))?, Some(home))
     }
 
-    fn attach(endpoint: &Endpoint) -> io::Result<Option<Self>> {
-        Ok(endpoint
-            .connect()?
-            .map(|stream| Self(BufReader::new(stream))))
+    fn attach(endpoint: &Endpoint, isolated: Option<&Path>) -> io::Result<Option<Self>> {
+        let stop_token = stop_token(isolated)?;
+        Ok(endpoint.connect()?.map(|stream| Self {
+            conn: BufReader::new(stream),
+            isolated: isolated.map(Path::to_owned),
+            stop_token,
+        }))
     }
 
     /// Inventory-only requests can run before monitoring starts. Once running,
@@ -120,8 +165,8 @@ impl Client {
     }
 
     fn settings(&mut self) -> io::Result<(Vec<String>, Settings, u64)> {
-        send(&mut self.0, Request::Inventory)?;
-        receive(&mut self.0)
+        send(&mut self.conn, Request::Inventory)?;
+        receive(&mut self.conn)
     }
 
     /// Apply a single edit to committed settings without starting monitoring.
@@ -145,7 +190,7 @@ impl Client {
 
     pub fn start() -> io::Result<Self> {
         let endpoint = endpoint(home().as_deref())?;
-        if let Some(client) = Self::attach(&endpoint)? {
+        if let Some(client) = Self::attach(&endpoint, None)? {
             return Ok(client);
         }
         crate::inventory::current::<live::Settings>()?;
@@ -179,7 +224,7 @@ impl Client {
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Some(client) = Self::attach(&endpoint)? {
+            if let Some(client) = Self::attach(&endpoint, None)? {
                 return Ok(client);
             }
             if Instant::now() >= deadline {
@@ -190,8 +235,8 @@ impl Client {
     }
 
     pub fn info(&mut self) -> io::Result<Info> {
-        send(&mut self.0, Request::Info)?;
-        receive(&mut self.0)
+        send(&mut self.conn, Request::Info)?;
+        receive(&mut self.conn)
     }
 
     pub fn status(&mut self, aliases: &[String]) -> io::Result<Status> {
@@ -225,8 +270,8 @@ impl Client {
     }
 
     fn change(&mut self, change: live::Change) -> io::Result<u64> {
-        send(&mut self.0, Request::Change(change))?;
-        receive::<Result<u64, String>>(&mut self.0)?.map_err(io::Error::other)
+        send(&mut self.conn, Request::Change(change))?;
+        receive::<Result<u64, String>>(&mut self.conn)?.map_err(io::Error::other)
     }
 
     pub fn commit(&mut self, revision: u64, settings: Settings) -> io::Result<u64> {
@@ -262,13 +307,93 @@ impl Client {
     }
 
     pub fn reconnect(&mut self, aliases: Vec<String>) -> io::Result<()> {
-        self.change(live::Change::Reconnect(aliases)).map(drop)
+        self.request_reconnect(aliases, false).map(drop)
     }
 
-    pub fn shutdown(mut self) -> io::Result<()> {
-        send(&mut self.0, Request::Shutdown)?;
-        let mut byte = [0];
-        match self.0.read(&mut byte) {
+    pub fn reconnect_and_wait(&mut self, aliases: Vec<String>) -> io::Result<Vec<Reconnect>> {
+        self.request_reconnect(aliases, true)
+    }
+
+    fn request_reconnect(
+        &mut self,
+        aliases: Vec<String>,
+        wait: bool,
+    ) -> io::Result<Vec<Reconnect>> {
+        send(&mut self.conn, Request::Reconnect { aliases, wait })?;
+        receive(&mut self.conn)
+    }
+
+    pub fn restart() -> io::Result<Self> {
+        crate::inventory::current::<live::Settings>()?;
+        if let Some(client) = Self::connect()? {
+            client.finish(Request::Restart)?;
+        }
+        Self::recover()
+    }
+
+    fn recover() -> io::Result<Self> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut client = Self::start()?;
+            match client.info() {
+                Ok(_) => return Ok(client),
+                Err(error) if Instant::now() >= deadline => return Err(error),
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
+    // Replay only reads. The old cursor and the connection's leases belong
+    // to the previous resident, not to its replacement.
+    fn frame<T: DeserializeOwned>(
+        &mut self,
+        after: &mut Option<u64>,
+        request: impl Fn(Option<u64>) -> Request,
+    ) -> io::Result<T> {
+        let read = |conn: &mut Connection, cursor| {
+            send(conn, request(cursor))?;
+            loop {
+                if let Some(frame) = receive::<Option<(u64, T)>>(conn)? {
+                    return Ok::<_, io::Error>(frame);
+                }
+            }
+        };
+        let (revision, frame) = match read(&mut self.conn, *after) {
+            Ok(frame) => frame,
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
+            Err(_) => {
+                if stop_token(self.isolated.as_deref())? != self.stop_token {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "Fleetop was intentionally stopped.",
+                    ));
+                }
+                let mut recover = || {
+                    *self = match &self.isolated {
+                        Some(home) => {
+                            Self::connect_isolated(home)?.ok_or(io::ErrorKind::NotConnected)?
+                        }
+                        None => Self::recover()?,
+                    };
+                    read(&mut self.conn, None)
+                };
+                recover().map_err(|e| {
+                    io::Error::other(format!("Cannot reconnect to the Fleetop daemon: {e}"))
+                })?
+            }
+        };
+        *after = Some(revision);
+        Ok(frame)
+    }
+
+    pub fn shutdown(self) -> io::Result<()> {
+        self.finish(Request::Shutdown)
+    }
+
+    fn finish(mut self, request: Request) -> io::Result<()> {
+        send(&mut self.conn, request)?;
+        let mut error = String::new();
+        match self.conn.read_line(&mut error) {
             Ok(0) => Ok(()),
             Err(e)
                 if matches!(
@@ -279,7 +404,7 @@ impl Client {
                 Ok(())
             }
             Err(e) => Err(e),
-            _ => Err(io::ErrorKind::InvalidData.into()),
+            _ => Err(io::Error::other(error.trim().to_owned())),
         }
     }
 }
@@ -291,10 +416,7 @@ pub struct DashboardFeed<'a> {
 
 impl DashboardFeed<'_> {
     pub fn next_frame(&mut self) -> io::Result<Dashboard> {
-        send(&mut self.client.0, Request::Dashboard(self.after))?;
-        let (revision, frame) = receive(&mut self.client.0)?;
-        self.after = Some(revision);
-        Ok(frame)
+        self.client.frame(&mut self.after, Request::Dashboard)
     }
 }
 
@@ -308,7 +430,7 @@ pub struct Subscription<'a> {
 impl Drop for Subscription<'_> {
     fn drop(&mut self) {
         if !self.aliases.is_empty() && self.after.is_some() {
-            let _ = send(&mut self.client.0, Request::Release);
+            let _ = send(&mut self.client.conn, Request::Release);
         }
     }
 }
@@ -329,28 +451,21 @@ impl Subscription<'_> {
     }
 
     fn read(&mut self, wait: bool) -> io::Result<Status> {
-        send(
-            &mut self.client.0,
-            Request::Status {
-                aliases: self.aliases.clone(),
-                after: self.after,
-                options: self.options.clone(),
-                wait,
-            },
-        )?;
-        let (revision, status) = loop {
-            if let Some(frame) = receive(&mut self.client.0)? {
-                break frame;
-            }
-        };
-        self.after = Some(revision);
-        Ok(status)
+        self.client.frame(&mut self.after, |after| Request::Status {
+            aliases: self.aliases.clone(),
+            after,
+            options: self.options.clone(),
+            wait,
+        })
     }
 }
 
 pub fn entry() {
     if env::args_os().nth(1).as_deref() == Some(ENTRY.as_ref()) {
-        process::exit(if serve().is_ok() { 0 } else { 1 });
+        // Keep the restart request open until process exit. Releasing it
+        // earlier lets its caller reconnect to this run's dying listener.
+        let result = serve();
+        process::exit(if result.is_ok() { 0 } else { 1 });
     }
 }
 
@@ -367,7 +482,7 @@ fn startup_lock() -> io::Result<std::fs::File> {
     Ok(lock)
 }
 
-fn serve() -> io::Result<()> {
+fn serve() -> io::Result<Connection> {
     let guard = startup_lock()?;
     let mut listener = endpoint(home().as_deref())?.listen()?;
     drop(guard);
@@ -446,13 +561,22 @@ fn serve() -> io::Result<()> {
                             lease(&[]);
                             Ok(())
                         }
+                        Request::Reconnect { aliases, wait } => {
+                            send(&mut conn, live.reconnect(&aliases, wait))
+                        }
                         Request::Change(edit) => {
                             let Some(result) = change(edit) else {
                                 break;
                             };
                             send(&mut conn, result)
                         }
-                        Request::Shutdown => {
+                        Request::Restart | Request::Shutdown => {
+                            if matches!(request, Request::Shutdown)
+                                && let Err(e) = mark_stopped()
+                            {
+                                let _ = writeln!(conn.get_mut(), "Cannot stop Fleetop: {e}");
+                                break;
+                            }
                             let _ = stop.send_blocking(Ok(conn));
                             break;
                         }
@@ -476,5 +600,5 @@ fn serve() -> io::Result<()> {
     .map_err(io::Error::other)?;
     // Cancel SSH children before releasing the requesting client.
     drop(executor);
-    result.map(drop)
+    result
 }
