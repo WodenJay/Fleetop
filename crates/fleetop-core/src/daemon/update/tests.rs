@@ -5,6 +5,8 @@ use std::time::Instant;
 #[derive(Default)]
 struct Fixture {
     gate: Option<std::sync::Barrier>,
+    full_only: bool,
+    corrupted: bool,
     checks: AtomicUsize,
     downloads: AtomicUsize,
 }
@@ -29,7 +31,7 @@ impl Source for Fixture {
         progress: &dyn Fn(u64, Option<u64>),
     ) -> anyhow::Result<release::Verified> {
         self.downloads.fetch_add(1, Ordering::SeqCst);
-        release::fixture(tag, progress)
+        release::fixture(tag, self.full_only, self.corrupted, progress)
     }
 }
 
@@ -42,6 +44,27 @@ fn finished(updates: &Arc<Updates>) -> Status {
         }
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
+    }
+}
+
+#[test]
+fn missing_cli_or_corrupted_download_never_reaches_handoff() {
+    for full_only in [true, false] {
+        let source = Arc::new(Fixture {
+            full_only,
+            corrupted: !full_only,
+            ..Default::default()
+        });
+        let updates = Updates::new(source, UpdateMode::Manual);
+        updates.request(Action::Stage);
+        let status = finished(&updates);
+        assert_eq!(status.phase, Phase::Failed);
+        assert_eq!(
+            status.error.as_deref(),
+            Some("Could not verify the update. Nothing was installed.")
+        );
+        assert!(status.package.is_none());
+        assert!(updates.state.lock().unwrap().handoff(false).is_none());
     }
 }
 
@@ -80,7 +103,10 @@ fn automatic_handoff_requires_background_and_rechecks_preference() {
     use std::io::Read;
     let updates = Updates::new(Arc::new(Fixture::default()), UpdateMode::Automatic);
     updates.scheduled();
-    assert_eq!(finished(&updates).phase, Phase::Staged);
+    let staged = finished(&updates);
+    assert_eq!(staged.phase, Phase::Staged);
+    assert!(staged.waiting_for_background);
+    assert!(!staged.requested);
     {
         let state = updates.state.lock().unwrap();
         assert!(state.handoff(true).is_none());
@@ -91,7 +117,7 @@ fn automatic_handoff_requires_background_and_rechecks_preference() {
     }
     updates.configure(&serde_json::from_str(r#"{"updates":"manual"}"#).unwrap());
     assert!(updates.state.lock().unwrap().handoff(false).is_none());
-    updates.request(Action::Stage);
+    assert!(updates.request(Action::Stage).requested);
     assert!(updates.state.lock().unwrap().handoff(true).is_some());
 }
 

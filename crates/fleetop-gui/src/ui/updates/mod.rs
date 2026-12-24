@@ -118,7 +118,9 @@ impl Render for Updates {
                     .into(),
                 );
             }
-            Phase::Staged => lines.push("Update verified. Installation pending.".into()),
+            Phase::Staged if self.status.requested => {
+                lines.push("Update verified. Installation pending.".into());
+            }
             _ if !self.available() => {
                 if self.status.phase == Phase::Current {
                     lines.push(
@@ -145,13 +147,24 @@ impl Render for Updates {
                 );
             }
             _ => {
-                actions.push(
-                    Button::new("manual-download")
-                        .small()
-                        .ghost()
-                        .label("Download manually")
-                        .on_click(|_, _, cx| super::open_url(cx, update::RELEASES)),
-                );
+                if self.status.phase == Phase::Staged {
+                    lines.push(
+                        if self.status.waiting_for_background {
+                            "Update verified. Waiting for Fleetop to be in the background."
+                        } else {
+                            "Update verified and ready."
+                        }
+                        .into(),
+                    );
+                } else {
+                    actions.push(
+                        Button::new("manual-download")
+                            .small()
+                            .ghost()
+                            .label("Download manually")
+                            .on_click(|_, _, cx| super::open_url(cx, update::RELEASES)),
+                    );
+                }
                 actions.push(
                     action
                         .label("Update")

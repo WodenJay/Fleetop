@@ -171,8 +171,12 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verifi
         return Err(anyhow::anyhow!("Cargo installation"))
             .context(Advice("Use Cargo to update this installation."));
     }
+    ensure!(super::super::home().is_none(), "Isolated session");
+    let gui = super::super::gui_executable()?;
+    let full = gui.try_exists()?;
+    ensure!(!full || gui.is_file(), "Invalid GUI installation");
+    let name = filename(tag, full);
     let client = client(600)?;
-    let name = filename(tag, super::super::gui_executable()?.try_exists()?);
     let get = |file: &str| {
         client
             .get(format!("{RELEASES}/download/{tag}/{file}"))
@@ -183,10 +187,30 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verifi
     let mut sig = Vec::new();
     get("SHA256SUMS")?.take(16384).read_to_end(&mut sums)?;
     get("SHA256SUMS.sig")?.take(65).read_to_end(&mut sig)?;
-    let expected =
-        authenticate(include_bytes!("public.key"), &sums, &sig, &name).context(UNVERIFIED)?;
-    let response = get(&name)?;
-    let total = response.content_length();
+    verify(
+        include_bytes!("public.key"),
+        &sums,
+        &sig,
+        name,
+        |name| {
+            let response = get(name)?;
+            let total = response.content_length();
+            Ok((response, total))
+        },
+        progress,
+    )
+}
+
+fn verify<R: Read>(
+    key: &[u8],
+    sums: &[u8],
+    sig: &[u8],
+    name: String,
+    open: impl FnOnce(&str) -> Result<(R, Option<u64>)>,
+    progress: impl Fn(u64, Option<u64>),
+) -> Result<Verified> {
+    let expected = authenticate(key, sums, sig, &name).context(UNVERIFIED)?;
+    let (response, total) = open(&name)?;
     let file = receive_verified_package(response, &expected, total, progress)?;
     Ok(Verified { name, file })
 }
@@ -226,21 +250,31 @@ fn receive_verified_package(
 }
 
 #[cfg(test)]
-pub(super) fn fixture(tag: &str, progress: &dyn Fn(u64, Option<u64>)) -> Result<Verified> {
+pub(super) fn fixture(
+    tag: &str,
+    full_only: bool,
+    corrupted: bool,
+    progress: &dyn Fn(u64, Option<u64>),
+) -> Result<Verified> {
     use signature::{Ed25519KeyPair, KeyPair};
     let pair = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
     let name = filename(tag, false);
+    let advertised = filename(tag, full_only);
     let sums =
-        format!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {name}\n");
+        format!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {advertised}\n");
     let sums = sums.as_bytes();
-    let expected = authenticate(
+    let bytes = if corrupted { b"abd" } else { b"abc" };
+    verify(
         pair.public_key().as_ref(),
         sums,
         pair.sign(sums).as_ref(),
-        &name,
-    )?;
-    let file = receive_verified_package(&b"abc"[..], &expected, Some(3), progress)?;
-    Ok(Verified { name, file })
+        name,
+        |_| {
+            assert!(!full_only, "missing artifact must fail before transfer");
+            Ok((&bytes[..], Some(3)))
+        },
+        progress,
+    )
 }
 
 #[cfg(test)]

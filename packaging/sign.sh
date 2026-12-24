@@ -13,7 +13,7 @@ else
 fi
 openssl pkey -in "$work/key" -pubout -outform DER -out "$work/public.der"
 if [[ $GITHUB_EVENT_NAME == push ]]; then
-    tail -c 32 "$work/public.der" | cmp - crates/fleetop-gui/src/update/public.key
+    tail -c 32 "$work/public.der" | cmp - crates/fleetop-core/src/daemon/update/public.key
 fi
 source packaging/assets.sh "$1"
 cd dist

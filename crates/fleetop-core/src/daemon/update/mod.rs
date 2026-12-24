@@ -46,6 +46,7 @@ pub struct Status {
     pub notes: Option<String>,
     pub package: Option<String>,
     pub waiting_for_background: bool,
+    pub requested: bool,
     pub received: u64,
     pub total: Option<u64>,
     pub error: Option<String>,
@@ -269,8 +270,8 @@ impl State {
 
     fn snapshot(&self) -> Status {
         let mut status = self.status.clone();
-        status.waiting_for_background =
-            self.handoff(false).is_some() && self.handoff(true).is_none();
+        status.requested = self.handoff(true).is_some();
+        status.waiting_for_background = self.handoff(false).is_some() && !status.requested;
         status
     }
 
