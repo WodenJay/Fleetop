@@ -74,7 +74,7 @@ pub async fn run(
     };
     peek::start(&view, send_peek, cx);
     let tray_commands = send.clone();
-    TrayIconEvent::set_event_handler(Some(move |event| {
+    let on_tray_event = move |event| {
         let TrayIconEvent::Click {
             button,
             button_state,
@@ -95,7 +95,14 @@ pub async fn run(
             _ => return,
         };
         let _ = tray_commands.try_send(command);
-    }));
+    };
+    #[cfg(debug_assertions)]
+    if crate::UI_SMOKE.get().is_some()
+        && let Some(icon) = &_tray
+    {
+        smoke_clicks(icon.id().clone(), on_tray_event.clone());
+    }
+    TrayIconEvent::set_event_handler(Some(on_tray_event));
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |_| {
         let _ = send.try_send(Command::Exit);
     })));
@@ -128,6 +135,29 @@ pub async fn run(
         }
     }
     Ok(())
+}
+
+// Explorer may not expose a tray rectangle, so tray-icon can discard synthetic
+// window messages before they reach Fleetop. Feed the same callback directly.
+#[cfg(debug_assertions)]
+fn smoke_clicks(id: tray_icon::TrayIconId, handler: impl Fn(TrayIconEvent) + Send + 'static) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            let (button, button_state) = match line.as_str() {
+                "left-up" => (MouseButton::Left, MouseButtonState::Up),
+                "middle-down" => (MouseButton::Middle, MouseButtonState::Down),
+                "middle-up" => (MouseButton::Middle, MouseButtonState::Up),
+                _ => continue,
+            };
+            handler(TrayIconEvent::Click {
+                id: id.clone(),
+                position: Default::default(),
+                rect: Default::default(),
+                button,
+                button_state,
+            });
+        }
+    });
 }
 
 async fn toggle(view: &Entity<Fleetop>, cx: &mut AsyncApp) {

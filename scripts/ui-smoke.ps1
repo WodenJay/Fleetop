@@ -53,23 +53,14 @@ public class Shot {
     [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr h,IntPtr rect,IntPtr region,uint flags);
     [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
-    static IntPtr FindOwned(int pid, string cls, IntPtr excluded) {
+    public static IntPtr OtherVisibleWindow(int pid, IntPtr excluded) {
         IntPtr h = IntPtr.Zero;
-        while ((h = FindWindowEx(IntPtr.Zero,h,cls,null)) != IntPtr.Zero) {
+        while ((h = FindWindowEx(IntPtr.Zero,h,null,null)) != IntPtr.Zero) {
             int owner;
             GetWindowThreadProcessId(h,out owner);
-            if (owner == pid && h != excluded && (cls != null || IsWindowVisible(h))) return h;
+            if (owner == pid && h != excluded && IsWindowVisible(h)) return h;
         }
         return IntPtr.Zero;
-    }
-    public static IntPtr OtherVisibleWindow(int pid, IntPtr excluded) {
-        return FindOwned(pid, null, excluded);
-    }
-    public static IntPtr Tray(int pid) {
-        // tray-icon 0.28 also receives notifications through hidden windows.
-        IntPtr tray = FindOwned(pid, "tray_icon_app", IntPtr.Zero);
-        if (tray == IntPtr.Zero) throw new Exception("No smoke tray window");
-        return tray;
     }
 }
 '@
@@ -198,12 +189,10 @@ function Test-Interaction($process) {
             if ((Get-ItemProperty $run).Fleetop -or (Get-ItemPropertyValue $approved Fleetop)[0] -ne 3) { throw 'Windows veto was lost' }
         }
         'tray' {
-            $tray = [Shot]::Tray($process.Id)
             foreach ($step in 'close','click','close','relaunch') {
                 $visible = $step -notin 'close'
                 if ($step -eq 'close' -and !$process.CloseMainWindow()) { throw 'Close request failed' }
-                # Simulate Explorer's left-button-up notification to tray-icon 0.28.
-                if ($step -eq 'click') { Send-Input $tray 6002 0 0x202 }
+                if ($step -eq 'click') { $process.StandardInput.WriteLine('left-up') }
                 # A second launch must show the running instance, then exit.
                 if ($step -eq 'relaunch' -and !([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Relaunch did not exit' }
                 for ($i=0; $i -lt 50; $i++) {
@@ -218,23 +207,22 @@ function Test-Interaction($process) {
             Capture restored
         }
         'peek' {
-            $tray = [Shot]::Tray($process.Id)
             foreach ($state in 'inactive','active') {
                 # Simulate activation only inside the fixture, never take desktop focus.
                 if ($state -eq 'active') { Send-Input $window 0x006 1 0 }
                 # Use tray messages so the fixture never grabs a global shortcut.
-                Send-Input $tray 6002 0 0x207
+                $process.StandardInput.WriteLine('middle-down')
                 Start-Sleep -Milliseconds 600
                 $peek = [Shot]::OtherVisibleWindow($process.Id, $window)
                 if ($peek -eq [IntPtr]::Zero) { throw "Peek window missing ($state)" }
                 Wait-Frames $peek 650
                 Save-Frame $peek "$shots\peek-$state.png"
                 if ([Shot]::IsWindowVisible($window)) { throw 'Main window still visible during Peek' }
-                Send-Input $tray 6002 0 0x208
+                $process.StandardInput.WriteLine('middle-up')
                 Wait-Frames $peek 650
                 if ([Shot]::IsWindowVisible($peek)) { throw 'Peek did not close' }
                 if ([Shot]::OtherVisibleWindow($process.Id, $peek) -ne [IntPtr]::Zero) { throw 'Main window returned after Peek' }
-                Send-Input $tray 6002 0 0x202
+                $process.StandardInput.WriteLine('left-up')
                 Start-Sleep -Milliseconds 600
                 $process.Refresh()
                 $window = $process.MainWindowHandle
@@ -368,6 +356,7 @@ $usesTray = $Scenario -in 'tray','background','autostart','peek'
 if ($usesTray) { $start.Arguments += ' --tray' }
 if ($Scenario -eq 'autostart') { $start.Arguments += ' --autostart' }
 $start.UseShellExecute = $false
+$start.RedirectStandardInput = $usesTray
 $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
 $start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
@@ -401,7 +390,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                     $start.Arguments = '--ui-smoke --tray'
                     if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Manual launch did not exit' }
                 } else {
-                    Send-Input ([Shot]::Tray($p.Id)) 6002 0 0x202
+                    $p.StandardInput.WriteLine('left-up')
                 }
             }
             for ($i = 0; $i -lt 75; $i++) {
