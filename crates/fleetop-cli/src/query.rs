@@ -182,7 +182,7 @@ fn report(
     require_match: bool,
     by_user: bool,
 ) -> ExitCode {
-    let mut errors = vec![];
+    let mut errors = Error::removed(status);
     let mut usable = false;
     for row in &status.servers {
         if let Some(message) = &row.error {

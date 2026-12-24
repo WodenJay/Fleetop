@@ -79,6 +79,19 @@ pub struct Error {
 }
 
 impl Error {
+    pub fn removed(status: &fleetop_core::daemon::Status) -> Vec<Self> {
+        status
+            .removed
+            .iter()
+            .map(|alias| Self {
+                code: "alias_removed",
+                alias: Some(alias.clone()),
+                vendor: None,
+                message: format!("{alias}: Removed from SSH configuration."),
+            })
+            .collect()
+    }
+
     pub fn input(message: impl Into<String>) -> Self {
         Self {
             code: "invalid_argument",

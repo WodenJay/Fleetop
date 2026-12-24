@@ -44,10 +44,17 @@ pub fn failure_message(error: &io::Error) -> &'static str {
     }
 }
 
-pub async fn run(alias: String, updates: Sender<Snapshot>) -> io::Result<()> {
-    transport::run(&alias, &collector::script(), async |user, output| {
-        stream(&alias, &user, output, updates).await
-    })
+pub(crate) async fn run(
+    alias: String,
+    resolved: transport::Resolved,
+    updates: Sender<Snapshot>,
+) -> io::Result<()> {
+    transport::run(
+        &alias,
+        resolved,
+        &collector::script(),
+        async |user, output| stream(&alias, &user, output, updates).await,
+    )
     .await
 }
 

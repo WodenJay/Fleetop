@@ -14,7 +14,7 @@ const MAX_SAMPLE_AGE: time::Duration = time::Duration::seconds(3);
 /// Consecutive availability evidence for one Server.
 #[derive(Default)]
 pub struct Confirmation {
-    previous_free: Option<OffsetDateTime>,
+    previous_free: Option<(u64, OffsetDateTime)>,
 }
 
 impl Confirmation {
@@ -25,11 +25,11 @@ impl Confirmation {
     pub fn observe_at(&mut self, reading: Option<&Snapshot>, now: OffsetDateTime) -> bool {
         let free = reading
             .filter(|host| host.live_at(now) && host.gpus.iter().any(Gpu::idle))
-            .and_then(|host| host.last_seen);
+            .and_then(|host| Some((host.destination, host.last_seen?)));
         let confirmed = self
             .previous_free
             .zip(free)
-            .is_some_and(|(a, b)| b > a && b - a <= MAX_SAMPLE_AGE);
+            .is_some_and(|((old, a), (new, b))| old == new && b > a && b - a <= MAX_SAMPLE_AGE);
         self.previous_free = free;
         confirmed
     }
@@ -126,6 +126,8 @@ impl Vendor {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
+    /// Opaque generation, so clients can detect retargets even across skipped frames.
+    pub destination: u64,
     pub last_seen: Option<OffsetDateTime>,
     pub failure: Option<Failure>,
     pub vendor_errors: Vec<Vendor>,
