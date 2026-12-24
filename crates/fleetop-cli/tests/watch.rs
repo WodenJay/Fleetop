@@ -130,6 +130,7 @@ fn watch_follows_ssh_recovery_but_does_not_revive_exhausted_servers() {
             "35",
         ])
         .env("FLEETOP_TEST_RETRY_MS", "300")
+        .env("FLEETOP_TEST_STREAM", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

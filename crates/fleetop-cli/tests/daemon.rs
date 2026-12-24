@@ -117,6 +117,63 @@ fn wait_for_release(fleet: &Fleet) {
 }
 
 #[test]
+fn simultaneous_queries_spend_one_pending_transient_retry_only() {
+    let fleet = Fleet::new();
+    fleet.configure("Host offline auth key", "{}");
+    fleet.frame("auth", "failure:Permission denied (publickey).");
+    fleet.frame("key", "failure:Host key verification failed.");
+    let initial = fleet.json(&["status"], 1);
+    assert!(!initial.to_string().contains("secret"));
+    assert!(
+        (29..=30).contains(
+            &initial["data"]["servers"][0]["retry_in_seconds"]
+                .as_u64()
+                .unwrap()
+        )
+    );
+    let devices = fleet.json(&["devices", "--fresh"], 1);
+    assert!(devices["data"]["servers"][0]["retry_in_seconds"].is_number());
+    assert_eq!(fleet.sessions("offline"), 1);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::thread::scope(|s| {
+        for _ in 0..5 {
+            s.spawn(|| fleet.json(&["status"], 1));
+        }
+    });
+    assert_eq!(fleet.sessions("offline"), 2);
+    assert_eq!(fleet.sessions("auth"), 1);
+    assert_eq!(fleet.sessions("key"), 1);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let exhausted = fleet.json(&["status", "offline"], 1);
+    assert_eq!(exhausted["data"]["servers"][0]["retries_exhausted"], true);
+    fleet.json(&["status", "offline", "--fresh"], 1);
+    assert_eq!(fleet.sessions("offline"), 3);
+    fleet.json(&["reconnect", "offline"], 1);
+    let resumed = fleet.json(&["status", "offline"], 1);
+    assert_eq!(resumed["data"]["servers"][0]["retries_exhausted"], false);
+    assert_eq!(fleet.sessions("offline"), 4);
+    assert_eq!(fleet.sessions("auth"), 1);
+}
+
+#[test]
+fn reconnect_reports_each_attempt_and_leaves_healthy_sessions_alone() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train eval offline", "{}");
+    fleet.sample("train", 1024);
+    fleet.frame("eval", "disconnect");
+    fleet.json(&["status"], 3);
+    fleet.sample("eval", 2048);
+    let result = fleet.json(&["reconnect", "train", "eval", "offline"], 3);
+    assert_eq!(result["data"]["servers"][0]["outcome"], "already_online");
+    assert_eq!(result["data"]["servers"][1]["outcome"], "recovered");
+    assert_eq!(result["errors"][0]["alias"], "offline");
+    fleet.json(&["reconnect"], 1);
+    assert_eq!(fleet.sessions("train"), 1);
+    assert_eq!(fleet.sessions("eval"), 2);
+    assert_eq!(fleet.sessions("offline"), 3);
+}
+
+#[test]
 fn overlapping_fresh_queries_share_the_next_frame_and_disconnect_invalidates_it() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
@@ -339,6 +396,7 @@ fn help_and_invalid_requests_never_start_monitoring() {
         &["status"][..],
         &["hide"],
         &["unhide"],
+        &["reconnect"],
         &["daemon"],
         &["daemon", "status"],
         &["daemon", "start"],

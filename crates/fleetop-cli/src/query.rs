@@ -4,7 +4,7 @@ use crate::{
     watch,
 };
 use fleetop_core::{
-    daemon::{Client, State, Status, StatusOptions},
+    daemon::{Client, Server, State, Status, StatusOptions},
     model::Occupancy,
 };
 use std::{process::ExitCode, time::Duration};
@@ -99,39 +99,8 @@ pub fn run(
     if !aliases.is_empty() && !query.groups.is_empty() {
         errors.push(Error::input("Do not combine --group with SSH aliases."));
     }
-    if !options.help && (!aliases.is_empty() || !query.groups.is_empty()) {
-        match Client::inventory() {
-            Ok((inventory, settings)) => {
-                for name in &query.groups {
-                    if name != "Hosts" && !settings.groups().any(|g| g == name) {
-                        errors.push(Error::input(format!("Unknown group: {name}")));
-                    }
-                }
-                for alias in &aliases {
-                    if !inventory.contains(alias) {
-                        errors.push(Error {
-                            code: "unknown_alias",
-                            vendor: None,
-                            alias: Some(alias.clone()),
-                            message: format!("Unknown SSH alias: {alias}"),
-                        });
-                    }
-                }
-            }
-            Err(e) => {
-                let code = if errors.is_empty() { 1 } else { 2 };
-                errors.push(Error {
-                    code: "settings_read",
-                    vendor: None,
-                    message: e.to_string(),
-                    alias: None,
-                });
-                return output::failure(command, options.json, code, &errors);
-            }
-        }
-    }
-    if !errors.is_empty() {
-        return output::failure(command, options.json, 2, &errors);
+    if let Some(code) = options.validate_scope(command, &aliases, &query.groups, &mut errors) {
+        return code;
     }
     if options.help {
         let help = match command {
@@ -185,18 +154,7 @@ fn report(
     let mut errors = vec![];
     let mut usable = false;
     for row in &status.servers {
-        if let Some(message) = &row.error {
-            errors.push(Error {
-                vendor: None,
-                code: if row.state == State::Unreachable {
-                    "unreachable"
-                } else {
-                    "timeout"
-                },
-                alias: Some(row.alias.clone()),
-                message: format!("{}: {message}", row.alias),
-            });
-        }
+        errors.extend(connection_error(row));
         let diagnostics = if command == "devices" {
             status.device_diagnostics(&row.alias)
         } else {
@@ -278,6 +236,32 @@ fn render_users(options: &Options, status: &Status) {
     );
 }
 
+pub(super) fn connection_error(row: &Server) -> Option<Error> {
+    let message = row.error.as_ref()?;
+    let mut message = format!("{}: {message}", row.alias);
+    let code = if row.state == State::Unreachable {
+        message.push(' ');
+        message.push_str(&retry_label(row.retry_in_seconds));
+        "unreachable"
+    } else {
+        "timeout"
+    };
+    Some(Error {
+        code,
+        message,
+        alias: Some(row.alias.clone()),
+        vendor: None,
+    })
+}
+
+fn retry_label(seconds: Option<u64>) -> String {
+    match seconds {
+        Some(0) => "Retrying".into(),
+        Some(seconds) => format!("Retry in {seconds}s"),
+        None => "Retries exhausted".into(),
+    }
+}
+
 fn render(options: &Options, status: &Status) {
     let mib = |n: Option<u64>| n.map_or_else(|| "—".into(), |n| n.to_string());
     let rows: Vec<_> = status
@@ -285,12 +269,11 @@ fn render(options: &Options, status: &Status) {
         .iter()
         .map(|s| {
             let state = match s.state {
-                State::Online => "Online",
-                State::Connecting => "Connecting",
-                State::NeverSampled => "Never sampled",
-                State::Stale => "Stale",
-                State::Unreachable if s.retries_exhausted => "Retries exhausted",
-                State::Unreachable => "Unreachable",
+                State::Online => "Online".into(),
+                State::Connecting => "Connecting".into(),
+                State::NeverSampled => "Never sampled".into(),
+                State::Stale => "Stale".into(),
+                State::Unreachable => retry_label(s.retry_in_seconds),
             };
             let devices = s
                 .devices
@@ -307,7 +290,7 @@ fn render(options: &Options, status: &Status) {
                 .join(", ");
             [
                 Some(s.alias.clone()),
-                Some(state.into()),
+                Some(state),
                 s.cpu_percent.map(|n| format!("{n}%")),
                 (s.memory.total_mib.is_some() || s.memory.used_mib.is_some())
                     .then(|| format!("{}/{}", mib(s.memory.used_mib), mib(s.memory.total_mib))),

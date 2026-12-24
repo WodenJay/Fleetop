@@ -11,7 +11,8 @@ mod devices;
 pub use devices::{DeviceDetails, DeviceUser};
 mod live;
 pub use live::{
-    Dashboard, Device, Job, JobDevice, Jobs, Server, Settings, State, Status, StatusOptions,
+    Dashboard, Device, Job, JobDevice, Jobs, Outcome, Reconnect, Server, Settings, State, Status,
+    StatusOptions,
 };
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -64,6 +65,10 @@ enum Request {
     Dashboard(Option<u64>),
     Release,
     Change(live::Change),
+    Reconnect {
+        aliases: Vec<String>,
+        wait: bool,
+    },
     Status {
         aliases: Vec<String>,
         after: Option<u64>,
@@ -251,7 +256,20 @@ impl Client {
     }
 
     pub fn reconnect(&mut self, aliases: Vec<String>) -> io::Result<()> {
-        self.change(live::Change::Reconnect(aliases)).map(drop)
+        self.request_reconnect(aliases, false).map(drop)
+    }
+
+    pub fn reconnect_and_wait(&mut self, aliases: Vec<String>) -> io::Result<Vec<Reconnect>> {
+        self.request_reconnect(aliases, true)
+    }
+
+    fn request_reconnect(
+        &mut self,
+        aliases: Vec<String>,
+        wait: bool,
+    ) -> io::Result<Vec<Reconnect>> {
+        send(&mut self.0, Request::Reconnect { aliases, wait })?;
+        receive(&mut self.0)
     }
 
     pub fn shutdown(mut self) -> io::Result<()> {
@@ -434,6 +452,9 @@ fn serve() -> io::Result<()> {
                         Request::Release => {
                             lease(&[]);
                             Ok(())
+                        }
+                        Request::Reconnect { aliases, wait } => {
+                            send(&mut conn, live.reconnect(&aliases, wait))
                         }
                         Request::Change(edit) => {
                             let Some(result) = change(edit) else {
