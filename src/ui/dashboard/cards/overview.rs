@@ -1,10 +1,10 @@
 use crate::{
     app::Fleetop,
-    model::Snapshot,
+    model::{Occupancy, Snapshot},
     ui::{
         Colors, MONO, dp,
         metrics::{memory_units, percent},
-        motion::{GpuDisplay, Occupancy},
+        motion::GpuDisplay,
         organize, palette, row, status, status_dot,
     },
 };

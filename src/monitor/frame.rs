@@ -411,9 +411,10 @@ args 42 19 610a40666c6565746f703a656e640aff00
         assert_eq!(host.gpus_in_use(), 4);
         assert_eq!(host.free_gpus(), 1);
         assert_eq!(host.gpus[3].utilization, None);
-        assert!(!host.gpus[2].idle());
-        assert!(host.gpus[3].idle());
-        assert!(!host.gpus[4].idle());
+        use crate::model::Occupancy::{Free, Taken, Unknown};
+        assert_eq!(host.gpus[2].occupancy(), Taken);
+        assert_eq!(host.gpus[3].occupancy(), Free);
+        assert_eq!(host.gpus[4].occupancy(), Unknown);
         let jobs = host.processes.unwrap();
         assert_eq!(jobs[0].memory_mib(), None);
         assert_eq!(jobs[0].command.as_deref(), Some("a @fleetop:end �"));

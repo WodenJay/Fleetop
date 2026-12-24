@@ -247,7 +247,7 @@ mod tests {
             .map(|(i, &idle)| Gpu {
                 index: i.to_string(),
                 utilization: Some(if idle { 0 } else { 60 }),
-                allocations: Some(vec![]),
+                processes_complete: true,
                 ..Default::default()
             })
             .collect();
@@ -309,7 +309,7 @@ gpu 0
         offline.fail("offline".into());
         let mut partial = host("ucsc-03", &[true, true, true]);
         partial.gpus[0].utilization = None;
-        partial.gpus[1].allocations = None;
+        partial.gpus[1].processes_complete = false;
         let hosts = [
             host(
                 "ucsc-01",

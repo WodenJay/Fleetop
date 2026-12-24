@@ -1,24 +1,5 @@
-use crate::model::{Allocation, Gpu, Snapshot};
+use crate::model::{Allocation, Gpu, Occupancy, Snapshot};
 use std::{collections::HashMap, time::Instant};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Occupancy {
-    Free,
-    Taken,
-    Unknown,
-}
-
-impl Occupancy {
-    fn state(host: &Snapshot, gpu: &Gpu) -> Self {
-        if gpu.idle() {
-            Self::Free
-        } else if host.gpu_in_use(gpu) {
-            Self::Taken
-        } else {
-            Self::Unknown
-        }
-    }
-}
 
 pub(super) struct GpuDisplay<'a> {
     pub occupancy: Occupancy,
@@ -39,7 +20,7 @@ impl<'a> GpuDisplay<'a> {
         users: &'a super::metrics::UserColors,
         occupancy: Occupancy,
     ) -> Self {
-        let owners = gpu.allocations.as_deref().unwrap_or_default();
+        let owners = gpu.allocations.as_slice();
         let fallback = owners.is_empty().then_some(match occupancy {
             Occupancy::Free => "Idle",
             Occupancy::Taken if host.vendor_labels() => "Busy",
@@ -84,7 +65,7 @@ struct Transition {
 #[derive(Default)]
 struct Frame {
     metrics: Snapshot,
-    // Metrics omit processes, so remember occupancy even for jobs without an owner.
+    // Interpolated readings must never change the previous observation's occupancy.
     occupancy: Vec<Occupancy>,
 }
 
@@ -92,11 +73,7 @@ impl Frame {
     fn capture(host: &Snapshot) -> Self {
         Self {
             metrics: metrics(host),
-            occupancy: host
-                .gpus
-                .iter()
-                .map(|gpu| Occupancy::state(host, gpu))
-                .collect(),
+            occupancy: host.gpus.iter().map(Gpu::occupancy).collect(),
         }
     }
 }
@@ -146,7 +123,7 @@ impl Motion {
         // numeric readings interpolate; the frame has no process information.
         host.gpus.iter().zip(&shown.gpus).map(move |(gpu, frame)| {
             debug_assert_eq!(gpu.id, frame.id);
-            GpuDisplay::new(frame, gpu, host, &self.users, Occupancy::state(host, gpu))
+            GpuDisplay::new(frame, gpu, host, &self.users, gpu.occupancy())
         })
     }
 
@@ -289,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn overview_distinguishes_zero_load_jobs_from_unknown_and_fades_to_free() {
+    fn overview_fades_from_a_zero_load_job_to_free() {
         let mut host = crate::test_support::section().hosts.pop().unwrap();
         let now = Instant::now();
         let mut motion = Motion::default();
@@ -298,18 +275,10 @@ mod tests {
             motion.gpus(&host).next().unwrap().occupancy,
             Occupancy::Taken
         );
-        host.gpus[0].allocations = None;
-        assert_eq!(
-            motion.gpus(&host).next().unwrap().occupancy,
-            Occupancy::Taken
-        );
-        host.processes = None;
-        assert_eq!(
-            motion.gpus(&host).next().unwrap().occupancy,
-            Occupancy::Unknown
-        );
         host.last_seen = host.last_seen.map(|t| t + Duration::from_secs(1));
-        host.gpus[0].allocations = Some(vec![]);
+        host.gpus[0].allocations.clear();
+        host.gpus[0].has_jobs = false;
+        host.processes = Some(vec![]);
         host.gpus[0].utilization = None;
         motion.update(&host, now);
         motion.update(&host, now + Duration::from_millis(350));
@@ -349,7 +318,7 @@ mod tests {
 
         host.last_seen = host.last_seen.map(|t| t + Duration::from_secs(1));
         host.gpus[0].utilization = Some(0);
-        host.gpus[0].allocations = None;
+        host.gpus[0].allocations.clear();
         host.processes.as_mut().unwrap()[0].user = None;
         host.gpus.reverse();
         motion.update(&host, now);
@@ -365,8 +334,10 @@ mod tests {
         );
 
         host.processes = None;
+        host.gpus[1].has_jobs = false;
+        host.gpus[1].processes_complete = false;
         assert_eq!(motion.gpus(&host).nth(1).unwrap().fallback, Some("—"));
-        host.gpus[1].allocations = Some(vec![]);
+        host.gpus[1].processes_complete = true;
         assert_eq!(motion.gpus(&host).nth(1).unwrap().fallback, Some("Idle"));
         host.gpus[1].utilization = Some(80);
         assert_eq!(motion.gpus(&host).nth(1).unwrap().fallback, Some("Unknown"));
@@ -379,7 +350,7 @@ mod tests {
         let mut motion = Motion::default();
         motion.update(&host, now);
         host.gpus.reverse();
-        host.gpus[0].allocations.as_mut().unwrap()[0].user = "sam".into();
+        host.gpus[0].allocations[0].user = "sam".into();
         motion.update(&host, now);
         let first = motion.gpus(&host).next().unwrap();
         assert_eq!(first.frame.index, "1");
@@ -422,11 +393,11 @@ ps 42 lee 20 15
         let now = Instant::now();
         let mut motion = Motion::default();
         let gpu = &mut host.gpus[0];
-        gpu.allocations.as_mut().unwrap()[0].mib = Some(100);
+        gpu.allocations[0].mib = Some(100);
         gpu.memory.used_mib = Some(120);
         motion.update(&host, now);
         host.last_seen = host.last_seen.map(|t| t + Duration::from_secs(1));
-        host.gpus[0].allocations.as_mut().unwrap()[0].mib = Some(500);
+        host.gpus[0].allocations[0].mib = Some(500);
         host.gpus[0].memory.used_mib = Some(560);
         motion.update(&host, now);
         motion.update(&host, now + Duration::from_millis(350));

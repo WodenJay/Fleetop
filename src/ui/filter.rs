@@ -27,7 +27,7 @@ impl Filter {
             || host.gpus.iter().any(|gpu| {
                 contains(&gpu.model)
                     || contains(&gpu.id.vendor.device_label(&gpu.index))
-                    || gpu.allocations.iter().flatten().any(|a| contains(&a.user))
+                    || gpu.allocations.iter().any(|a| contains(&a.user))
             })
             || (self.0 == "you" && host.gpus_used_by_login() > 0)
     }

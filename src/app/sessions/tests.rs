@@ -180,14 +180,10 @@ fn totals_follow_shared_devices_outages_and_visibility() {
     sessions.sync(&aliases, &mut layout, |_| ());
     let mut shared = crate::test_support::training();
     for user in ["lee", "sam"] {
-        shared.gpus[0]
-            .allocations
-            .as_mut()
-            .unwrap()
-            .push(crate::model::Allocation {
-                user: user.into(),
-                mib: Some(1),
-            });
+        shared.gpus[0].allocations.push(crate::model::Allocation {
+            user: user.into(),
+            mib: Some(1),
+        });
     }
     sessions.update(&mut layout, &aliases[0], Ok(shared));
     let live = Totals {
@@ -221,7 +217,8 @@ fn totals_follow_shared_devices_outages_and_visibility() {
     let mut finished = crate::test_support::training();
     finished.processes = Some(vec![]);
     for gpu in &mut finished.gpus {
-        gpu.allocations = Some(vec![]);
+        gpu.allocations.clear();
+        gpu.has_jobs = false;
     }
     finished.gpus[0].utilization = Some(0);
     finished.gpus[1].utilization = None;

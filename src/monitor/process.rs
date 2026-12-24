@@ -82,10 +82,9 @@ impl Rows {
         for gpu in &mut host.gpus {
             let mut users = BTreeMap::<String, Option<u64>>::new();
             gpu.processes_complete = self.complete.contains(&gpu.id);
-            let mut empty = gpu.processes_complete;
             for job in self.jobs.values() {
                 for device in job.devices.iter().filter(|d| d.id == gpu.id) {
-                    empty = false;
+                    gpu.has_jobs = true;
                     if let Some(user) = &job.user {
                         let known = users.entry(user.clone()).or_default();
                         if let Some(mib) = device.mib {
@@ -94,14 +93,10 @@ impl Rows {
                     }
                 }
             }
-            if !users.is_empty() || empty {
-                gpu.allocations = Some(
-                    users
-                        .into_iter()
-                        .map(|(user, mib)| Allocation { user, mib })
-                        .collect(),
-                );
-            }
+            gpu.allocations = users
+                .into_iter()
+                .map(|(user, mib)| Allocation { user, mib })
+                .collect();
         }
         if !self.jobs.is_empty()
             || (!host.gpus.is_empty() && host.gpus.iter().all(|g| g.processes_complete))

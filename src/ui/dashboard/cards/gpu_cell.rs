@@ -3,7 +3,7 @@ use gpui_kit::{prelude::*, *};
 use crate::ui::dp;
 use crate::ui::metrics::{memory_segment, memory_units, percent, segment, track};
 use crate::{
-    model::Allocation,
+    model::{Allocation, Occupancy},
     ui::{Colors, MONO, dot, motion::GpuDisplay, row},
 };
 
@@ -36,7 +36,7 @@ fn chip(owner: &Allocation, view: &GpuDisplay<'_>, p: Colors) -> Div {
 
 fn usage(view: &GpuDisplay<'_>, p: Colors) -> Div {
     let gpu = view.frame;
-    let idle = view.occupancy == crate::ui::motion::Occupancy::Free;
+    let idle = view.occupancy == Occupancy::Free;
     row()
         .justify_between()
         .when(view.host.vendor_labels(), |r| r.flex_wrap())
@@ -149,7 +149,7 @@ impl Measurements {
 
 pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
     let mine = view.mine;
-    let idle = view.occupancy == crate::ui::motion::Occupancy::Free;
+    let idle = view.occupancy == Occupancy::Free;
     let chips = owners(&view, p).children(view.owners.iter().map(|owner| chip(owner, &view, p)));
     let cell = frame()
         .rounded(dp(9.))

@@ -56,7 +56,7 @@ impl UserColors {
             .flat_map(|host| {
                 host.gpus
                     .iter()
-                    .flat_map(|gpu| gpu.allocations.iter().flatten())
+                    .flat_map(|gpu| &gpu.allocations)
                     .map(|a| a.user.as_str())
                     .chain(host.logged_in.iter().flatten().map(String::as_str))
                     .chain(

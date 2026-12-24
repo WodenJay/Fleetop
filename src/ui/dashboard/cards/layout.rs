@@ -66,13 +66,10 @@ pub(super) fn height_key(host: &Snapshot, width: f32, mode: Mode, subtitle: bool
     }
     let wrap_usage = width < basis(count, width) || host.gpus.iter().any(|gpu| gpu.index.len() > 1);
     if wrap_usage
-        || host.gpus.iter().any(|gpu| {
-            gpu.mig_enabled
-                || gpu
-                    .allocations
-                    .as_ref()
-                    .is_some_and(|owners| owners.len() > 1)
-        })
+        || host
+            .gpus
+            .iter()
+            .any(|gpu| gpu.mig_enabled || gpu.allocations.len() > 1)
     {
         return HeightKey::VariableGrid { wrap_usage };
     }
@@ -105,14 +102,10 @@ mod tests {
         assert_eq!(mig.separate_grid(), Some(false));
         host.gpus[0].mig_enabled = false;
         assert_eq!(cards_height_key(&host), HeightKey::Devices(2));
-        host.gpus[0]
-            .allocations
-            .as_mut()
-            .unwrap()
-            .push(crate::model::Allocation {
-                user: "training-team-02".into(),
-                mib: Some(100),
-            });
+        host.gpus[0].allocations.push(crate::model::Allocation {
+            user: "training-team-02".into(),
+            mib: Some(100),
+        });
         assert_eq!(cards_height_key(&host), mig);
         host.fail("offline".into());
         assert_eq!(cards_height_key(&host), mig);

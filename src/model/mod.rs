@@ -117,6 +117,13 @@ pub struct Memory {
     pub total_mib: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Occupancy {
+    Free,
+    Taken,
+    Unknown,
+}
+
 #[derive(Clone, Default)]
 pub struct Gpu {
     pub id: DeviceId,
@@ -135,8 +142,9 @@ pub struct Gpu {
     pub sm_clock_mhz: Option<u32>,
     pub memory_clock_mhz: Option<u32>,
     pub processes_complete: bool,
-    /// Known owners. Only Some(empty) confirms no processes.
-    pub allocations: Option<Vec<Allocation>>,
+    /// A process can be visible even when its User is not.
+    pub has_jobs: bool,
+    pub allocations: Vec<Allocation>,
 }
 
 #[derive(Clone)]
@@ -170,20 +178,10 @@ impl Snapshot {
     }
 
     pub fn gpus_in_use(&self) -> usize {
-        self.gpus.iter().filter(|gpu| self.gpu_in_use(gpu)).count()
-    }
-
-    pub fn gpu_in_use(&self, gpu: &Gpu) -> bool {
-        gpu.utilization.is_some_and(|u| u > 0)
-            || gpu
-                .allocations
-                .as_ref()
-                .is_some_and(|owners| !owners.is_empty())
-            || self
-                .processes
-                .iter()
-                .flatten()
-                .any(|job| job.devices.iter().any(|d| d.id == gpu.id))
+        self.gpus
+            .iter()
+            .filter(|gpu| gpu.occupancy() == Occupancy::Taken)
+            .count()
     }
 
     pub fn gpus_used_by_login(&self) -> usize {
@@ -198,17 +196,19 @@ impl Gpu {
     /// Device and process queries run separately. If allocations exceed the
     /// measured usage, their attribution is unreliable for this frame.
     fn unattributed_mib(&self) -> Option<u64> {
+        if self.allocations.is_empty() && (self.has_jobs || !self.processes_complete) {
+            return None;
+        }
         let known = self
             .allocations
             .iter()
-            .flatten()
             .filter_map(|a| a.mib)
             .try_fold(0u64, u64::checked_add)?;
         self.memory.used_mib?.checked_sub(known)
     }
 
     pub fn memory_by_user(&self) -> impl Iterator<Item = (Option<&str>, u64)> {
-        let owners = self.allocations.as_deref().unwrap_or_default();
+        let owners = self.allocations.as_slice();
         let (owners, unknown) = match (self.memory.used_mib, self.unattributed_mib()) {
             (Some(used), None) => (&[][..], used),
             (_, unknown) => (owners, unknown.unwrap_or_default()),
@@ -223,12 +223,11 @@ impl Gpu {
     // Interpolate segments rather than totals so rounding cannot create Unknown usage.
     // Changes in ownership or visibility take effect immediately.
     pub fn interpolate_memory(&mut self, from: &Gpu, to: &Gpu, mix: impl Fn(u64, u64) -> u64) {
-        if let (Some(before), Some(after), Some(owners)) =
-            (&from.allocations, &to.allocations, &mut self.allocations)
-            && before
-                .iter()
-                .map(|a| (&a.user, a.mib.is_some()))
-                .eq(after.iter().map(|a| (&a.user, a.mib.is_some())))
+        let (before, after, owners) = (&from.allocations, &to.allocations, &mut self.allocations);
+        if before
+            .iter()
+            .map(|a| (&a.user, a.mib.is_some()))
+            .eq(after.iter().map(|a| (&a.user, a.mib.is_some())))
             && let Some((a, b)) = from.unattributed_mib().zip(to.unattributed_mib())
             && (a == 0) == (b == 0)
         {
@@ -241,12 +240,21 @@ impl Gpu {
     }
 
     pub fn used_by(&self, user: &str) -> bool {
-        self.allocations.iter().flatten().any(|a| a.user == user)
+        self.allocations.iter().any(|a| a.user == user)
+    }
+
+    pub fn occupancy(&self) -> Occupancy {
+        if self.has_jobs || self.utilization.is_some_and(|u| u > 0) {
+            Occupancy::Taken
+        } else if self.processes_complete {
+            Occupancy::Free
+        } else {
+            Occupancy::Unknown
+        }
     }
 
     pub fn idle(&self) -> bool {
-        matches!(self.utilization, None | Some(0))
-            && matches!(self.allocations.as_deref(), Some([]))
+        self.occupancy() == Occupancy::Free
     }
 }
 
@@ -259,7 +267,8 @@ mod tests {
         let mut host = Snapshot {
             ssh_user: "lee".into(),
             gpus: vec![Gpu {
-                allocations: Some(vec![
+                has_jobs: true,
+                allocations: vec![
                     Allocation {
                         user: "sam".into(),
                         mib: Some(20),
@@ -268,7 +277,7 @@ mod tests {
                         user: "lee".into(),
                         mib: Some(50),
                     },
-                ]),
+                ],
                 ..Default::default()
             }],
             ..Default::default()
@@ -292,17 +301,19 @@ mod tests {
     }
 
     #[test]
-    fn zero_utilization_only_means_idle_without_allocations() {
+    fn occupancy_needs_positive_evidence_for_both_taken_and_free() {
         let mut gpu = Gpu::default();
-        assert!(!gpu.idle());
+        assert_eq!(gpu.occupancy(), Occupancy::Unknown);
         gpu.utilization = Some(0);
-        assert!(!gpu.idle());
-        gpu.allocations = Some(vec![]);
-        assert!(gpu.idle());
-        gpu.allocations = Some(vec![Allocation {
-            user: "lee".into(),
-            mib: Some(100),
-        }]);
-        assert!(!gpu.idle());
+        assert_eq!(gpu.occupancy(), Occupancy::Unknown);
+        gpu.has_jobs = true;
+        assert_eq!(gpu.occupancy(), Occupancy::Taken);
+        gpu.processes_complete = true;
+        assert_eq!(gpu.occupancy(), Occupancy::Taken);
+        gpu.has_jobs = false;
+        gpu.utilization = None;
+        assert_eq!(gpu.occupancy(), Occupancy::Free);
+        gpu.utilization = Some(1);
+        assert_eq!(gpu.occupancy(), Occupancy::Taken);
     }
 }
