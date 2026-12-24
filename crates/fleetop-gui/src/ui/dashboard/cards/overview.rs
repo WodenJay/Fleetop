@@ -67,7 +67,7 @@ fn reading(view: &GpuDisplay) -> String {
             "{} · {} · {users} · {} {usage} · {memory}",
             vendor.device_label(&gpu.index),
             gpu.model,
-            vendor.activity()
+            crate::ui::activity(vendor)
         )
     } else {
         format!("GPU {} · {users} · {usage} · {memory}", gpu.index)

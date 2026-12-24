@@ -1626,6 +1626,18 @@ dependencies = [
 [[package]]
 name = "fleetop-core"
 version = "0.8.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "async-process",
+ "blocking",
+ "futures-lite",
+ "libc",
+ "ring",
+ "tempfile",
+ "time",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "fleetop-gui"
@@ -1635,7 +1647,6 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-process",
- "blocking",
  "dirs 6.0.0",
  "fleetop-core",
  "futures-lite",

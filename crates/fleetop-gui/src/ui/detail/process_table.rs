@@ -6,7 +6,12 @@ use crate::{
 use std::collections::{BTreeSet, HashSet};
 
 type Identity = (u32, Option<u64>);
-impl Process {
+trait ProcessRow {
+    fn device_labels(&self, host: &Snapshot, expanded: bool) -> Vec<String>;
+    fn identity(&self) -> Identity;
+}
+
+impl ProcessRow for Process {
     fn device_labels(&self, host: &Snapshot, expanded: bool) -> Vec<String> {
         let qualified = host.vendor_labels();
         self.devices
@@ -339,7 +344,7 @@ fn process(
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, Process, Table};
+    use super::{Column, Process, ProcessRow, Table};
 
     #[test]
     fn shared_job_lists_each_vendor_and_only_reported_memory() {

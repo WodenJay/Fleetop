@@ -57,6 +57,10 @@ pub struct DeviceId {
 }
 
 impl Vendor {
+    pub fn device_label(self, index: &str) -> String {
+        format!("{} {index}", self.label())
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Nvidia => "NVIDIA",
@@ -167,6 +171,13 @@ pub struct Allocation {
 }
 
 impl Snapshot {
+    pub fn vendor_labels(&self) -> bool {
+        self.gpus.iter().any(|gpu| gpu.id.vendor != Vendor::Nvidia)
+            || self.vendor_errors.iter().any(|v| *v != Vendor::Nvidia)
+    }
+}
+
+impl Snapshot {
     pub fn fail(&mut self, error: String) -> Option<Instant> {
         let remaining = self
             .failure
@@ -243,7 +254,7 @@ impl Snapshot {
 impl Gpu {
     /// Device and process queries run separately. If allocations exceed the
     /// measured usage, their attribution is unreliable for this frame.
-    fn unattributed_mib(&self) -> Option<u64> {
+    pub fn unattributed_mib(&self) -> Option<u64> {
         if self.allocations.is_empty() && (self.has_jobs || !self.processes_complete) {
             return None;
         }
@@ -266,25 +277,6 @@ impl Gpu {
             .filter_map(|a| Some((Some(a.user.as_str()), a.mib?)))
             .chain([(None, unknown)])
             .filter(|(_, mib)| *mib > 0)
-    }
-
-    // Interpolate segments rather than totals so rounding cannot create Unknown usage.
-    // Changes in ownership or visibility take effect immediately.
-    pub fn interpolate_memory(&mut self, from: &Gpu, to: &Gpu, mix: impl Fn(u64, u64) -> u64) {
-        let (before, after, owners) = (&from.allocations, &to.allocations, &mut self.allocations);
-        if before
-            .iter()
-            .map(|a| (&a.user, a.mib.is_some()))
-            .eq(after.iter().map(|a| (&a.user, a.mib.is_some())))
-            && let Some((a, b)) = from.unattributed_mib().zip(to.unattributed_mib())
-            && (a == 0) == (b == 0)
-        {
-            for ((a, b), owner) in before.iter().zip(after).zip(owners.iter_mut()) {
-                owner.mib = a.mib.zip(b.mib).map(|(a, b)| mix(a, b));
-            }
-            self.memory.used_mib =
-                Some(owners.iter().filter_map(|a| a.mib).sum::<u64>() + mix(a, b));
-        }
     }
 
     pub fn used_by(&self, user: &str) -> bool {
@@ -337,7 +329,7 @@ mod tests {
 
     #[test]
     fn conflicting_process_totals_do_not_overstate_used_memory() {
-        let mut host = crate::test_support::training();
+        let mut host = crate::monitor::sample_frame(b"@fleetop:gpu\n0,A100,0,100,81920\n@fleetop:gpu-status 0\n@fleetop:process\njob 0 42 100\nps 42 lee 70 180\ngpu 0\n@fleetop:end\n");
         let gpu = &mut host.gpus[0];
         gpu.memory.used_mib = Some(80);
         assert_eq!(gpu.memory_by_user().collect::<Vec<_>>(), [(None, 80)]);

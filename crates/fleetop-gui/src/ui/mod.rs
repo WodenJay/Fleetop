@@ -131,25 +131,12 @@ impl crate::app::Counts {
     }
 }
 
-impl crate::model::Vendor {
-    fn device_label(self, index: &str) -> String {
-        format!("{} {index}", self.label())
-    }
-
-    fn activity(self) -> &'static str {
-        match self {
-            Self::Ascend => "AI Core",
-            Self::Tpu => "Duty cycle",
-            _ => "Utilization",
-        }
-    }
-}
-
-impl Snapshot {
-    fn vendor_labels(&self) -> bool {
-        use crate::model::Vendor;
-        self.gpus.iter().any(|gpu| gpu.id.vendor != Vendor::Nvidia)
-            || self.vendor_errors.iter().any(|v| *v != Vendor::Nvidia)
+fn activity(vendor: crate::model::Vendor) -> &'static str {
+    use crate::model::Vendor;
+    match vendor {
+        Vendor::Ascend => "AI Core",
+        Vendor::Tpu => "Duty cycle",
+        _ => "Utilization",
     }
 }
 

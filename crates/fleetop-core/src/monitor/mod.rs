@@ -4,7 +4,7 @@ mod gpu;
 mod process;
 mod system;
 
-use crate::{model::Snapshot, ssh};
+use crate::{model::Snapshot, transport};
 use async_channel::Sender;
 use async_io::Timer;
 use futures_lite::future;
@@ -45,20 +45,13 @@ pub fn failure_message(error: &io::Error) -> &'static str {
 }
 
 pub async fn run(alias: String, updates: Sender<Snapshot>) -> io::Result<()> {
-    if let Some(root) = crate::UI_SMOKE.get() {
-        let sample = std::fs::read(root.join(format!("{alias}.sample")))?;
-        stream(&alias, "lee", sample.as_slice(), updates.clone()).await?;
-        // Keep the fixture connected until the UI drops its receiver.
-        updates.closed().await;
-        return Ok(());
-    }
-    ssh::run(&alias, &collector::script(), async |user, output| {
+    transport::run(&alias, &collector::script(), async |user, output| {
         stream(&alias, &user, output, updates).await
     })
     .await
 }
 
-async fn stream(
+pub async fn stream(
     alias: &str,
     user: &str,
     output: impl AsyncRead + Unpin,

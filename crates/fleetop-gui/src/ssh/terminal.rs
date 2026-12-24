@@ -45,7 +45,7 @@ pub fn clipboard(alias: &str) -> io::Result<String> {
 
 #[cfg(windows)]
 fn windows_ssh_args(alias: &str) -> String {
-    format!("-- {}", super::windows::quote_arg(alias))
+    format!("-- {}", crate::process::quote_arg(alias))
 }
 
 #[cfg(windows)]
