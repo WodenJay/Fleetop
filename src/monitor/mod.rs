@@ -18,6 +18,39 @@ enum Section {
     Ignore,
 }
 
+pub fn failure_message(error: &io::Error) -> &'static str {
+    use io::ErrorKind::*;
+    // OpenSSH reports connection failures on stderr, not as distinct exit codes.
+    let detail = error.to_string();
+    match error.kind() {
+        NotFound => "Client not found. Check your OpenSSH installation.",
+        InvalidInput => "Check the host and user in your SSH config.",
+        InvalidData => "Could not read the server's response.",
+        TimedOut => "Timed out waiting for the server.",
+        PermissionDenied => "Access denied. Check your permissions.",
+        _ if detail.contains("Host key verification failed")
+            || detail.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") =>
+        {
+            "Host key verification failed. Verify the server's identity."
+        }
+        _ if detail.contains("Permission denied") => {
+            "Permission denied. Check your SSH user and key."
+        }
+        _ if detail.contains("Could not resolve hostname") => {
+            "Host not found. Check the hostname and network."
+        }
+        _ if detail.contains("Connection refused") => "Connection refused. Check the SSH port.",
+        _ if detail.contains("Connection timed out") => "Connection timed out.",
+        _ if detail.contains("No route to host") || detail.contains("Network is unreachable") => {
+            "Server unreachable. Check your network."
+        }
+        _ if detail.contains("connection closed") || detail.contains("Connection closed") => {
+            "Connection closed."
+        }
+        _ => "Connection failed. Try connecting in a terminal.",
+    }
+}
+
 pub async fn run(alias: String, updates: Sender<Snapshot>) -> io::Result<()> {
     if let Some(root) = crate::UI_SMOKE.get() {
         let sample = std::fs::read(root.join(format!("{alias}.sample")))?;
@@ -379,7 +412,28 @@ users lee sam sam
         ))
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(failure_message(&err), "Timed out waiting for the server.");
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn connection_errors_keep_useful_ssh_reasons_without_raw_output() {
+        for (diagnostic, message) in [
+            (
+                "lee@lab: Permission denied (publickey).",
+                "Permission denied. Check your SSH user and key.",
+            ),
+            (
+                "Host key verification failed.",
+                "Host key verification failed. Verify the server's identity.",
+            ),
+            (
+                "proxy: unexpected output at line 87",
+                "Connection failed. Try connecting in a terminal.",
+            ),
+        ] {
+            assert_eq!(failure_message(&io::Error::other(diagnostic)), message);
+        }
     }
 
     #[test]

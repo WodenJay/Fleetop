@@ -200,10 +200,12 @@ impl Fleetop {
                     }
                 }
                 let Err(error) = worker.await else { return };
+                eprintln!("Monitoring {name:?} failed: {error:?}");
+                let message = monitor::failure_message(&error);
                 let Ok(Some(retry_at)) = this.update(cx, |app, cx| {
-                    let outcome =
-                        app.sessions
-                            .update(&mut app.layout, &name, Err(error.to_string()));
+                    let outcome = app
+                        .sessions
+                        .update(&mut app.layout, &name, Err(message.into()));
                     cx.notify();
                     outcome.retry_at
                 }) else {

@@ -80,7 +80,10 @@ impl Registration {
         } else {
             global_hotkey::GlobalHotKeyManager::new()
                 .map(Some)
-                .map_err(|e| e.to_string())
+                .map_err(|e| {
+                    eprintln!("Cannot initialize global shortcuts: {e}");
+                    "Global shortcuts are unavailable. Try restarting Fleetop.".into()
+                })
         };
         Self {
             manager,
@@ -129,7 +132,10 @@ impl Registration {
             Err(global_hotkey::Error::AlreadyRegistered(_)) => {
                 Err(format!("{text} is already used by another app"))
             }
-            Err(e) => Err(e.to_string()),
+            Err(e) => {
+                eprintln!("Cannot register {text}: {e}");
+                Err(format!("Could not enable {text}. Try another shortcut."))
+            }
         }
     }
 }

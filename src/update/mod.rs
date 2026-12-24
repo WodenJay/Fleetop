@@ -96,6 +96,31 @@ pub fn remember_attempt(tag: &str) -> Result<()> {
     remember(&path, tag).context("Cannot record the update")
 }
 
+// Only explicitly marked advice may reach the UI through an error chain.
+#[derive(Debug)]
+struct Advice(&'static str);
+
+impl std::fmt::Display for Advice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+const UNVERIFIED: Advice = Advice("Could not verify the update. Nothing was installed.");
+
+pub fn failure_message(error: anyhow::Error, fallback: &'static str) -> String {
+    eprintln!("{fallback} {error:#}");
+    if let Some(e) = error.downcast_ref::<std::io::Error>()
+        && e.kind() == std::io::ErrorKind::StorageFull
+    {
+        return "Not enough space for the update. Free up space and try again.".into();
+    }
+    error
+        .downcast_ref::<Advice>()
+        .map_or(fallback, |advice| advice.0)
+        .into()
+}
+
 pub fn check() -> Result<Option<Release>> {
     if crate::UI_SMOKE.get().is_some() {
         return Ok(None);
@@ -159,7 +184,8 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verifi
     let mut sig = Vec::new();
     get("SHA256SUMS")?.take(16384).read_to_end(&mut sums)?;
     get("SHA256SUMS.sig")?.take(65).read_to_end(&mut sig)?;
-    let expected = authenticate(include_bytes!("public.key"), &sums, &sig, &name)?;
+    let expected =
+        authenticate(include_bytes!("public.key"), &sums, &sig, &name).context(UNVERIFIED)?;
     let response = get(&name)?;
     let total = response.content_length();
     receive_verified_package(response, &expected, total, progress)
@@ -192,7 +218,9 @@ fn receive_verified_package(
     for byte in hash.finish().as_ref() {
         write!(actual, "{byte:02x}")?;
     }
-    ensure!(expected == actual, "Downloaded update failed verification");
+    if expected != actual {
+        return Err(anyhow::anyhow!("Downloaded update failed verification")).context(UNVERIFIED);
+    }
     package.rewind()?;
     Ok(Verified(package))
 }
@@ -216,7 +244,22 @@ mod tests {
         let mut bytes = Vec::new();
         package.0.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"abc");
-        assert!(receive_verified_package(&b"abd"[..], expected, None, |_, _| {}).is_err());
+        let error = receive_verified_package(&b"abd"[..], expected, None, |_, _| {})
+            .err()
+            .unwrap();
+        assert_eq!(
+            failure_message(error, "Download failed."),
+            "Could not verify the update. Nothing was installed."
+        );
+    }
+
+    #[test]
+    fn internal_errors_show_only_the_recovery_action() {
+        let error = anyhow::anyhow!("Missing SystemRoot").context("Failed to launch helper");
+        assert_eq!(
+            failure_message(error, "Install manually."),
+            "Install manually."
+        );
     }
 
     #[test]

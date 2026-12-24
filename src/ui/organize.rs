@@ -213,7 +213,7 @@ impl Change {
                     if let Err(e) = result {
                         let _ = handle.update(cx, |_, window, cx| {
                             window.push_notification(
-                                Notification::error(format!("Cannot open terminal: {e}")),
+                                Notification::error(terminal::open_error(e)),
                                 cx,
                             );
                         });
@@ -224,10 +224,7 @@ impl Change {
             #[cfg(unix)]
             Self::Terminal => {
                 if let Err(e) = terminal::open(alias, app.layout.terminal.active_template()) {
-                    window.push_notification(
-                        Notification::error(format!("Cannot open terminal: {e}")),
-                        cx,
-                    );
+                    window.push_notification(Notification::error(terminal::open_error(e)), cx);
                 }
             }
             Self::Alert(armed) => {

@@ -119,7 +119,10 @@ impl Updates {
         cx.notify();
         result.unwrap_or_else(|error| {
             self.attempted = true;
-            self.failure = Some(format!("Install failed: {error:#}"));
+            self.failure = Some(update::failure_message(
+                error,
+                "Could not install the update. Try again or install it manually.",
+            ));
             Outcome::Stay
         })
     }

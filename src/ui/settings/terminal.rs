@@ -55,7 +55,7 @@ pub(super) fn page(
             SettingItem::new("Command", editor)
                 .layout(Axis::Vertical)
                 .description(format!(
-                    "{{ssh}} becomes ssh -- <alias>. Quote paths with spaces. Example: {EXAMPLE}"
+                    "Put {{ssh}} where the SSH command goes. Quote paths with spaces. Example: {EXAMPLE}"
                 )),
         );
     }

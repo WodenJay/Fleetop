@@ -162,19 +162,19 @@ struct Group {
 
 impl Layout {
     pub fn open(path: Option<PathBuf>) -> Self {
-        let error = match path {
+        match path {
             Some(path) => match Self::load(&path) {
                 Ok(mut layout) => {
                     layout.path = Some(path);
                     return layout;
                 }
-                Err(e) => format!("Cannot load layout: {e}"),
+                Err(e) => eprintln!("Cannot load settings from {}: {e}", path.display()),
             },
-            None => "No settings directory".into(),
+            None => eprintln!("No settings directory"),
         };
         // Keep edits in memory without overwriting a file we couldn't read.
         Self {
-            error: Some(error),
+            error: Some("Could not load settings. Changes won't be saved.".into()),
             ..Self::default()
         }
     }
@@ -189,10 +189,10 @@ impl Layout {
 
     pub fn save(&mut self) {
         if let Some(path) = &self.path {
-            self.error = self
-                .write(path)
-                .err()
-                .map(|e| format!("Cannot save layout: {e}"));
+            self.error = self.write(path).err().map(|e| {
+                eprintln!("Cannot save settings to {}: {e}", path.display());
+                "Could not save settings. Check folder permissions and free space.".into()
+            });
         }
     }
 
@@ -405,6 +405,7 @@ mod tests {
         fs::write(&path, b"{broken").unwrap();
         let mut layout = Layout::open(Some(path.clone()));
         let error = layout.error.clone().unwrap();
+        assert_eq!(error, "Could not load settings. Changes won't be saved.");
         layout.rename("lab", "Training");
         layout.save();
         assert_eq!(layout.display_name("lab"), "Training");
@@ -420,7 +421,10 @@ mod tests {
         fs::create_dir(&path).unwrap();
         layout.rename("lab", "Training");
         layout.save();
-        assert!(layout.error.is_some());
+        assert_eq!(
+            layout.error.as_deref(),
+            Some("Could not save settings. Check folder permissions and free space.")
+        );
         fs::remove_dir(&path).unwrap();
         layout.save();
         assert!(layout.error.is_none());

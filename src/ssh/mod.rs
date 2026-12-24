@@ -123,7 +123,8 @@ pub async fn run(
     #[cfg(not(windows))]
     let config = resolved;
     if !config.status.success() {
-        return Err(io::Error::other(
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
             String::from_utf8_lossy(&config.stderr).trim(),
         ));
     }
@@ -199,7 +200,7 @@ fn login(config: &[u8]) -> io::Result<String> {
         .map(str::trim)
         .filter(|user| !user.is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ssh -G returned no user"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "ssh -G returned no user"))
 }
 
 #[cfg(test)]

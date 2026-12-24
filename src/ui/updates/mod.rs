@@ -48,8 +48,9 @@ impl Updates {
         Self {
             mode,
             failure: failure.map(|error| {
+                eprintln!("Update rolled back: {error}");
                 format!(
-                    "Update failed, so Fleetop went back to {}: {error}",
+                    "Update failed. Fleetop restored version {}.",
                     env!("CARGO_PKG_VERSION")
                 )
             }),
@@ -121,7 +122,12 @@ impl Updates {
                 state.busy = None;
                 match result {
                     Ok(release) => state.found(release, cx),
-                    Err(e) => state.error = Some(format!("Check failed: {e:#}")),
+                    Err(e) => {
+                        state.error = Some(update::failure_message(
+                            e,
+                            "Could not check for updates. Try again later.",
+                        ))
+                    }
                 }
                 cx.notify();
             });
@@ -156,7 +162,12 @@ impl Updates {
                 state.busy = None;
                 match result {
                     Ok(package) => state.package = Some(package),
-                    Err(e) => state.error = Some(format!("Download failed: {e:#}")),
+                    Err(e) => {
+                        state.error = Some(update::failure_message(
+                            e,
+                            "Could not download the update. Try again or download manually.",
+                        ))
+                    }
                 }
                 cx.notify();
             });

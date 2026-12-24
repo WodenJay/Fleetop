@@ -137,11 +137,11 @@ fn open_with(
 
 /// What `auto` opens, for the settings page.
 pub const AUTO: &str = if cfg!(windows) {
-    "Auto opens PowerShell 7, or Windows PowerShell when it is missing."
+    "Auto prefers PowerShell 7."
 } else if cfg!(target_os = "macos") {
     "Auto opens Terminal.app."
 } else {
-    "Auto opens xdg-terminal-exec, or x-terminal-emulator when it is missing."
+    "Auto opens your default terminal."
 };
 
 #[cfg(windows)]
@@ -225,9 +225,29 @@ pub fn open(alias: &str, template: Option<&str>) -> io::Result<()> {
     }
 }
 
+pub fn open_error(error: io::Error) -> &'static str {
+    eprintln!("Cannot open terminal: {error}");
+    match error.kind() {
+        io::ErrorKind::NotFound => "Terminal not found. Check the command in Settings → Terminal.",
+        io::ErrorKind::PermissionDenied => {
+            "Permission denied. Check that you can run the terminal."
+        }
+        _ => "Could not open the terminal. Check Settings → Terminal.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_terminal_prompts_to_check_the_command() {
+        let error = io::Error::new(io::ErrorKind::NotFound, "missing.exe (os error 2)");
+        assert_eq!(
+            open_error(error),
+            "Terminal not found. Check the command in Settings → Terminal."
+        );
+    }
 
     #[test]
     fn custom_template_keeps_ssh_and_alias_as_separate_arguments() {

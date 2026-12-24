@@ -100,7 +100,8 @@ fn command(path: &Path) -> Command {
     }
 }
 
-const NOT_WRITABLE: &str = "Cannot write to the installation directory. Install manually";
+const NOT_WRITABLE: super::Advice =
+    super::Advice("Could not write to the installation folder. Install the update manually.");
 
 #[cfg(windows)]
 fn staging(target: &Path) -> Result<PathBuf> {
