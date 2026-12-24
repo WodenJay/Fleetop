@@ -154,6 +154,7 @@ impl Server {
 
 #[derive(Serialize, Deserialize)]
 pub struct Dashboard {
+    pub run_id: u64,
     pub hosts: Vec<Snapshot>,
     pub aliases: Vec<String>,
     pub settings: Settings,
@@ -234,6 +235,7 @@ pub struct Settings {
 }
 
 pub(super) struct Live {
+    run_id: u64,
     started: Instant,
     aliases: Vec<String>,
     readings: Mutex<Readings>,
@@ -253,12 +255,15 @@ impl Live {
                 ..Default::default()
             })
             .collect();
+        let run_id = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         Arc::new(Self {
+            run_id,
             started: Instant::now(),
             aliases,
             readings: Mutex::new(Readings {
                 settings,
-                settings_revision: 0,
+                // A write queued before replacement must not match the new run.
+                settings_revision: run_id,
                 hosts,
                 revision: 0,
             }),
@@ -419,6 +424,7 @@ impl Live {
         (
             readings.revision,
             Dashboard {
+                run_id: self.run_id,
                 hosts: readings.hosts.clone(),
                 aliases: self.aliases.clone(),
                 settings: readings.settings.clone(),
