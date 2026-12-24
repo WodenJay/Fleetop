@@ -3,6 +3,7 @@ mod devices;
 mod free;
 mod hosts;
 mod output;
+mod ps;
 mod query;
 mod watch;
 
@@ -18,6 +19,7 @@ Commands:
   status     Show live server and accelerator usage
   devices    List accelerators, users and hardware readings
   free       List confirmed free accelerators
+  ps         List jobs using accelerators
   hosts      List configured SSH aliases, including hidden servers
   help       Show this guide
 
@@ -74,7 +76,7 @@ fn main() -> ExitCode {
             Ok(arg)
                 if matches!(
                     command.as_deref(),
-                    Some("hosts" | "daemon" | "status" | "devices" | "free")
+                    Some("hosts" | "daemon" | "status" | "devices" | "free" | "ps")
                 ) =>
             {
                 args.push(arg)
@@ -93,7 +95,7 @@ fn main() -> ExitCode {
         errors.push(Error::input("Use --version alone."));
     }
     match command {
-        "status" | "devices" | "free" => return query::run(command, options, args, errors),
+        "status" | "devices" | "free" | "ps" => return query::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "" | "help" => (),

@@ -51,12 +51,14 @@ pub fn run(
     let mut share = false;
     let mut watch = watch::Watch::default();
     let mut query = StatusOptions::default();
+    let mut ps = crate::ps::Flags::default();
     let mut timeout = None;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             _ if watch.flag(&arg, &mut args, &mut errors) => (),
             _ if options.flag(&arg) => (),
+            _ if command == "ps" && ps.flag(&arg, &mut args, &mut errors) => (),
             "--require-match" => require_match = true,
             "--fresh" => query.fresh = true,
             "--timeout" => {
@@ -80,8 +82,8 @@ pub fn run(
             }
             "--by-user" if command == "status" => by_user = true,
             "--share" if command == "free" => share = true,
-            "--pinned" if matches!(command, "devices" | "free") => query.pinned = true,
-            "--group" if matches!(command, "devices" | "free") => {
+            "--pinned" if matches!(command, "devices" | "free" | "ps") => query.pinned = true,
+            "--group" if matches!(command, "devices" | "free" | "ps") => {
                 if let Some(name) = args.next_if(|s| !s.starts_with('-') && !s.trim().is_empty()) {
                     query.groups.push(name);
                 } else {
@@ -139,21 +141,29 @@ pub fn run(
         let help = match command {
             "devices" => crate::devices::HELP,
             "free" => crate::free::HELP,
+            "ps" => crate::ps::HELP,
             _ => HELP,
         };
         println!("{}", help.replace("{watch_help}", watch::HELP));
         return ExitCode::SUCCESS;
     }
+    if command == "ps" {
+        query.jobs = ps.jobs();
+    }
     let display = |status: &Status| {
-        report(
-            command,
-            &options,
-            status,
-            require_match,
-            by_user,
-            share,
-            &aliases,
-        )
+        if command == "ps" {
+            ps.report(&options, status, require_match)
+        } else {
+            report(
+                command,
+                &options,
+                status,
+                require_match,
+                by_user,
+                share,
+                &aliases,
+            )
+        }
     };
     let result = if watch.enabled {
         watch.run(aliases.clone(), query, options.json, display)
