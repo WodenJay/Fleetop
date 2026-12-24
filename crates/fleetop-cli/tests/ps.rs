@@ -44,8 +44,132 @@ args 5 987 736c65657000
         assert_eq!(jobs.len(), 2);
         assert_eq!(jobs[0]["pid"], first, "{key}");
     }
+    let all = fleet.json(&["ps", "--all", "--sort", "runtime"], 0);
+    let jobs = all["data"]["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 3);
+    assert_eq!(jobs[0]["ignored"], true);
+    assert_eq!(jobs[0]["memory_mib"], 30);
+    assert_eq!(jobs[1]["ignored"], false);
+    let rules = fleet.json(&["ps", "--ignored"], 0);
+    let rule = &rules["data"]["rules"][0];
+    assert_eq!(rule["status"], "running");
+    assert_eq!(rule["program"], "sleep");
+    assert!(rule["id"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(!rules.to_string().contains("hash"));
+    fleet.json(&["ps", "--all", "--ignored"], 2);
     let invalid = fleet.json(&["ps", "--sort", "invalid", "--count", "0"], 2);
     assert!(invalid["errors"].as_array().unwrap().len() >= 2);
+}
+
+#[test]
+fn exact_rules_reclassify_all_instances_and_outlive_the_pid() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    let gpu = "@fleetop:gpu\n0,T4,0,80,16000\n@fleetop:gpu-status 0\n@fleetop:process";
+    let jobs = "job 0 7 50\njob 0 8 30\nps 7 lee 1 30\nps 8 lee 2 40\nargs 7 1 780073656372657400\nargs 8 2 780073656372657400";
+    fleet.frame("train", &format!("{gpu}\ngpu 0\n{jobs}\n@fleetop:end"));
+    let edit = fleet.json(&["ignore", "train", "7"], 0);
+    assert!(!edit.to_string().contains("secret"));
+    assert_eq!(fleet.json(&["ps"], 0)["data"]["jobs"], json!([]));
+    let status = fleet.json(&["status", "--by-user"], 0);
+    let counts = &status["data"]["summary"]["vendors"]["nvidia"];
+    assert_eq!(counts["mine"], 0);
+    assert_eq!(counts["free"], 1);
+    let rules = fleet.json(&["ps", "--ignored", "--wide"], 0);
+    assert!(!rules.to_string().contains("secret"));
+    let id = rules["data"]["rules"][0]["id"].as_str().unwrap();
+    let unknown = fleet.json(
+        &[
+            "ps",
+            "--ignored",
+            "--full-command",
+            "--fresh",
+            "--timeout",
+            "0.05",
+        ],
+        3,
+    );
+    assert_eq!(unknown["data"]["rules"][0]["status"], "unknown");
+    assert!(!unknown.to_string().contains("secret"));
+    let full = fleet.json(&["ps", "--ignored", "--full-command"], 0);
+    assert_eq!(full["data"]["rules"][0]["command"], "x secret");
+    let mut viewer = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut feed = viewer.dashboard();
+    let first = feed.next_frame().unwrap();
+    assert_eq!(first.hosts[0].ignored_processes.len(), 2);
+    assert_eq!(first.hosts[0].gpus[0].memory.used_mib, Some(80));
+    fleet.json(&["unignore", "train", id], 0);
+    let restored = feed.next_frame().unwrap();
+    assert!(restored.hosts[0].gpus[0].used_by("lee"));
+    assert_eq!(restored.hosts[0].last_seen, first.hosts[0].last_seen);
+    fleet.json(&["ignore", "train", "8"], 0);
+    feed.next_frame().unwrap();
+    for (util, evidence, expected) in [(1, "gpu 0", "taken"), (0, "", "unknown")] {
+        let header = gpu.replace("T4,0", &format!("T4,{util}"));
+        fleet.frame(
+            "train",
+            &format!("{header}\n{evidence}\n{jobs}\n@fleetop:end"),
+        );
+        let frame = feed.next_frame().unwrap();
+        let device = &frame.hosts[0].gpus[0];
+        assert_eq!(json!(device.occupancy()), expected);
+        assert_eq!(device.memory.used_mib, Some(80));
+    }
+    for (processes, state) in [("gpu 0\njob 0 9 20", "unknown"), ("gpu 0", "not_running")] {
+        fleet.frame("train", &format!("{gpu}\n{processes}\n@fleetop:end"));
+        feed.next_frame().unwrap();
+        let rules = fleet.json(&["ps", "--ignored", "--full-command"], 0);
+        let rule = &rules["data"]["rules"][0];
+        assert_eq!(rule["status"], state);
+        assert!(rule.get("command").is_none());
+        if state == "not_running" {
+            fleet.json(&["unignore", "train", rule["id"].as_str().unwrap()], 0);
+        } else {
+            fleet.json(&["ignore", "train", "9"], 1);
+        }
+    }
+    fleet.json(&["ps", "--ignored", "--require-match"], 5);
+}
+
+#[test]
+fn uncertain_identity_or_command_cannot_create_an_exception() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.frame("train", "@fleetop:gpu\n0,T4,0,80,16000\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\njob 0 1 20\njob 0 2 20\njob 0 3 20\njob 0 4 20\nps 1 lee 0 30\nargs 2 1 7800\nps 3 lee 0 30\nps 3 sam 0 30\nargs 3 1 7800\nps 4 lee 0 30\nargs 4 1 7800\nargs 4 2 7900\n@fleetop:end");
+    for pid in ["1", "2", "3", "4"] {
+        fleet.json(&["ignore", "train", pid], 1);
+    }
+    assert_eq!(
+        fleet.json(&["ps", "--ignored"], 0)["data"]["rules"],
+        json!([])
+    );
+}
+
+#[test]
+fn hidden_rules_survive_restart_and_can_be_removed_offline() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", r#"{"hidden":["train"]}"#);
+    fleet.frame("train", "@fleetop:gpu\n0,T4,0,80,16000\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\njob 0 42 80\nps 42 lee 0 30\nargs 42 1 7800\n@fleetop:end");
+    fleet.json(&["ignore", "train", "42"], 0);
+    let rules = fleet.json(&["ps", "train", "--ignored"], 0);
+    let id = rules["data"]["rules"][0]["id"].as_str().unwrap();
+    fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap()
+        .shutdown()
+        .unwrap();
+    fleet.json(&["unignore", "train", id], 0);
+    assert!(
+        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        fleet.json(&["ps", "train"], 0)["data"]["jobs"][0]["pid"],
+        42
+    );
 }
 
 #[test]

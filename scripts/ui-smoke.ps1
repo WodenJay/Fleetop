@@ -290,6 +290,8 @@ function Test-Interaction($process) {
             Capture filtered
             $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
             if ($layout.ignored.'lab-01'[0].program -ne 'Xorg') { throw 'Ignore rule missing' }
+            Click 560 590
+            Capture show-ignored
             Click 390 590
             Capture ignored
             Click 1010 672
