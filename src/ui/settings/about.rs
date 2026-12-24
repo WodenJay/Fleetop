@@ -91,7 +91,7 @@ pub(super) fn page(view: WeakEntity<Fleetop>, updates: Entity<Updates>) -> Setti
             SettingGroup::new()
                 .title("Update History")
                 .item(SettingItem::render(|options, window, cx| {
-                    update_history(options.layout() == Axis::Vertical, window, cx)
+                    render_update_history(options.layout() == Axis::Vertical, window, cx)
                 })),
         )
         .group(
@@ -113,11 +113,14 @@ fn updated_at(timestamp: i64) -> String {
     let Ok(at) = OffsetDateTime::from_unix_timestamp(timestamp) else {
         return String::new();
     };
-    let at = at.to_offset(UtcOffset::local_offset_at(at).unwrap_or(UtcOffset::UTC));
-    format!("{} {:02}:{:02}", at.date(), at.hour(), at.minute())
+    let (at, zone) = match UtcOffset::local_offset_at(at) {
+        Ok(offset) => (at.to_offset(offset), ""),
+        Err(_) => (at, " UTC"),
+    };
+    format!("{} {:02}:{:02}{zone}", at.date(), at.hour(), at.minute())
 }
 
-fn update_history(stacked: bool, window: &mut Window, cx: &mut App) -> Div {
+fn render_update_history(stacked: bool, window: &mut Window, cx: &mut App) -> Div {
     const RECENT: usize = 5;
     let entries =
         window.use_keyed_state("update-history", cx, |_, _| history::read(&history::path()));
@@ -161,11 +164,18 @@ fn update_history(stacked: bool, window: &mut Window, cx: &mut App) -> Div {
             };
             let updated = updated_at(entry.updated);
             if stacked {
-                div().child(div().child(version)).child(
-                    div()
-                        .text_color(rgb(p.secondary))
-                        .child(format!("{updated} · {method}")),
-                )
+                div()
+                    .child(div().child(format!("Version: {version}")))
+                    .child(
+                        div()
+                            .text_color(rgb(p.secondary))
+                            .child(format!("Updated at: {updated}")),
+                    )
+                    .child(
+                        div()
+                            .text_color(rgb(p.secondary))
+                            .child(format!("Method: {method}")),
+                    )
             } else {
                 columns(updated.into(), version.into(), method)
             }

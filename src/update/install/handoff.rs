@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::io;
 use std::{
     fs,
     path::{Path, PathBuf},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
-#[cfg(unix)]
-use std::{io, time::Instant};
 
 const HANDOFF: &str = "FLEETOP_RESTART_DIR";
 
@@ -35,14 +35,6 @@ pub struct Handoff {
 }
 
 impl Resume {
-    pub fn handoff(&self) -> Option<Handoff> {
-        Some(Handoff {
-            work: restart_dir()?,
-            previous: self.previous_version.clone(),
-            automatic: self.background,
-        })
-    }
-
     pub(super) fn pass_to(&self, helper: &mut std::process::Command) -> anyhow::Result<()> {
         helper.env(RESUME, serde_json::to_string(self)?);
         Ok(())
@@ -50,7 +42,7 @@ impl Resume {
 
     /// Call before any thread starts. Removes the variables, so that terminals
     /// opened from Fleetop do not inherit them.
-    pub fn take() -> Self {
+    pub fn take() -> (Self, Option<Handoff>) {
         let take = |name: &str| {
             let value = std::env::var(name).ok();
             // SAFETY: `main` has not started another thread yet.
@@ -61,7 +53,13 @@ impl Resume {
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();
         resume.error = take(ERROR);
-        resume
+        let handoff = restart_dir().map(|work| Handoff {
+            work,
+            previous: resume.previous_version.take(),
+            automatic: resume.background,
+        });
+        take(HANDOFF);
+        (resume, handoff)
     }
 }
 
@@ -84,22 +82,34 @@ pub(super) fn restart_dir() -> Option<PathBuf> {
 }
 
 impl Handoff {
-    pub fn window_opened(self, history: &Path) {
+    pub async fn window_opened(self, history: &Path) {
         let work = self.work;
-        let Ok(_) = fs::File::create_new(work.join("ready")) else {
+        let ready = work.join("ready");
+        let Ok(_) = fs::File::create_new(&ready) else {
             return;
         };
+        #[cfg(windows)]
+        let legacy = !work.join("waiting").exists();
+        // The helper may still roll back until it consumes the ready signal.
+        // Allow for Windows retries while deleting the backup.
+        let start = Instant::now();
+        while !matches!(ready.try_exists(), Ok(false)) {
+            if start.elapsed() >= Duration::from_secs(120) {
+                return;
+            }
+            async_io::Timer::after(Duration::from_millis(50)).await;
+        }
         if let Err(err) = crate::update::history::record(history, self.previous, self.automatic) {
             eprintln!("Cannot save update history: {err}");
         }
         // v0.1.2 and earlier have no helper to remove the backup.
         #[cfg(windows)]
-        if !work.join("waiting").exists() {
+        if legacy {
             thread::spawn(move || {
                 let backup = work.join("previous.exe");
                 while backup.is_file() {
                     thread::sleep(Duration::from_millis(500));
-                    if !work.join("ready").exists() && fs::remove_file(&backup).is_ok() {
+                    if fs::remove_file(&backup).is_ok() {
                         let _ = fs::remove_dir(&work);
                         break;
                     }
@@ -142,26 +152,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_fresh_ready_signal_records_an_update() -> std::io::Result<()> {
+    fn history_waits_for_the_helper_to_accept_the_new_window() -> std::io::Result<()> {
+        use futures_lite::future::{block_on, poll_once};
         let dir = tempfile::tempdir()?;
-        let work = dir.path().join("work");
-        let history = dir.path().join("history");
+        let work = dir.path();
+        let history = work.join("history");
+        fs::write(work.join("waiting"), "")?;
         let open = || {
             Handoff {
-                work: work.clone(),
+                work: work.to_owned(),
                 previous: Some("0.6.7".into()),
                 automatic: true,
             }
             .window_opened(&history)
         };
 
-        open();
-        assert!(!history.exists());
-        fs::create_dir(&work)?;
-        fs::write(work.join("waiting"), "")?;
-        open();
-        open();
+        let mut opening = std::pin::pin!(open());
+        assert!(block_on(poll_once(&mut opening)).is_none());
         assert!(work.join("ready").exists());
+        block_on(open());
+        assert!(!history.exists());
+
+        fs::remove_file(work.join("ready"))?;
+        block_on(opening);
         let entries = crate::update::history::read(&history)?;
         assert_eq!(entries.len(), 1);
         assert!(entries[0].automatic);

@@ -14,11 +14,7 @@ pub struct Entry {
 }
 
 pub fn path() -> PathBuf {
-    crate::UI_SMOKE
-        .get()
-        .cloned()
-        .unwrap_or_else(crate::instance::directory)
-        .join("update-history.jsonl")
+    crate::instance::directory().join("update-history.jsonl")
 }
 
 pub(super) fn record(path: &Path, previous: Option<String>, automatic: bool) -> io::Result<()> {
@@ -28,13 +24,14 @@ pub(super) fn record(path: &Path, previous: Option<String>, automatic: bool) -> 
         version: super::VERSION.into(),
         automatic,
     };
-    let mut line = serde_json::to_vec(&entry)?;
-    line.push(b'\n');
-    fs::File::options()
-        .create(true)
-        .append(true)
-        .open(path)?
-        .write_all(&line)
+    let mut file = fs::File::options().create(true).append(true).open(path)?;
+    // Separate this entry even if the previous write was interrupted.
+    let mut line = Vec::new();
+    if file.metadata()?.len() != 0 {
+        line.push(b'\n');
+    }
+    serde_json::to_writer(&mut line, &entry)?;
+    file.write_all(&line)
 }
 
 pub fn read(path: &Path) -> io::Result<Vec<Entry>> {
@@ -54,6 +51,16 @@ pub fn read(path: &Path) -> io::Result<Vec<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_append_does_not_swallow_the_next_update() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("history");
+        fs::write(&path, b"{\"updated\":")?;
+        record(&path, None, true)?;
+        assert_eq!(read(&path)?.len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn history_keeps_legacy_and_automatic_updates_newest_first() -> std::io::Result<()> {

@@ -7,6 +7,9 @@ use std::{
 };
 
 pub fn directory() -> std::path::PathBuf {
+    if let Some(dir) = crate::UI_SMOKE.get() {
+        return dir.clone();
+    }
     dirs::data_local_dir()
         .expect("locate local data directory")
         .join("Fleetop")
