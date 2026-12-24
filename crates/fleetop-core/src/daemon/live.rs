@@ -96,13 +96,21 @@ impl Jobs {
     }
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleStatus {
+    Running,
+    NotRunning,
+    Unknown,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct RuleRow {
     pub alias: String,
     pub id: String,
     pub user: String,
     pub program: String,
-    pub status: String,
+    pub status: RuleStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
 }
@@ -1334,16 +1342,18 @@ impl Readings {
                         Status::Unknown
                     };
                     let (state, command) = match observed {
-                        Status::Running(text) => ("running", full_command.then(|| text.to_owned())),
-                        Status::NotRunning => ("not_running", None),
-                        Status::Unknown => ("unknown", None),
+                        Status::Running(text) => {
+                            (RuleStatus::Running, full_command.then(|| text.to_owned()))
+                        }
+                        Status::NotRunning => (RuleStatus::NotRunning, None),
+                        Status::Unknown => (RuleStatus::Unknown, None),
                     };
                     server.rules.push(RuleRow {
                         alias: host.alias.clone(),
                         id: rule.id.clone(),
                         user: rule.user.clone(),
                         program: rule.program.clone(),
-                        status: state.into(),
+                        status: state,
                         command,
                     });
                 }

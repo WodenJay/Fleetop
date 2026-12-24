@@ -95,6 +95,7 @@ fn exact_rules_reclassify_all_instances_and_outlive_the_pid() {
     assert_eq!(unknown["data"]["rules"][0]["status"], "unknown");
     assert!(!unknown.to_string().contains("secret"));
     let full = fleet.json(&["ps", "--ignored", "--full-command"], 0);
+    assert_eq!(full["data"]["rules"][0]["status"], "running");
     assert_eq!(full["data"]["rules"][0]["command"], "x secret");
     let mut viewer = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
         .unwrap()

@@ -2,7 +2,7 @@ use crate::{
     Options,
     output::{self, Error},
 };
-use fleetop_core::daemon::{Job, Jobs, Status};
+use fleetop_core::daemon::{Job, Jobs, RuleStatus, Status};
 use fleetop_core::model::Cause;
 use serde::Serialize;
 use std::process::ExitCode;
@@ -183,10 +183,10 @@ impl Flags {
                         "Live command",
                     ],
                     rules.iter().map(|rule| {
-                        let state = match rule.status.as_str() {
-                            "running" => "Running",
-                            "not_running" => "Not running",
-                            _ => "Unknown",
+                        let state = match rule.status {
+                            RuleStatus::Running => "Running",
+                            RuleStatus::NotRunning => "Not running",
+                            RuleStatus::Unknown => "Unknown",
                         };
                         [
                             Some(rule.alias.as_str()),
