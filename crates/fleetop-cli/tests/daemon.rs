@@ -2,6 +2,43 @@ mod support;
 use support::Fleet;
 
 #[test]
+fn login_monitors_without_a_gui_and_shares_the_resident() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", r#"{"close":"quit"}"#);
+    fleet.sample("train", 1024);
+    let mut login = fleet.cli(&["--autostart"]).spawn().unwrap();
+    fleet.wait_for("train-1024");
+    assert_eq!(
+        fleet.json(&["daemon", "start"], 0)["data"]["pid"],
+        login.id()
+    );
+    fleet.sample("train", 2048);
+    fleet.wait_for("train-2048");
+    assert_eq!(fleet.sessions("train"), 1);
+    drop(fleet);
+    assert!(login.wait().unwrap().success());
+}
+
+#[test]
+fn automatic_start_is_an_os_preference_independent_of_window_close() {
+    let fleet = Fleet::new();
+    fleet.configure("", r#"{"close":"quit"}"#);
+    fleet.json(&["daemon", "start"], 0);
+    let connect = || {
+        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+            .unwrap()
+            .unwrap()
+    };
+    assert!(!connect().autostart(None).unwrap());
+    for _ in 0..2 {
+        assert!(connect().autostart(Some(true)).unwrap());
+    }
+    fleet.json(&["daemon", "restart"], 0);
+    assert!(connect().autostart(None).unwrap());
+    assert!(!connect().autostart(Some(false)).unwrap());
+}
+
+#[test]
 fn alert_help_and_invalid_targets_do_not_start_monitoring() {
     let fleet = Fleet::new();
     fleet.configure("Host secret train", r#"{"hidden":["secret"]}"#);

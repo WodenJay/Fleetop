@@ -157,20 +157,23 @@ pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
         .border_color(rgb(p.line))
         .when(idle, |c| c.border_dashed().bg(rgb(p.panel)))
         .when(mine, |c| c.bg(rgb(p.highlight)).border_color(rgb(p.mine)));
-    let cell = cell.when(view.host.vendor_labels(), |cell| {
-        cell.child(
-            div()
-                .truncate()
-                .text_size(dp(11.))
-                .child(view.frame.model.clone()),
-        )
-        .child(
-            div()
-                .text_size(dp(10.))
-                .text_color(rgb(p.muted))
-                .child(crate::ui::activity(view.frame.id.vendor)),
-        )
-    });
+    let cell = cell.when(
+        view.host.vendor_labels() || crate::ui::mixed_models(view.host),
+        |cell| {
+            cell.child(
+                div()
+                    .truncate()
+                    .text_size(dp(11.))
+                    .child(view.frame.model.clone()),
+            )
+            .child(
+                div()
+                    .text_size(dp(10.))
+                    .text_color(rgb(p.muted))
+                    .child(crate::ui::activity(view.frame.id.vendor)),
+            )
+        },
+    );
     readings(cell, &view, p, true)
         .child(chips)
         .when(view.frame.mig_enabled, |cell| cell.child(mig(p)))

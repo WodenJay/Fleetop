@@ -34,6 +34,16 @@ pub(crate) struct SettingsPanel {
     _recorder_blur: Subscription,
 }
 
+fn autostart(change: Option<bool>) -> bool {
+    fleetop_core::daemon::Client::connect()
+        .and_then(|client| client.ok_or(std::io::ErrorKind::NotConnected.into()))
+        .and_then(|mut client| client.autostart(change))
+        .unwrap_or_else(|e| {
+            eprintln!("Cannot access automatic startup: {e}");
+            false
+        })
+}
+
 impl SettingsPanel {
     /// Focus and blur listeners belong to `window`, so another window needs a new panel.
     fn open(app: &Fleetop, window: &mut Window, cx: &mut Context<Fleetop>) -> Self {
@@ -63,12 +73,12 @@ impl SettingsPanel {
             preview: None,
             template,
             _template_events: events,
-            autostart: crate::autostart::preference(&app.layout),
+            autostart: autostart(None),
             _activation: cx.observe_window_activation(window, |app, window, cx| {
                 if window.is_window_active()
                     && let Some(panel) = &mut app.settings
                 {
-                    panel.autostart = crate::autostart::preference(&app.layout);
+                    panel.autostart = autostart(None);
                     cx.notify();
                 }
             }),

@@ -70,6 +70,8 @@ impl Cards {
     ) -> AnyElement {
         // Vendor groups and partial failures have independent wrapping rows.
         if self.eager
+            || app.filters.criteria.active()
+            || (app.layout.mode == Mode::Cards && crate::ui::mixed_models(host))
             || host.vendor_labels()
             || !host.vendor_errors.is_empty()
             || focus.contains_focused(window, cx)
@@ -195,14 +197,30 @@ impl Cards {
     }
 }
 
+fn rows<'a>(
+    host: &'a Snapshot,
+    app: &'a Fleetop,
+) -> impl Iterator<Item = crate::ui::motion::GpuDisplay<'a>> {
+    let selection = app
+        .filters
+        .criteria
+        .devices
+        .on(host, app.layout.display_name(&host.alias));
+    app.motion
+        .gpus(host)
+        .filter(move |view| selection.device(view.observed))
+}
+
 fn groups(
     host: &Snapshot,
     app: &Fleetop,
     render: impl Fn(crate::ui::motion::GpuDisplay) -> AnyElement,
     overview: bool,
 ) -> Div {
-    let mut totals = crate::app::Totals::default();
-    totals.observe_devices(host);
+    let totals = fleetop_core::summary::filtered_totals(
+        std::iter::once(host),
+        &app.filters.criteria.devices,
+    );
     div()
         .flex()
         .flex_wrap()
@@ -213,9 +231,7 @@ fn groups(
             } else {
                 format!("{} ×{} · stale", vendor.label(), c.devices)
             };
-            let items = app
-                .motion
-                .gpus(host)
+            let items = rows(host, app)
                 .filter(|g| g.frame.id.vendor == vendor)
                 .map(&render);
             let devices = if overview {

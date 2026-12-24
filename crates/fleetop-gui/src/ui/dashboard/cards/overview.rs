@@ -61,7 +61,7 @@ fn reading(view: &GpuDisplay) -> String {
     let qualified = view.host.vendor_labels();
     let usage = percent(gpu.utilization);
     let memory = memory(&gpu.memory);
-    if qualified {
+    if qualified || crate::ui::mixed_models(view.host) {
         let vendor = gpu.id.vendor;
         format!(
             "{} · {} · {users} · {} {usage} · {memory}",
@@ -178,11 +178,11 @@ pub(super) fn card(
 ) -> Stateful<Div> {
     let p = palette(cx);
     let qualified = host.vendor_labels();
-    let free = host.free_gpus();
+    let free = super::rows(host, app).filter(|g| g.observed.idle()).count();
     let live = host.live();
     let empty = host.gpus.is_empty();
     let mut models = Vec::new();
-    for gpu in &host.gpus {
+    for gpu in super::rows(host, app).map(|g| g.observed) {
         if !models.contains(&gpu.model.as_str()) {
             models.push(gpu.model.as_str());
         }
@@ -204,6 +204,19 @@ pub(super) fn card(
         .child(status_dot(host, p))
         .children(organize::alert_bell(app, &host.alias))
         .child(name)
+        .when(app.filters.criteria.active(), |r| {
+            r.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(dp(10.5))
+                    .text_color(rgb(p.secondary))
+                    .child(format!(
+                        "{}/{}",
+                        super::rows(host, app).count(),
+                        host.gpus.len()
+                    )),
+            )
+        })
         .when(!empty && !qualified, |r| {
             r.child(
                 div()
@@ -243,7 +256,7 @@ pub(super) fn card(
                 .grid()
                 .grid_cols(GPU_COLUMNS)
                 .opacity(if live { 1. } else { 0.4 })
-                .children(app.motion.gpus(host).map(|view| slot(view, host, app, cx))),
+                .children(super::rows(host, app).map(|view| slot(view, host, app, cx))),
         )
     } else if let Some(failure) = &host.failure {
         body.text_size(dp(11.))
@@ -259,6 +272,30 @@ pub(super) fn card(
 mod tests {
     use super::{duration, runtime};
     use crate::ui::motion::Motion;
+
+    #[test]
+    fn mixed_model_tooltip_identifies_the_shared_device_and_both_users() {
+        let host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0,A100,0,0,81920
+1,H100,10,300,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 1 1 100
+job 1 2 200
+ps 1 sam 1 1
+ps 2 lee 1 1
+@fleetop:end
+",
+        );
+        let motion = Motion::default();
+        let line = super::reading(&motion.gpus(&host).nth(1).unwrap());
+        assert!(
+            line.contains("H100") && line.contains("sam") && line.contains("lee"),
+            "{line}"
+        );
+    }
 
     #[test]
     fn tooltip_distinguishes_idle_from_missing_telemetry() {

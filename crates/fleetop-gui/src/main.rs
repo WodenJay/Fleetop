@@ -1,7 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
-mod autostart;
 mod hotkey;
 mod instance;
 use fleetop_core::model;
@@ -10,11 +9,11 @@ mod monitor;
 mod peek;
 #[cfg(windows)]
 use fleetop_core::process;
+mod activation;
 mod settings;
 mod ssh;
 #[cfg(test)]
 mod test_support;
-mod tray;
 mod ui;
 mod update;
 
@@ -23,23 +22,8 @@ use gpui_kit::{AppContext, TaskExt};
 // Set only by the debug UI harness, before any background work starts.
 static UI_SMOKE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-// Both updates and automatic startup need the AppImage, not its temporary mount.
 #[cfg(target_os = "linux")]
-fn appimage(exe: &std::path::Path) -> std::io::Result<Option<std::path::PathBuf>> {
-    if !std::env::var_os("APPDIR").is_some_and(|dir| exe.starts_with(dir)) {
-        return Ok(None);
-    }
-    let image = std::env::var_os("APPIMAGE")
-        .ok_or_else(|| std::io::Error::other("Missing AppImage path"))?;
-    std::fs::canonicalize(image).map(Some)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Startup {
-    Foreground,
-    Login,
-    ResumeBackground,
-}
+use fleetop_core::daemon::appimage;
 
 fn main() {
     fleetop_core::daemon::entry();
@@ -72,6 +56,17 @@ fn main() {
                     }
                     return;
                 }
+                if std::env::args_os()
+                    .nth(2)
+                    .is_some_and(|arg| arg == "--show")
+                {
+                    fleetop_core::daemon::Client::connect_isolated(&root)
+                        .unwrap()
+                        .unwrap()
+                        .show_gui()
+                        .unwrap();
+                    return;
+                }
                 UI_SMOKE.set(root).unwrap();
             }
         }
@@ -89,33 +84,28 @@ fn main() {
         }
         _ => {}
     }
-    let autostart = std::env::args_os().skip(1).any(|arg| arg == "--autostart");
     let (resume, handoff) = update::Resume::take();
-    let startup = if autostart {
-        Startup::Login
-    } else if resume.background {
-        Startup::ResumeBackground
-    } else {
-        Startup::Foreground
-    };
     let dir = instance::directory();
     let Some(_instance) =
         instance::acquire(&dir, handoff.is_some()).expect("lock Fleetop instance")
     else {
-        if startup == Startup::Login {
-            return;
-        }
-        // A relaunch, e.g. double-clicking the app while it sits in the tray.
+        // Only another desktop launch can own the GUI instance lock.
         #[cfg(windows)]
         // SAFETY: plain Win32 call; lets the running instance take the foreground.
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
-                windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
-            );
+        if UI_SMOKE.get().is_none() {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+                    windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+                );
+            }
         }
         let _ = instance::show(&dir);
         return;
     };
+    #[cfg(debug_assertions)]
+    if let Some(root) = UI_SMOKE.get() {
+        std::fs::write(root.join("gui.pid"), std::process::id().to_string()).unwrap();
+    }
     let relaunches = instance::listen(&dir)
         .inspect_err(|err| eprintln!("Cannot listen for relaunches: {err}"))
         .ok();
@@ -129,7 +119,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let background = startup != Startup::Foreground;
+            let background = resume.background;
             cx.set_quit_mode(if background {
                 gpui_kit::QuitMode::Explicit
             } else {
@@ -140,10 +130,6 @@ fn main() {
                 .map(|dir| dir.join("Fleetop/layout.json"))
                 .or_else(fleetop_core::settings::path);
             let layout = settings::Layout::open(path);
-            if startup == Startup::Login && !autostart::allows_autostart(&layout) {
-                cx.quit();
-                return;
-            }
             let options = app::window::options(&layout, None, cx);
             let build = move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
                 cx.new(|cx| app::Fleetop::new(layout, resume, window, cx))
@@ -176,7 +162,7 @@ fn main() {
                         .nth(2)
                         .is_some_and(|arg| arg == "--tray")
                 {
-                    tray::run(view, relaunches, startup, cx).await?;
+                    activation::run(view, relaunches, cx).await;
                 }
                 anyhow::Ok(())
             })

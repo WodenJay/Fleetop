@@ -100,7 +100,9 @@ impl Fleetop {
                 r.child(div().font_family(MONO).child(host.alias.clone()))
             })
             .when_some(
-                host.gpus.first().filter(|_| !host.vendor_labels()),
+                host.gpus
+                    .first()
+                    .filter(|_| !host.vendor_labels() && !super::mixed_models(host)),
                 |r, gpu| {
                     r.child(
                         div()
