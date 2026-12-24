@@ -73,7 +73,7 @@ fn device(vendor: Vendor, row: &str) -> Option<Gpu> {
     let mut gpu = Gpu {
         index: index.into(),
         model: match fields.next()? {
-            "" | "N/A" | "[N/A]" | "[Not Supported]" => "—",
+            "" | "-" | "N/A" | "[N/A]" | "[Not Supported]" => "—",
             model => model,
         }
         .into(),
@@ -82,10 +82,16 @@ fn device(vendor: Vendor, row: &str) -> Option<Gpu> {
             used_mib: fields.next()?.parse().ok(),
             total_mib: fields.next()?.parse().ok(),
         },
-        mig_enabled: fields.next() == Some("Enabled"),
         ..Default::default()
     };
-    let physical = fields.next().unwrap_or(index);
+    // Older NVIDIA drivers omit the MIG field but still report a UUID.
+    let mode = fields.next();
+    gpu.mig_enabled = vendor == Vendor::Nvidia && mode == Some("Enabled");
+    let physical = fields
+        .next()
+        .or_else(|| mode.filter(|s| s.starts_with("GPU-")))
+        .filter(|s| !matches!(*s, "-" | "N/A" | "[N/A]" | "[Not Supported]"))
+        .unwrap_or(index);
     if physical.is_empty() || fields.next().is_some() {
         return None;
     }

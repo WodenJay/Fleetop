@@ -47,6 +47,9 @@ impl Table {
             .iter()
             .map(|p| (p, self.expanded.contains(&p.identity())))
             .collect();
+        fn device_key(d: &crate::model::DeviceUsage) -> (crate::model::Vendor, Option<u32>, &str) {
+            (d.id.vendor, d.index.parse().ok(), &d.index)
+        }
         rows.sort_by(|(a, _), (b, _)| {
             let order = match self.column {
                 Column::User => a.user.cmp(&b.user),
@@ -54,8 +57,8 @@ impl Table {
                 Column::Gpu => a
                     .devices
                     .iter()
-                    .map(|d| (&d.id.vendor, &d.index))
-                    .cmp(b.devices.iter().map(|d| (&d.id.vendor, &d.index))),
+                    .map(device_key)
+                    .cmp(b.devices.iter().map(device_key)),
                 Column::Memory => a.memory_mib().cmp(&b.memory_mib()),
                 Column::Cpu => a
                     .cpu_percent

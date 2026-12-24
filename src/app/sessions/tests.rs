@@ -35,11 +35,11 @@ fn gpu_alert_requires_two_consecutive_free_samples_and_fires_once() {
     let mut sessions = Sessions::<()>::default();
     let mut layout = Layout::default();
     sessions.sync(&["a".into()], &mut layout, |_| ());
-    let sample = |index, utilization, allocations| {
+    let sample = |index: u32, utilization, allocations| {
         Ok(Snapshot {
             alias: "a".into(),
             gpus: vec![crate::model::Gpu {
-                index,
+                index: index.to_string(),
                 utilization,
                 allocations,
                 ..Default::default()
@@ -123,7 +123,7 @@ fn totals_follow_shared_devices_outages_and_visibility() {
             .unwrap()
             .push(crate::model::Allocation {
                 user: user.into(),
-                mib: 1,
+                mib: Some(1),
             });
     }
     sessions.update(&mut layout, &aliases[0], Ok(shared));

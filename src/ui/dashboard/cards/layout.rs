@@ -108,7 +108,7 @@ mod tests {
             .unwrap()
             .push(crate::model::Allocation {
                 user: "training-team-02".into(),
-                mib: 100,
+                mib: Some(100),
             });
         assert_eq!(cards_height_key(&host), mig);
         host.fail("offline".into());

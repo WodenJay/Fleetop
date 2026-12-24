@@ -141,7 +141,8 @@ pub struct Gpu {
 #[derive(Clone)]
 pub struct Allocation {
     pub user: String,
-    pub mib: u64,
+    /// Sum of reported job memory, absent if no job reports a value.
+    pub mib: Option<u64>,
 }
 
 impl Snapshot {
@@ -196,7 +197,12 @@ impl Gpu {
     /// Device and process queries run separately. If allocations exceed the
     /// measured usage, their attribution is unreliable for this frame.
     fn unattributed_mib(&self) -> Option<u64> {
-        let known = self.allocations.iter().flatten().map(|a| a.mib).sum();
+        let known = self
+            .allocations
+            .iter()
+            .flatten()
+            .filter_map(|a| a.mib)
+            .try_fold(0u64, u64::checked_add)?;
         self.memory.used_mib?.checked_sub(known)
     }
 
@@ -208,7 +214,7 @@ impl Gpu {
         };
         owners
             .iter()
-            .map(|a| (Some(a.user.as_str()), a.mib))
+            .filter_map(|a| Some((Some(a.user.as_str()), a.mib?)))
             .chain([(None, unknown)])
             .filter(|(_, mib)| *mib > 0)
     }
@@ -220,15 +226,16 @@ impl Gpu {
             (&from.allocations, &to.allocations, &mut self.allocations)
             && before
                 .iter()
-                .map(|a| &a.user)
-                .eq(after.iter().map(|a| &a.user))
+                .map(|a| (&a.user, a.mib.is_some()))
+                .eq(after.iter().map(|a| (&a.user, a.mib.is_some())))
             && let Some((a, b)) = from.unattributed_mib().zip(to.unattributed_mib())
             && (a == 0) == (b == 0)
         {
             for ((a, b), owner) in before.iter().zip(after).zip(owners.iter_mut()) {
-                owner.mib = mix(a.mib, b.mib);
+                owner.mib = a.mib.zip(b.mib).map(|(a, b)| mix(a, b));
             }
-            self.memory.used_mib = Some(owners.iter().map(|a| a.mib).sum::<u64>() + mix(a, b));
+            self.memory.used_mib =
+                Some(owners.iter().filter_map(|a| a.mib).sum::<u64>() + mix(a, b));
         }
     }
 
@@ -254,11 +261,11 @@ mod tests {
                 allocations: Some(vec![
                     Allocation {
                         user: "sam".into(),
-                        mib: 20,
+                        mib: Some(20),
                     },
                     Allocation {
                         user: "lee".into(),
-                        mib: 50,
+                        mib: Some(50),
                     },
                 ]),
                 ..Default::default()
@@ -293,7 +300,7 @@ mod tests {
         assert!(gpu.idle());
         gpu.allocations = Some(vec![Allocation {
             user: "lee".into(),
-            mib: 100,
+            mib: Some(100),
         }]);
         assert!(!gpu.idle());
     }

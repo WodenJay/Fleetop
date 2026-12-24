@@ -1,12 +1,50 @@
 export LC_ALL=C
+
+# Bound the whole source, not each subquery. Even four stalled sources fit
+# inside the 15-second frame deadline. Never publish partial timeout output.
+collect() {
+    printf '@fleetop:source %s\n' "$1"
+    if rows=$(timeout -s KILL 3 sh -s); then
+        # Keep remote diagnostics and invalid bytes out of the frame protocol.
+        printf '%s\n' "$rows" | tr -cd '\11\12\40-\176' | awk '
+            /^@fleetop:(process|conditions)$/ {
+                if (!done) print "@fleetop:gpu-status 0"
+                done = 1
+            }
+            /^@fleetop:/ && !/^@fleetop:(process|conditions)$/ { print "invalid"; next }
+            { print }
+            END { if (!done) print "@fleetop:gpu-status 0" }
+        '
+    else
+        printf '%s\n' '@fleetop:gpu-status 1'
+    fi
+}
+
+# Guard each collect <vendor> heredoc with discovery. Emit one CSV row per
+# physical chip: local,model,util%,usedMiB,totalMiB,MIG,physical-id. Use - for
+# missing measurements. Under @fleetop:process emit job <local> <pid> <MiB|->
+# and gpu <local> only for complete visibility. Exit nonzero on query failure.
+sources() {
+    if command -v nvidia-smi >/dev/null; then
+        collect nvidia <<'NVIDIA'
 fields=index,name,utilization.gpu,memory.used,memory.total
-mig=,mig.mode.current
-# XML includes graphics as well as compute jobs. GPU elements follow physical
-# enumeration order; minor_number is a device node, not the GPU index.
-processes() {
-    rows=$(nvidia-smi -q -x | awk -F '[<>]' '
-        BEGIN { gpu = -1 }
-        $2 ~ /^gpu id=/ { gpu++; visible = 0 }
+inventory=$(nvidia-smi --query-gpu="$fields,mig.mode.current,uuid" --format=csv,noheader,nounits 2>&1)
+status=$?
+# Older drivers reject the MIG query field with exit code 2.
+if [ "$status" = 2 ]; then
+    inventory=$(nvidia-smi --query-gpu="$fields,uuid" --format=csv,noheader,nounits 2>&1)
+    status=$?
+fi
+[ "$inventory" = 'No devices were found' ] && exit 0
+[ "$status" = 0 ] || exit 1
+printf '%s\n' "$inventory" '@fleetop:process'
+# XML includes graphics as well as compute jobs. Use enumeration order only
+# when the UUID is absent; minor_number is a device node, not the GPU index.
+if xml=$(nvidia-smi -q -x); then
+    printf '%s\n' "$xml" | awk -F '[<>]' '
+        BEGIN { ordinal = -1 }
+        $2 ~ /^gpu id=/ { gpu = ++ordinal; visible = 0 }
+        $2 == "uuid" && $3 ~ /^GPU-/ { gpu = $3 }
         $2 == "processes" { visible = ($3 ~ /^[[:space:]]*$/) }
         $2 == "process_info" { pid = ""; mib = "-" }
         $2 == "pid" && $3 ~ /^[0-9]+$/ { pid = $3 }
@@ -16,10 +54,21 @@ processes() {
             else visible = 0
         }
         $2 == "/processes" && visible { print "gpu", gpu }
-    ')
-    printf '%s\n' '@fleetop:process' "$rows"
-    pids=$(printf '%s\n' "$rows" | awk '$1 == "job" && !seen[$3]++ { print $3 }')
+    '
+else
+    printf '%s\n' 'query-failed'
+fi
+printf '%s\n' '@fleetop:conditions'
+nvidia-smi --query-gpu=index,temperature.gpu,power.draw,power.limit,fan.speed,clocks.current.sm,clocks.current.memory --format=csv,noheader,nounits || :
+NVIDIA
+    fi
+    # Additional sources
+}
+
+processes() {
+    pids=$(printf '%s\n' "$1" | awk '$1 == "job" && $3 ~ /^[0-9]+$/ && !seen[$3]++ { print $3 }')
     [ -n "$pids" ] || return
+    printf '%s\n' '@fleetop:process'
     ps -ww -p "$(printf '%s' "$pids" | tr '\n' ',')" -o pid=,user:256=,pcpu=,etimes= |
         awk 'NF == 4 { print "ps", $1, $2, $3, $4 }'
     for pid in $pids; do
@@ -34,20 +83,9 @@ processes() {
 
 while :; do
     printf '%s\n' '@fleetop:gpu'
-    nvidia-smi --query-gpu="$fields$mig" --format=csv,noheader,nounits 2>&1
-    status=$?
-    # Older drivers reject the MIG query field with exit code 2.
-    if [ "$status" = 2 ] && [ -n "$mig" ]; then
-        mig=
-        nvidia-smi --query-gpu="$fields" --format=csv,noheader,nounits 2>&1
-        status=$?
-    fi
-    printf '@fleetop:gpu-status %s\n' "$status"
-    if [ "$status" = 0 ]; then
-        processes
-        printf '%s\n' '@fleetop:conditions'
-        nvidia-smi --query-gpu=index,temperature.gpu,power.draw,power.limit,fan.speed,clocks.current.sm,clocks.current.memory --format=csv,noheader,nounits
-    fi
+    readings=$(sources)
+    printf '%s\n' "$readings"
+    processes "$readings"
     printf '%s\n' '@fleetop:system'
     read -r cpu < /proc/stat && printf '%s\n' "$cpu"
     cores=$(getconf _NPROCESSORS_ONLN) && printf 'cores %s\n' "$cores"

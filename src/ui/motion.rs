@@ -386,16 +386,45 @@ mod tests {
     }
 
     #[test]
+    fn missing_job_memory_stops_attribution_immediately() {
+        let sample = |mib: &str| {
+            crate::monitor::sample_frame(
+                format!(
+                    "@fleetop:gpu
+@fleetop:source amd
+0, MI250X, 20, 500, 64000
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 42 {mib}
+ps 42 lee 20 15
+@fleetop:end\n"
+                )
+                .as_bytes(),
+            )
+        };
+        let mut motion = Motion::default();
+        let now = Instant::now();
+        let first = sample("400");
+        motion.update(&first, now);
+        let mut next = sample("-");
+        next.last_seen = first.last_seen.map(|at| at + Duration::from_secs(1));
+        motion.update(&next, now);
+        let shown = &motion.display(&next).gpus[0];
+        assert!(shown.used_by("lee"));
+        assert_eq!(shown.memory_by_user().collect::<Vec<_>>(), [(None, 500)]);
+    }
+
+    #[test]
     fn interpolate_used_memory_without_losing_unknown_usage() {
         let mut host = crate::test_support::training();
         let now = Instant::now();
         let mut motion = Motion::default();
         let gpu = &mut host.gpus[0];
-        gpu.allocations.as_mut().unwrap()[0].mib = 100;
+        gpu.allocations.as_mut().unwrap()[0].mib = Some(100);
         gpu.memory.used_mib = Some(120);
         motion.update(&host, now);
         host.last_seen = host.last_seen.map(|t| t + Duration::from_secs(1));
-        host.gpus[0].allocations.as_mut().unwrap()[0].mib = 500;
+        host.gpus[0].allocations.as_mut().unwrap()[0].mib = Some(500);
         host.gpus[0].memory.used_mib = Some(560);
         motion.update(&host, now);
         motion.update(&host, now + Duration::from_millis(350));

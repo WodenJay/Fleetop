@@ -107,12 +107,17 @@ async fn read_frames(
     {
         let line = line?;
         match line.as_str() {
-            "@fleetop:source amd" | "@fleetop:source ascend" | "@fleetop:source tpu" => {
+            marker if let Some(source) = marker.strip_prefix("@fleetop:source ") => {
                 inventory = gpu::Inventory::default();
-                inventory.vendor = match line.as_str() {
-                    "@fleetop:source amd" => Vendor::Amd,
-                    "@fleetop:source ascend" => Vendor::Ascend,
-                    _ => Vendor::Tpu,
+                inventory.vendor = match source {
+                    "nvidia" => Vendor::Nvidia,
+                    "amd" => Vendor::Amd,
+                    "ascend" => Vendor::Ascend,
+                    "tpu" => Vendor::Tpu,
+                    _ => {
+                        section = Section::Ignore;
+                        continue;
+                    }
                 };
                 section = Section::Gpu;
             }
@@ -188,8 +193,8 @@ mod tests {
     fn linux_collector_joins_a_real_process_and_host_metrics_in_one_frame() {
         use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
-        // Only the NVIDIA driver is simulated. Exercise the production shell,
-        // ps, /proc and frame decoder together on the Linux runner.
+        // Exercise real ps and /proc with one simulated driver, a second
+        // source sharing its process, and a third that stalls after output.
         let tools = tempfile::tempdir().unwrap();
         let smi = tools.path().join("nvidia-smi");
         fs::write(
@@ -213,12 +218,30 @@ esac
         .unwrap();
         fs::set_permissions(smi, fs::Permissions::from_mode(0o755)).unwrap();
         let pid = std::process::id();
+        let script = include_str!("sample.sh").replace(
+            "    # Additional sources",
+            r#"
+    collect amd <<'AMD'
+echo '0, MI250X, 42, -, 64000, -, die-a'
+echo '@fleetop:process'
+echo "job 0 $JOB_PID -"
+AMD
+    collect ascend <<'ASCEND'
+echo '0:0, 910B, 0, -, -'
+if [ -z "$RECOVERED" ]; then sleep 10; fi
+echo '@fleetop:process'
+echo 'gpu 0:0'
+ASCEND
+"#,
+        );
         let output = Command::new("sh")
             .env("PATH", format!("{}:/usr/bin:/bin", tools.path().display()))
             .env("JOB_PID", pid.to_string())
             .args([
                 "-c",
-                concat!("sleep() { exit; }\n", include_str!("sample.sh")),
+                &format!(
+                    "sleep() {{ [ -z \"$RECOVERED\" ] || exit 0; export RECOVERED=yes; }}\n{script}"
+                ),
             ])
             .output()
             .unwrap();
@@ -227,14 +250,76 @@ esac
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let host = sample_frame(&output.stdout);
+        let (tx, rx) = async_channel::unbounded();
+        block_on(stream("train", "lee", output.stdout.as_slice(), tx)).unwrap();
+        let mut host = Snapshot::default();
+        host.observe(rx.try_recv().unwrap());
         assert!(host.ram.used_mib.is_some() && host.uptime_secs.is_some());
         assert_eq!(host.gpus[0].temperature_c, Some(71));
-        let jobs = host.processes.unwrap();
+        let jobs = host.processes.as_ref().unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].pid, pid);
-        assert_eq!(jobs[0].memory_mib(), Some(500));
+        assert_eq!(host.vendor_errors, [Vendor::Ascend]);
+        assert_eq!(host.gpus.len(), 2);
+        assert_eq!(host.gpus[1].id.vendor, Vendor::Amd);
+        assert_eq!(jobs[0].devices.len(), 2);
+        assert_eq!(jobs[0].devices[0].mib, Some(500));
+        assert_eq!(jobs[0].memory_mib(), None);
         assert!(jobs[0].user.is_some() && jobs[0].command.is_some());
+        host.observe(rx.try_recv().unwrap());
+        assert!(host.vendor_errors.is_empty());
+        assert_eq!(host.free_gpus(), 1);
+        assert_eq!(host.gpus[2].index, "0:0");
+        assert_eq!(host.gpus[1].utilization_history.len(), 2);
+    }
+
+    #[test]
+    fn malformed_processes_cannot_confirm_free_capacity() {
+        let host = sample_frame(
+            b"@fleetop:gpu
+0, T4, 0, 0, 16000
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:source ascend
+0:0, 910B, -, -, -
+0:1, 910B, 0, -, -
+@fleetop:gpu-status 0
+@fleetop:process
+job 0:0 42 -
+job 0:1 invalid -
+gpu 0:1
+ps 42 lee 1 5
+@fleetop:end\n",
+        );
+        assert_eq!(host.free_gpus(), 1);
+        assert!(host.gpus[0].idle());
+        assert!(host.gpus[1].used_by("lee"));
+        assert!(!host.gpus[2].idle());
+        assert_eq!(host.vendor_errors, [Vendor::Ascend]);
+    }
+
+    #[test]
+    fn nvidia_uuid_links_mig_jobs_even_when_enumeration_changes() {
+        let host = sample_frame(
+            b"@fleetop:gpu
+0, A100, -, 80, 40000, Enabled, GPU-a
+1, T4, 0, 0, 16000, GPU-b
+@fleetop:gpu-status 0
+@fleetop:process
+job GPU-a 42 30
+job GPU-a 42 50
+gpu GPU-a
+gpu GPU-b
+ps 42 lee 1 30
+@fleetop:end\n",
+        );
+        assert_eq!(host.gpus[1].id.physical, "GPU-b");
+        assert!(host.gpus[1].idle());
+        assert!(host.gpus[0].used_by("lee"));
+        let jobs = host.processes.unwrap();
+        assert_eq!(jobs[0].devices.len(), 1);
+        assert_eq!(jobs[0].memory_mib(), Some(80));
     }
 
     #[test]
@@ -300,10 +385,13 @@ gpu 0
 @fleetop:process
 job 0 42 -
 job 0 57 300
+job 0 57 300
 gpu 0
 gpu 1
 ps 42 lee 1 30
 ps 57 sam 2 20
+@fleetop:conditions
+0, 52, 198.5
 @fleetop:system
 cores 8
 @fleetop:end\n",
@@ -311,6 +399,8 @@ cores 8
         assert_eq!(host.gpus.len(), 3);
         assert_eq!(host.cores, Some(8));
         assert_eq!(host.gpus_used_by_login(), 2);
+        assert_eq!(host.gpus[0].temperature_c, None);
+        assert_eq!(host.gpus[1].temperature_c, Some(52));
         assert!(!host.gpus[0].used_by("sam"));
         assert!(host.gpus[1].used_by("sam"));
         assert_eq!(host.gpus[2].memory.used_mib, None);

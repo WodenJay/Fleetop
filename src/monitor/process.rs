@@ -4,14 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(super) struct Rows {
     complete: BTreeSet<DeviceId>,
+    malformed: BTreeSet<Vendor>,
     jobs: BTreeMap<u32, Process>,
 }
 
 impl Rows {
     pub(super) fn read(&mut self, gpus: &[Gpu], vendor: Vendor, line: &str) {
         let device = |index: &str| {
-            gpus.iter()
-                .find(|g| g.id.vendor == vendor && g.index == index)
+            gpus.iter().find(|g| {
+                g.id.vendor == vendor
+                    && (g.index == index || (vendor == Vendor::Nvidia && g.id.physical == index))
+            })
         };
         let fields: Vec<_> = line.split_ascii_whitespace().collect();
         match fields.as_slice() {
@@ -21,7 +24,10 @@ impl Rows {
                 }
             }
             ["job", index, pid, mib] => {
-                let (Some(gpu), Ok(pid)) = (device(index), pid.parse()) else {
+                let (Some(gpu), Some(pid)) =
+                    (device(index), pid.parse().ok().filter(|pid| *pid != 0))
+                else {
+                    self.malformed.insert(vendor);
                     return;
                 };
                 let job = self.jobs.entry(pid).or_insert_with(|| Process {
@@ -53,7 +59,10 @@ impl Rows {
                 job.start_ticks = ticks.parse().ok();
                 job.command = rest.first().and_then(|hex| command(hex));
             }
-            _ => {}
+            [] | ["ps" | "args", ..] => {}
+            _ => {
+                self.malformed.insert(vendor);
+            }
         }
     }
 
@@ -62,19 +71,23 @@ impl Rows {
     }
 
     pub(super) fn apply(&mut self, host: &mut Snapshot) {
-        self.jobs.retain(|_, job| {
-            job.devices
-                .retain(|d| host.gpus.iter().any(|g| g.id == d.id));
-            !job.devices.is_empty()
-        });
+        for vendor in &self.malformed {
+            self.complete.retain(|id| id.vendor != *vendor);
+            if !host.vendor_errors.contains(vendor) {
+                host.vendor_errors.push(*vendor);
+            }
+        }
         for gpu in &mut host.gpus {
-            let mut users = BTreeMap::<String, u64>::new();
+            let mut users = BTreeMap::<String, Option<u64>>::new();
             let mut empty = self.complete.contains(&gpu.id);
             for job in self.jobs.values() {
                 for device in job.devices.iter().filter(|d| d.id == gpu.id) {
                     empty = false;
                     if let Some(user) = &job.user {
-                        *users.entry(user.clone()).or_default() += device.mib.unwrap_or_default();
+                        let known = users.entry(user.clone()).or_default();
+                        if let Some(mib) = device.mib {
+                            *known = Some(known.unwrap_or_default().saturating_add(mib));
+                        }
                     }
                 }
             }
