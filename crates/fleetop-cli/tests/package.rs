@@ -29,13 +29,69 @@ fn install(bin: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[test]
+fn bundled_desktop_and_terminal_share_monitoring() {
+    let Some(archive) = env::var_os("FLEETOP_TEST_FULL") else {
+        return;
+    };
+    let stage = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let (mut unpack, bin) = (support::command("python"), stage.path().to_owned());
+    #[cfg(windows)]
+    unpack.args(["-m", "zipfile", "-e"]).arg(archive).arg(&bin);
+    #[cfg(target_os = "macos")]
+    let (mut unpack, bin) = (
+        support::command("ditto"),
+        stage.path().join("Fleetop.app/Contents/MacOS"),
+    );
+    #[cfg(target_os = "macos")]
+    unpack.args(["-x", "-k"]).arg(archive).arg(stage.path());
+    #[cfg(target_os = "linux")]
+    let (mut unpack, bin) = (
+        support::command(archive),
+        stage.path().join("squashfs-root/usr/bin"),
+    );
+    #[cfg(target_os = "linux")]
+    unpack.current_dir(stage.path()).arg("--appimage-extract");
+    assert!(unpack.output().unwrap().status.success());
+    let gui = bin.join(format!("fleetop-gui{}", env::consts::EXE_SUFFIX));
+    let fleet = Fleet(
+        tempfile::tempdir().unwrap(),
+        bin.join(format!("fleetop{}", env::consts::EXE_SUFFIX)),
+    );
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    let help = fleet.cli(&[]).output().unwrap();
+    assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("Usage:"));
+    for (exe, name) in [(&gui, "fleetop-gui"), (&fleet.1, "fleetop")] {
+        let output = support::command(exe)
+            .env("FLEETOP_HOME", fleet.0.path())
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("{name} {}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+    fleet.json(&["gui"], 0);
+    let pid = fleet.json(&["daemon", "status"], 0)["data"]["pid"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(fleet.json(&["status"], 0)["data"]["summary"]["online"], 1);
+    fleet.json(&["gui"], 0);
+    assert_eq!(fleet.json(&["daemon", "status"], 0)["data"]["pid"], pid);
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
 fn standalone_cli_monitors_without_a_display_or_desktop() {
     let bin = tempfile::tempdir().unwrap();
     let fleet = Fleet(tempfile::tempdir().unwrap(), install(bin.path()));
     fleet.configure("Host train eval", "{}");
     fleet.sample("train", 1024);
     fleet.frame("eval", "failure:Permission denied (publickey).");
-    let help = fleet.cli(&["--help"]).output().unwrap();
+    let help = fleet.cli(&[]).output().unwrap();
     assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("Usage:"));
     let version = fleet.cli(&["--version"]).output().unwrap();
     assert!(version.status.success());
@@ -56,12 +112,9 @@ fn standalone_cli_monitors_without_a_display_or_desktop() {
         }
     });
     let pid = resident()["pid"].as_u64().unwrap();
-    let error = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap()
-        .show_gui()
-        .unwrap_err();
-    assert!(error.to_string().contains("not installed"), "{error}");
+    let error = fleet.cli(&["gui"]).output().unwrap();
+    assert_eq!(error.status.code(), Some(1), "{error:?}");
+    assert!(String::from_utf8_lossy(&error.stderr).contains("not installed"));
     fleet.sample("train", 2048);
     fleet.wait_for("train-2048");
     fleet.sample("eval", 4096);

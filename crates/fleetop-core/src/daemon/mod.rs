@@ -11,7 +11,8 @@ mod alerts;
 mod autostart;
 pub mod shortcut;
 mod tray;
-pub use alerts::{Alert, AlertDevice, Condition, Trigger};
+pub use alerts::{Alert, AlertDevice, AlertTarget, Condition, Trigger};
+pub use tray::show as open_gui;
 mod devices;
 pub use devices::{DeviceDetails, DeviceUser};
 mod inspect;
@@ -93,7 +94,11 @@ pub struct Info {
 
 #[derive(Serialize, Deserialize)]
 enum AlertEdit {
-    Set { targets: Vec<String>, armed: bool },
+    Set {
+        targets: AlertTarget,
+        armed: bool,
+        condition: Condition,
+    },
     Remove(String),
 }
 
@@ -229,8 +234,9 @@ impl Client {
             .settings
             .organization
             .register(aliases.iter().map(String::as_str));
+        let previous = document.settings.organization.clone();
         edit(&aliases, &mut document.settings)?;
-        document.cancel_hidden();
+        document.reconcile_alerts(Some(&previous));
         file.save(&document)
     }
 
@@ -384,6 +390,18 @@ impl Client {
         )
     }
 
+    pub fn add_alert(
+        &mut self,
+        targets: AlertTarget,
+        condition: Condition,
+    ) -> io::Result<Option<Alert>> {
+        self.edit_alert(AlertEdit::Set {
+            targets,
+            armed: true,
+            condition,
+        })
+    }
+
     pub fn set_alert(&mut self, alias: &str, armed: bool) -> io::Result<Option<Alert>> {
         self.set_fixed_alert(vec![alias.to_owned()], armed)
     }
@@ -393,7 +411,11 @@ impl Client {
         targets: Vec<String>,
         armed: bool,
     ) -> io::Result<Option<Alert>> {
-        self.edit_alert(AlertEdit::Set { targets, armed })
+        self.edit_alert(AlertEdit::Set {
+            targets: AlertTarget::Fixed(targets),
+            armed,
+            condition: Condition::AnyFree,
+        })
     }
 
     pub fn ignore(alias: String, pid: u32) -> io::Result<()> {

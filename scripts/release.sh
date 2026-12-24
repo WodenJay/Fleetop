@@ -71,8 +71,10 @@ printf '## CHANGELOG\n\n%s\n' "$notes" | git tag -a "$tag" "$sha" --cleanup=verb
 git push --no-follow-tags origin "refs/tags/$tag"
 wait_for_ci release.yml "$tag"
 
-gh release view "$tag" --json tagName,isDraft,assets,body,url | jq -er --arg tag "$tag" '
-    select(.tagName == $tag and (.isDraft | not) and (.assets | length > 0) and (.body | contains("## CHANGELOG"))) | .url'
+source packaging/assets.sh "$tag"
+gh release view "$tag" --json tagName,isDraft,assets,body,url | jq -er --arg tag "$tag" --args '
+    select(.tagName == $tag and (.isDraft | not) and (.body | contains("## CHANGELOG"))) |
+    select(([.assets[].name] | sort) == ($ARGS.positional | sort)) | .url' "${files[@]}" SHA256SUMS SHA256SUMS.sig
 for crate in fleetop-core fleetop-gui fleetop-cli; do
     curl -fsS --max-time 30 --retry 3 -A "Fleetop release (https://github.com/$GH_REPO)" \
         "https://crates.io/api/v1/crates/$crate/$version" | jq -er --arg v "$version" '
