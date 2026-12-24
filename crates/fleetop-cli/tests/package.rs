@@ -33,7 +33,8 @@ fn bundled_desktop_and_terminal_share_monitoring() {
     let Some(archive) = env::var_os("FLEETOP_TEST_FULL") else {
         return;
     };
-    let stage = tempfile::tempdir().unwrap();
+    let mut fleet = Fleet::new();
+    let stage = tempfile::tempdir_in(fleet.0.path()).unwrap();
     #[cfg(windows)]
     let (mut unpack, bin) = (support::command("python"), stage.path().to_owned());
     #[cfg(windows)]
@@ -54,10 +55,7 @@ fn bundled_desktop_and_terminal_share_monitoring() {
     unpack.current_dir(stage.path()).arg("--appimage-extract");
     assert!(unpack.output().unwrap().status.success());
     let gui = bin.join(format!("fleetop-gui{}", env::consts::EXE_SUFFIX));
-    let fleet = Fleet(
-        tempfile::tempdir().unwrap(),
-        bin.join(format!("fleetop{}", env::consts::EXE_SUFFIX)),
-    );
+    fleet.1 = bin.join(format!("fleetop{}", env::consts::EXE_SUFFIX));
     fleet.configure("Host train", "{}");
     fleet.sample("train", 1024);
     let help = fleet.cli(&[]).output().unwrap();
@@ -96,8 +94,9 @@ fn bundled_desktop_and_terminal_share_monitoring() {
 
 #[test]
 fn standalone_cli_monitors_without_a_display_or_desktop() {
-    let bin = tempfile::tempdir().unwrap();
-    let fleet = Fleet(tempfile::tempdir().unwrap(), install(bin.path()));
+    let mut fleet = Fleet::new();
+    let bin = tempfile::tempdir_in(fleet.0.path()).unwrap();
+    fleet.1 = install(bin.path());
     fleet.configure("Host train eval", "{}");
     fleet.sample("train", 1024);
     fleet.frame("eval", "failure:Permission denied (publickey).");

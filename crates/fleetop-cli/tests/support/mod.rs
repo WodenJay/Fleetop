@@ -1,11 +1,13 @@
 use serde_json::Value;
 use std::{
     fs,
-    process::Command,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
-pub struct Fleet(pub tempfile::TempDir, pub std::path::PathBuf);
+pub struct Fleet(pub Home, pub PathBuf);
 
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
@@ -27,42 +29,92 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
-impl Drop for Fleet {
+const OWNER_ARGS: [&str; 4] = [
+    "--exact",
+    "support::own_fixture",
+    "--ignored",
+    "--nocapture",
+];
+
+// The runner may be interrupted without unwinding. Give a separate process
+// ownership of the directory; its stdin closes even on abrupt runner exit.
+pub struct Home {
+    root: PathBuf,
+    owner: Child,
+}
+
+impl Home {
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+
+    fn new() -> Self {
+        let mut cmd = command(std::env::current_exe().unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut owner = cmd
+            .args(OWNER_ARGS)
+            .env("FLEETOP_TEST_OWNER", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let root = BufReader::new(owner.stdout.as_mut().unwrap())
+            .lines()
+            .map(Result::unwrap)
+            .find_map(|line| serde_json::from_str::<PathBuf>(&line).ok())
+            .expect("fixture owner did not start");
+        Self { root, owner }
+    }
+}
+
+impl Drop for Home {
     fn drop(&mut self) {
-        let root = self.0.path();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        // Detached children can still be exiting when the pipe reaches EOF.
-        loop {
-            let cleanup = || {
-                if let Some(client) = fleetop_core::daemon::Client::connect_isolated(root)? {
-                    client.shutdown()?;
-                }
-                fs::remove_dir_all(root)
-            };
-            match cleanup() {
-                Ok(()) => return,
-                Err(_) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20))
-                }
-                Err(e) if std::thread::panicking() => {
-                    eprintln!("cannot clean fixture {root:?}: {e}");
-                    return;
-                }
-                Err(e) => panic!("cannot clean fixture {root:?}: {e}"),
+        // wait closes stdin before blocking.
+        let result = self.owner.wait();
+        if !matches!(result, Ok(status) if status.success()) && !std::thread::panicking() {
+            panic!("fixture cleanup failed for {:?}: {result:?}", self.root);
+        }
+    }
+}
+
+#[test]
+#[ignore = "owns one isolated home while the test runner holds the pipe"]
+fn own_fixture() {
+    if std::env::var_os("FLEETOP_TEST_OWNER").is_none() || !std::env::args().skip(1).eq(OWNER_ARGS)
+    {
+        return;
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("fleetop-test-")
+        .tempdir()
+        .unwrap();
+    let root = dir.path();
+    println!("\n{}", serde_json::to_string(root).unwrap());
+    std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // Detached children can still be exiting when the pipe reaches EOF.
+    loop {
+        let cleanup = || {
+            if let Some(client) = fleetop_core::daemon::Client::connect_isolated(root)? {
+                client.shutdown()?;
             }
+            fs::remove_dir_all(root)
+        };
+        match cleanup() {
+            Ok(()) => return,
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("cannot clean fixture {root:?}: {e}"),
         }
     }
 }
 
 impl Fleet {
     pub fn new() -> Self {
-        Self(
-            tempfile::Builder::new()
-                .prefix("fleetop-test-")
-                .tempdir()
-                .unwrap(),
-            env!("CARGO_BIN_EXE_fleetop").into(),
-        )
+        Self(Home::new(), env!("CARGO_BIN_EXE_fleetop").into())
     }
 
     pub fn configure(&self, config: &str, settings: &str) {
