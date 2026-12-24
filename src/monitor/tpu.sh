@@ -26,42 +26,62 @@ def number(value, scale=1):
         return round(value * scale)
     return '-'
 
+inventory = {}
+canonical = {}
 chips = {}
 metrics = {}
-handles = {}
 physical = {}
 incomplete = set()
-verified = {}
+node_owners = {}
 vfio_owners = {}
 
-def chip(path, model, pids, aliases=()):
+def chip(path, model, pids):
     if not re.fullmatch(r'TPU ?[a-zA-Z0-9]+', model):
         raise ValueError(model)
-    owners = chips.setdefault(path, (model, set()))[1]
-    for node in (path, *aliases):
-        if not re.fullmatch(r'/dev/(?:accel|vfio/)[0-9]+', node) or handles.setdefault(node, owners) is not owners:
-            raise ValueError(node)
+    if not re.fullmatch(r'/dev/(?:accel|vfio/)[0-9]+', path):
+        raise ValueError(path)
+    key = canonical.get(path, path)
+    owners = chips.setdefault(key, inventory.get(key, (model, set())))[1]
     for pid in pids:
         if not str(pid).strip().isdecimal() or not 0 < int(pid) <= 4294967295:
             raise ValueError(pid)
         owners.add(int(pid))
+    return key
 
 def reading(path, duty, used, total):
     pct = '-'
     if type(duty) in (int, float) and 0 <= duty <= 100:
         # A fractional positive duty cycle must not round down to idle.
         pct = max(int(duty > 0), round(duty))
+    if path in metrics or chips[path][0] in ('TPU v2', 'TPU v3'):
+        # Per-core memory need not be a disjoint share of chip HBM.
+        previous = metrics.get(path, ('-',))[0]
+        pct = max((p for p in (pct, previous) if p != '-'), default='-')
+        used = total = '-'
     metrics[path] = (pct, used, total)
 
 def dashboard(data):
     match = re.fullmatch(r'\d+x(v?\d+[a-z]*)', data['topology'])
     model = 'TPU ' + match[1] if match else 'TPU unknown'
+    matching = {key: info for key, info in inventory.items()
+                if info[0].replace(' ', '') == model.replace(' ', '')}
+    unresolved = False
     for row in data['devices']:
         path = row['device_path']
+        # Dashboard paths can be guessed VFIO groups or individual v2/v3 cores.
+        # Unmatched rows cannot identify a chip, its readings or its owners.
+        if canonical.get(path) not in matching and (path.startswith('/dev/vfio/') or model in ('TPU v2', 'TPU v3')):
+            unresolved = True
+            continue
         process = row.get('process')
-        chip(path, model, [process['pid']] if process else [])
-        reading(path, row.get('duty_cycle_pct'), number(row.get('memory_used_bytes'), 2**-20),
+        key = chip(path, model, [process['pid']] if process else [])
+        reading(key, row.get('duty_cycle_pct'), number(row.get('memory_used_bytes'), 2**-20),
                 number(row.get('memory_total_bytes'), 2**-20))
+    if unresolved:
+        chips.update(matching)
+        if not chips:
+            raise ValueError('Unresolved TPU inventory')
+    return unresolved
 
 def table(text):
     section = None
@@ -75,17 +95,24 @@ def table(text):
         elif cells[:2] == ['Chip', 'PID']:
             section = 'process'
         elif section == 'chips' and cells[0].startswith('/dev/'):
-            path, model, _, pid, *detail = cells
-            aliases = re.findall(r'/dev/vfio/\d+', detail[0]) if detail else []
+            path, model, count, pid, *detail = cells
+            nodes = {path, *re.findall(r'/dev/(?:accel|vfio/)\d+', ' '.join(detail))}
             pids = [] if pid in ('', 'None', 'N/A', '-') else pid.split(',')
-            chip(path, model.replace(' chip', ''), pids, aliases)
-        elif section == 'process' and cells[0] in chips and cells[1].isdigit():
-            chips[cells[0]][1].add(int(cells[1]))
+            key = chip(path, model.replace(' chip', ''), pids)
+            if str(len(nodes)) != count or any(canonical.get(node) != key for node in nodes):
+                incomplete.add(physical.get(key, key))
+        elif section == 'process' and len(cells) >= 2 and cells[1].isdigit():
+            key = canonical.get(cells[0], cells[0])
+            if key in chips:
+                chips[key][1].add(int(cells[1]))
+            else:
+                unresolved = True
         elif section == 'runtime' and len(cells) == 3:
             key, memory, duty = cells
             # VFIO group numbers, runtime IDs and TensorCore IDs are separate
             # domains. Only Gasket's device index or an explicit path joins.
             path = '/dev/accel' + key if key.isdecimal() else key
+            path = canonical.get(path, path)
             pct = float(duty[:-1]) if re.fullmatch(r'\d+(?:\.\d+)?%', duty) else None
             if path not in chips or chips[path][0] in ('TPU v2', 'TPU v3'):
                 if pct and pct <= 100:
@@ -111,28 +138,6 @@ def character_device(path, entry):
     if stat.S_ISCHR(node.st_mode) and dev == f'{os.major(node.st_rdev)}:{os.minor(node.st_rdev)}':
         return node.st_rdev
 
-def node_id(path):
-    if path in verified:
-        return verified[path]
-    try:
-        name = Path(path).name
-        if path.startswith('/dev/vfio/'):
-            # tpu-info can guess a group number even when the group belongs
-            # to another device. Never certify an unverified group as empty.
-            group = sysfs / 'kernel/iommu_groups' / name / 'devices'
-            members = list(group.iterdir())
-            if len(members) != 1:
-                return None
-            pci = members[0]
-            if not pci_model(pci) or (pci / 'vfio-dev').exists():
-                return None
-            if (pci / 'driver').resolve(strict=True).name != 'vfio-pci':
-                return None
-            return character_device(path, sysfs / 'class/vfio' / name)
-        return character_device(path, sysfs / 'class/accel' / name)
-    except (OSError, RuntimeError):
-        pass
-
 def host_visible():
     # Linux's initial PID namespace has a reserved inode number. A container
     # can read every visible fd and still miss jobs outside its namespace.
@@ -145,20 +150,13 @@ def host_visible():
     except OSError:
         return False
 
-def scan(owners):
+def scan():
     # Keep positive evidence even if another process cannot be inspected.
     complete = host_visible()
-    nodes = {}
-    paths = set()
-    for path in owners:
-        device = node_id(path)
-        if device is not None:
-            nodes[device] = path
-            paths.add(path)
     try:
         processes = os.listdir(proc)
     except OSError:
-        return set()
+        return False
     for pid in processes:
         if not pid.isdecimal():
             continue
@@ -172,9 +170,7 @@ def scan(owners):
             link = directory / fd
             try:
                 target = os.readlink(link)
-                if target in paths and target not in verified:
-                    owners[target].add(int(pid))
-                elif target.endswith('[vfio-device]') and (vfio_owners or not physical):
+                if target.endswith('[vfio-device]'):
                     # A device FD can outlive the group FD that created it.
                     try:
                         info = (directory.parent / 'fdinfo' / fd).read_text()
@@ -184,21 +180,19 @@ def scan(owners):
                         device = None
                     if device in vfio_owners:
                         vfio_owners[device].add(int(pid))
-                    elif not device or not physical:
+                    elif not device:
                         complete = False
                 elif target.startswith('/'):
                     node = os.stat(link)
-                    if stat.S_ISCHR(node.st_mode) and node.st_rdev in nodes:
-                        owners[nodes[node.st_rdev]].add(int(pid))
+                    if stat.S_ISCHR(node.st_mode) and node.st_rdev in node_owners:
+                        node_owners[node.st_rdev].add(int(pid))
             except FileNotFoundError:
                 # Only a closed descriptor can safely disappear during the scan.
                 if link.is_symlink():
                     complete = False
             except OSError:
                 complete = False
-    if complete and '1' in processes and len(nodes) == len(owners):
-        return paths
-    return set()
+    return complete and '1' in processes and len(node_owners) == len(canonical)
 
 sysfs = Path('/sys')
 models = {('0x0027', '0x004e'): 'TPU v2', ('0x0027', '0x004f'): 'TPU v3',
@@ -263,7 +257,7 @@ def native():
                     if device is None:
                         incomplete.add(slot)
                         continue
-                    verified[path] = device
+                    node_owners[device] = owners
                     nodes.add(path)
                     mapped = True
             except (OSError, RuntimeError):
@@ -272,11 +266,12 @@ def native():
                 incomplete.add(slot)
         path = min(nodes, default=slot)
         physical[path] = slot
-        chips[path] = (model, owners)
+        inventory[path] = (model, owners)
         for node in nodes:
-            handles[node] = owners
+            canonical[node] = path
 
 # TPU observations
+native()
 unresolved = False
 if shutil.which('tpu-info'):
     try:
@@ -287,17 +282,17 @@ if shutil.which('tpu-info'):
         output = query()
     # Early versions ignore arguments and return a Rich table even on success.
     if output.lstrip().startswith('{'):
-        dashboard(json.loads(output))
+        unresolved = dashboard(json.loads(output))
     else:
         unresolved = table(output)
 else:
-    native()
+    chips = inventory
 for path, (model, owners) in chips.items():
     print(path, model, *metrics.get(path, ('-', '-', '-')), '-', physical.get(path, path), sep=',')
 print('@fleetop:process')
-visible = scan(handles) if handles or vfio_owners else set()
+visible = scan() if node_owners or vfio_owners else False
 for path, (_, owners) in chips.items():
-    if path in visible and physical.get(path) not in incomplete and not unresolved:
+    if visible and path in canonical and physical[path] not in incomplete and not unresolved:
         print('gpu', path)
     for pid in owners:
         print('job', path, pid, '-')

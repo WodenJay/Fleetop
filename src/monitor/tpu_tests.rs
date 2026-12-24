@@ -224,13 +224,14 @@ fn unrelated_pci_devices_are_quiet_and_tpu_info_remains_authoritative() {
     let preferred = sample(IDLE, &fixture);
     assert_eq!(preferred.gpus.len(), 1);
     assert_eq!(preferred.gpus[0].index, "/dev/accel0");
+    assert_eq!(preferred.gpus[0].id.physical, "0000:00:07");
     let failed = sample("exit 1", &fixture);
     assert!(failed.gpus.is_empty());
     assert_eq!(failed.vendor_errors, [Vendor::Tpu]);
 }
 
 fn visible() -> String {
-    format!("{PROC}\nnode_id = lambda path: 42\n")
+    format!("{PCI}{PROC}{DEV}{NODES}")
 }
 
 #[test]
@@ -243,7 +244,7 @@ fn missing_runtime_only_qualifies_for_copy_and_alerts_after_a_complete_scan() {
         "(proc / '42').mkdir()",
         "(proc / 'self/mountinfo').write_text('24 1 0:22 / /proc rw - proc proc rw,hidepid=2')",
         "(proc / '1/fd/4').symlink_to('anon_inode:[vfio-device]')",
-        "node_id = lambda path: None",
+        "devices['/dev/accel0'] = '/dev/full'",
     ] {
         let host = sample(IDLE, &format!("{}\n{restriction}", visible()));
         assert_eq!(host.gpus.len(), 1);
@@ -280,9 +281,9 @@ fn multiple_vfio_paths_and_pids_belong_to_one_physical_chip() {
 cat <<EOF
 TPU Chips
 | Chip | Type | Devices | PID | Path |
-| /dev/vfio/3 | TPU7x chip | 2 | 42, 57 | ['/dev/vfio/3', '/dev/vfio/9'] |
+| /dev/vfio/21 | TPU7x chip | 2 | 42, 57 | ['/dev/vfio/21', '/dev/vfio/37'] |
 EOF"#,
-        &format!("{}\n(proc / '1/fd/3').symlink_to('/dev/vfio/9')", visible()),
+        &format!("{PCI}{PROC}{DEV}{VFIO}"),
     );
     assert_eq!(host.gpus.len(), 1);
     assert_eq!(host.gpus_in_use(), 1);
@@ -291,6 +292,52 @@ EOF"#,
         jobs.iter().map(|job| job.pid).collect::<Vec<_>>(),
         [1, 42, 57]
     );
+}
+
+#[test]
+fn rich_table_requires_all_advertised_paths_before_confirming_idle() {
+    let fixture = format!("{PCI}{PROC}{DEV}{VFIO}\n(fd / '3').unlink()\n(fd / '4').unlink()");
+    let tool = r#"cat <<EOF
+| Chip | Type | Devices | PID | Path |
+| /dev/vfio/21 | TPU7x chip | 2 | None | ['/dev/vfio/21', '/dev/vfio/37'] |
+EOF"#;
+    assert_eq!(sample(tool, &fixture).free_gpus(), 1);
+    for alias in ["21", "5", "404"] {
+        let incomplete = sample(&tool.replace("vfio/37", &format!("vfio/{alias}")), &fixture);
+        assert_eq!(incomplete.gpus.len(), 1);
+        assert_eq!(incomplete.free_gpus(), 0);
+    }
+}
+
+#[test]
+fn dashboard_groups_cores_by_slot_without_summing_memory_or_losing_activity() {
+    let fixture = format!("{PCI}{PROC}{DEV}{NODES}")
+        .replace("function(slot, '005e')", "function(slot, '0027', '004f')")
+        .replace("gasket('05.0'", "gasket('04.1'");
+    let tool = r#"cat <<EOF
+{"topology":"1xv3","devices":[
+ {"device_path":"/dev/accel8","memory_used_bytes":1048576,"duty_cycle_pct":24},
+ {"device_path":"/dev/accel3","memory_used_bytes":1048576,"duty_cycle_pct":0}]}
+EOF"#;
+    let host = sample(tool, &fixture);
+    assert_eq!(host.gpus.len(), 1);
+    assert_eq!(host.gpus[0].id.physical, "0000:00:04");
+    assert_eq!(host.gpus[0].utilization, Some(24));
+    assert_eq!(host.gpus[0].memory.used_mib, None);
+    assert_eq!(host.processes.unwrap()[0].devices.len(), 1);
+}
+
+#[test]
+fn guessed_dashboard_groups_cannot_override_verified_vfio_identity() {
+    let tool = r#"echo '{"topology":"2x7x","devices":[{"device_path":"/dev/vfio/4","duty_cycle_pct":90,"process":{"pid":42}},{"device_path":"/dev/vfio/5"}]}'"#;
+    let host = sample(tool, &format!("{PCI}{PROC}{DEV}{VFIO}"));
+    assert_eq!(host.gpus.len(), 2);
+    assert!(host.gpus.iter().all(|g| g.utilization.is_none()));
+    assert!(host.gpus.iter().any(|g| g.id.physical == "0000:00:04"));
+    assert_eq!(host.free_gpus(), 0);
+    let jobs = host.processes.unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].pid, 1);
 }
 
 #[test]
@@ -303,6 +350,7 @@ fn a_partial_scan_still_reports_visible_jobs() {
         ),
     );
     assert_eq!(host.gpus_in_use(), 1);
+    assert!(!host.gpus[0].processes_complete);
     assert_eq!(host.processes.unwrap()[0].pid, 1);
 }
 
