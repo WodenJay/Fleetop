@@ -659,7 +659,11 @@ impl Live {
         let mut added = None;
         match edit {
             super::AlertEdit::Remove(id) => next.remove_alert(&id)?,
-            super::AlertEdit::Set { alias, armed } => {
+            super::AlertEdit::Set {
+                alias,
+                armed,
+                condition,
+            } => {
                 if !r.sources.aliases.contains(&alias)
                     || next.settings.organization.hidden.contains(&alias)
                 {
@@ -668,12 +672,17 @@ impl Live {
                         "Choose a visible host. Unhide hidden hosts first.",
                     ));
                 }
-                let current = next.alerts.iter().find(|alert| alert.armed(&alias));
+                let current = next.alerts.iter().find(|alert| {
+                    alert.triggered.is_none()
+                        && alert.targets == [alias.as_str()]
+                        && alert.condition == condition
+                });
                 if current.is_some() == armed {
                     return Ok(current.cloned());
                 }
                 if armed {
-                    let alert = Alert::new(alias)?;
+                    let mut alert = Alert::new(alias)?;
+                    alert.condition = condition;
                     next.alerts.push(alert.clone());
                     added = Some(alert);
                 } else {
@@ -827,7 +836,10 @@ impl Live {
             return T::default();
         };
         let result = change(host, &document.settings, retries);
-        if let Some(index) = document.alerts.iter().position(|alert| alert.armed(alias))
+        if let Some(index) = document
+            .alerts
+            .iter()
+            .position(|alert| alert.triggered.is_none() && alert.targets == [alias])
             && let Some(trigger) = document.alerts[index]
                 .observe(host, confirmations.entry(alias.to_owned()).or_default())
         {

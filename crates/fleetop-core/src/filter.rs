@@ -17,6 +17,30 @@ fn contains(text: &str, fields: &[&str]) -> bool {
     fields.iter().any(|s| s.to_lowercase().contains(text))
 }
 
+pub fn memory_mib(value: &str) -> Option<u64> {
+    let (amount, unit) = value.split_at(value.find(|c: char| !c.is_ascii_digit())?);
+    let scale = match unit.to_ascii_lowercase().as_str() {
+        "mib" => 1,
+        "gib" => 1024,
+        _ => return None,
+    };
+    amount
+        .parse::<std::num::NonZeroU64>()
+        .ok()?
+        .get()
+        .checked_mul(scale)
+}
+
+pub fn vendor(value: &str) -> Option<Vendor> {
+    match value {
+        "nvidia" => Some(Vendor::Nvidia),
+        "amd" => Some(Vendor::Amd),
+        "ascend" => Some(Vendor::Ascend),
+        "tpu" => Some(Vendor::Tpu),
+        _ => None,
+    }
+}
+
 impl Filter {
     pub fn inventory(&self, alias: &str, name: &str, group: &str) -> bool {
         self.search

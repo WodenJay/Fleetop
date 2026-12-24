@@ -465,6 +465,23 @@ function Test-Interaction($process) {
                     Wait-Frames $window 400
                 } elseif ($alerts.Count) { throw 'Desktop cancellation failed' }
             }
+            $point = Move-Pointer $x $y
+            Send-Input $window 0x204 2 $point
+            Send-Input $window 0x205 0 $point
+            Wait-Frames $window 300
+            Click ($x+60) ($y+101)
+            Capture conditions
+            foreach ($field in @(@(197,'nvidia'),@(259,'H100'),@(321,'4'),@(383,'64GiB'))) {
+                Click 550 $field[0]
+                foreach ($ch in $field[1].ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            }
+            Capture filled
+            Click 700 430
+            Wait-Frames $window 400
+            $custom = (Alert-Command list).alerts[0]
+            $match = $custom.condition.matching
+            if ($match.vendor -ne 'nvidia' -or $match.model -ne 'H100' -or $match.min_count -ne 4 -or $match.min_memory_mib -ne 65536) { throw 'Missing custom alert conditions' }
+            $null = Alert-Command "remove $($custom.id)"
             Click 968 24
             Wait-Frames $window 400
             Click 80 258
@@ -474,7 +491,7 @@ function Test-Interaction($process) {
             Click 1035 248
             Capture canceled-by-id
             if ((Alert-Command list).alerts.Count) { throw 'Desktop did not cancel waiting alert' }
-            $added = Alert-Command 'add lab-01'
+            $added = Alert-Command 'add lab-01 --vendor nvidia --model H100 --min-count 4 --min-memory 64GiB'
             Wait-Frames $window 2500
             Capture triggered
             $completed = (Alert-Command list).alerts[0]

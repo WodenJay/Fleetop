@@ -64,7 +64,11 @@ pub struct Info {
 
 #[derive(Serialize, Deserialize)]
 enum AlertEdit {
-    Set { alias: String, armed: bool },
+    Set {
+        alias: String,
+        armed: bool,
+        condition: Condition,
+    },
     Remove(String),
 }
 
@@ -342,10 +346,19 @@ impl Client {
         )
     }
 
+    pub fn add_alert(&mut self, alias: &str, condition: Condition) -> io::Result<Option<Alert>> {
+        self.edit_alert(AlertEdit::Set {
+            alias: alias.to_owned(),
+            armed: true,
+            condition,
+        })
+    }
+
     pub fn set_alert(&mut self, alias: &str, armed: bool) -> io::Result<Option<Alert>> {
         self.edit_alert(AlertEdit::Set {
             alias: alias.to_owned(),
             armed,
+            condition: Condition::AnyFree,
         })
     }
 
