@@ -115,9 +115,8 @@ fn main() {
             });
             let path = UI_SMOKE
                 .get()
-                .cloned()
-                .or_else(dirs::config_dir)
-                .map(|dir| dir.join("Fleetop/layout.json"));
+                .map(|dir| dir.join("Fleetop/layout.json"))
+                .or_else(fleetop_core::settings::path);
             let layout = settings::Layout::open(path);
             if startup == Startup::Login && !autostart::allows_autostart(&layout) {
                 cx.quit();

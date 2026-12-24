@@ -111,6 +111,9 @@ impl<T> Sessions<T> {
         layout: &mut Layout,
         mut start: impl FnMut(&str) -> T,
     ) {
+        if layout.load_failed() {
+            return;
+        }
         self.tasks.retain(|alias, _| !layout.hidden.contains(alias));
         self.alerts
             .retain(|alias, _| self.tasks.contains_key(alias));

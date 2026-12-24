@@ -1,4 +1,3 @@
-mod config;
 pub mod terminal;
 #[cfg(windows)]
 mod windows;
@@ -14,14 +13,9 @@ use windows::{ChildStderr, ChildStdin, ChildStdout, config_output, spawn_monitor
 
 pub fn discover() -> Vec<String> {
     if let Some(root) = crate::UI_SMOKE.get() {
-        return config::aliases(Some(root), None);
+        return fleetop_core::inventory::aliases(Some(root), None);
     }
-    #[cfg(windows)]
-    let system =
-        std::env::var_os("ProgramData").map(|dir| std::path::PathBuf::from(dir).join("ssh"));
-    #[cfg(not(windows))]
-    let system = Some(std::path::PathBuf::from("/etc/ssh"));
-    config::aliases(std::env::home_dir().as_deref(), system.as_deref())
+    fleetop_core::inventory::discover()
 }
 
 fn command(alias: &str, resolve: bool) -> Command {

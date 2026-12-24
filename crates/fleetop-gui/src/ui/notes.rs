@@ -26,9 +26,9 @@ impl Fleetop {
                 .auto_grow(3, 9)
                 .submit_on_enter(true)
                 .placeholder("What's running here?");
-            if let Some(note) = self.layout.note(alias) {
-                state = state.default_value(note.text.clone());
-                let end = note.text.len();
+            if let Some(text) = self.layout.note_input(alias) {
+                let end = text.len();
+                state = state.default_value(text);
                 state.set_selected_range(end..end, cx);
             }
             state
@@ -68,11 +68,12 @@ impl Fleetop {
         if !self.layout.note_changed(alias, text) {
             return;
         }
-        self.motion.note_saved = Some((alias.into(), Instant::now()));
-        self.edit_preferences(
-            |layout| layout.set_note(alias, text, OffsetDateTime::now_utc().unix_timestamp()),
-            cx,
-        );
+        self.layout
+            .commit_note(alias, text, OffsetDateTime::now_utc().unix_timestamp());
+        if self.layout.error.is_none() {
+            self.motion.note_saved = Some((alias.into(), Instant::now()));
+        }
+        cx.notify();
     }
 
     pub(super) fn note_glow(&self) -> Option<(&str, f32)> {

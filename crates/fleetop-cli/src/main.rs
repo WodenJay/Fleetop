@@ -1,3 +1,7 @@
+mod hosts;
+mod output;
+
+use output::Error;
 use std::process::ExitCode;
 
 const HELP: &str = "Fleetop terminal client
@@ -5,11 +9,15 @@ const HELP: &str = "Fleetop terminal client
 Usage: fleetop [OPTIONS] [COMMAND]
 
 Commands:
+  hosts      List configured SSH aliases, including hidden servers
   help       Show this guide
 
 Global options:
   -h, --help     Show help
   -V, --version  Print the Fleetop version (use alone)
+      --json     Print command results as JSON
+      --wide     Show full table values without truncation
+      --no-color Disable terminal color (also set NO_COLOR)
 
 Run fleetop <command> --help for command details.";
 
@@ -24,29 +32,60 @@ Examples:
   fleetop help
   fleetop help --help";
 
+#[derive(Default)]
+struct Options {
+    json: bool,
+    wide: bool,
+    no_color: bool,
+    help: bool,
+}
+
+impl Options {
+    fn flag(&mut self, arg: &str) -> bool {
+        match arg {
+            "--json" => self.json = true,
+            "--wide" => self.wide = true,
+            "--no-color" => self.no_color = true,
+            "-h" | "--help" => self.help = true,
+            _ => return false,
+        }
+        true
+    }
+}
+
 fn main() -> ExitCode {
-    let mut help_command = false;
+    let mut options = Options::default();
     let mut version = false;
-    let mut help = false;
-    let mut errors = Vec::new();
+    let mut command = None;
+    let mut errors = vec![];
+    let mut args = vec![];
     for arg in std::env::args_os().skip(1) {
-        match arg.to_str() {
-            Some("--version" | "-V") => version = true,
-            Some("--help" | "-h") => help = true,
-            Some("help") if !help_command => help_command = true,
-            _ => errors.push(format!("Unexpected argument: {arg:?}")),
+        match arg.into_string() {
+            Ok(arg) if command.as_deref() == Some("hosts") => args.push(arg),
+            Ok(arg) if options.flag(&arg) => (),
+            Ok(arg) if matches!(arg.as_str(), "-V" | "--version") => version = true,
+            Ok(arg) if command.is_none() && !arg.starts_with('-') => command = Some(arg),
+            Ok(arg) => errors.push(Error::input(format!("Unexpected argument: {arg}"))),
+            Err(arg) => errors.push(Error::input(format!("Invalid argument: {arg:?}"))),
         }
     }
-    if (help || help_command) && version {
-        errors.push("Use help and --version separately.".into());
+    let command = command.as_deref().unwrap_or("");
+    if version
+        && (options.help || options.json || options.wide || options.no_color || !command.is_empty())
+    {
+        errors.push(Error::input("Use --version alone."));
+    }
+    match command {
+        "hosts" => return hosts::run(options, args, errors),
+        "" | "help" => (),
+        _ => errors.push(Error::input(format!("Unknown command: {command}"))),
     }
     if !errors.is_empty() {
-        eprintln!("{}\nRun fleetop --help for usage.", errors.join("\n"));
-        return ExitCode::from(2);
+        return output::failure(command, options.json, 2, &errors);
     }
     if version {
         println!("fleetop {}", fleetop_core::VERSION);
-    } else if help_command && help {
+    } else if command == "help" && options.help {
         println!("{HELP_COMMAND}");
     } else {
         println!("{HELP}");

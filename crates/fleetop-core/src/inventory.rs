@@ -4,6 +4,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub fn discover() -> Vec<String> {
+    #[cfg(windows)]
+    let system = std::env::var_os("ProgramData").map(|dir| PathBuf::from(dir).join("ssh"));
+    #[cfg(not(windows))]
+    let system = Some(PathBuf::from("/etc/ssh"));
+    aliases(std::env::home_dir().as_deref(), system.as_deref())
+}
+
 pub fn aliases(home: Option<&Path>, system: Option<&Path>) -> Vec<String> {
     let mut inventory = Inventory {
         home,

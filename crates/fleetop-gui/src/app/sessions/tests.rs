@@ -2,6 +2,18 @@ use super::*;
 use crate::app::{Totals, totals};
 
 #[test]
+fn invalid_settings_prevent_automatic_monitoring() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layout.json");
+    std::fs::write(&path, r#"{"hidden":false}"#).unwrap();
+    let mut layout = Layout::open(Some(path));
+    assert!(layout.error.is_some());
+    Sessions::<()>::default().sync(&["private".into()], &mut layout, |_| {
+        panic!("unexpected monitoring")
+    });
+}
+
+#[test]
 fn hiding_or_cancelling_only_disarms_that_host() {
     let mut sessions = Sessions::<()>::default();
     let mut layout = Layout::default();

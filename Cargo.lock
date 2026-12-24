@@ -1621,11 +1621,25 @@ name = "fleetop-cli"
 version = "0.8.0"
 dependencies = [
  "fleetop-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "terminal_size",
+ "time",
+ "unicode-width",
 ]
 
 [[package]]
 name = "fleetop-core"
 version = "0.8.0"
+dependencies = [
+ "dirs 6.0.0",
+ "glob",
+ "serde",
+ "serde_json",
+ "shlex",
+ "tempfile",
+]
 
 [[package]]
 name = "fleetop-gui"
@@ -1639,7 +1653,6 @@ dependencies = [
  "dirs 6.0.0",
  "fleetop-core",
  "futures-lite",
- "glob",
  "global-hotkey",
  "gpui-kit",
  "image",
@@ -6726,6 +6739,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "terminal_size"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+dependencies = [
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6792,6 +6815,7 @@ dependencies = [
  "powerfmt",
  "serde_core",
  "time-core",
+ "time-macros",
 ]
 
 [[package]]
@@ -6799,6 +6823,16 @@ name = "time-core"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
+
+[[package]]
+name = "time-macros"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
+dependencies = [
+ "num-conv",
+ "time-core",
+]
 
 [[package]]
 name = "tiny-keccak"

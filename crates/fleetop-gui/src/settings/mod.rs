@@ -3,16 +3,16 @@ pub use ignored::IgnoreRule;
 pub(crate) mod window;
 
 use crate::model::Snapshot;
+use fleetop_core::settings::{self, Organization};
+pub use fleetop_core::settings::{PINNED, UNREACHABLE};
 use gpui_kit::{Bounds, Pixels, Point, Size};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use std::fs;
 use std::{
     collections::{HashMap, HashSet},
-    fs, io,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
-
-pub const PINNED: &str = "Pinned";
-pub const UNREACHABLE: &str = "Unreachable";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -114,12 +114,6 @@ impl Terminal {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-pub struct Note {
-    pub text: String,
-    pub updated: i64,
-}
-
 pub struct Section {
     pub name: String,
     pub collapsed: bool,
@@ -130,9 +124,11 @@ pub struct Section {
 #[serde(default)]
 pub struct Layout {
     #[serde(skip)]
-    path: Option<PathBuf>,
+    file: Option<settings::SettingsFile>,
     #[serde(skip)]
     pub error: Option<String>,
+    #[serde(skip)]
+    drafts: HashMap<String, String>,
     pub theme: Appearance,
     pub alert_sound: AlertSound,
     pub close: CloseAction,
@@ -148,27 +144,31 @@ pub struct Layout {
     tile_bounds: Option<Bounds<Pixels>>,
     tile_shrink: Option<Pixels>,
     pub terminal: Terminal,
-    groups: Vec<Group>,
-    pins: Vec<String>,
-    names: HashMap<String, String>,
-    notes: HashMap<String, Note>,
+    #[serde(flatten)]
+    organization: Organization,
     collapsed: HashSet<String>,
-    pub hidden: HashSet<String>,
     ignored: HashMap<String, Vec<IgnoreRule>>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Group {
-    name: String,
-    aliases: Vec<String>,
+impl std::ops::Deref for Layout {
+    type Target = Organization;
+    fn deref(&self) -> &Organization {
+        &self.organization
+    }
+}
+
+impl std::ops::DerefMut for Layout {
+    fn deref_mut(&mut self) -> &mut Organization {
+        &mut self.organization
+    }
 }
 
 impl Layout {
     pub fn open(path: Option<PathBuf>) -> Self {
         match path {
-            Some(path) => match Self::load(&path) {
-                Ok(mut layout) => {
-                    layout.path = Some(path);
+            Some(path) => match settings::SettingsFile::open::<Self>(&path) {
+                Ok((file, mut layout)) => {
+                    layout.file = Some(file);
                     return layout;
                 }
                 Err(e) => eprintln!("Cannot load settings from {}: {e}", path.display()),
@@ -177,72 +177,46 @@ impl Layout {
         };
         // Keep edits in memory without overwriting a file we couldn't read.
         Self {
-            error: Some("Could not load settings. Changes won't be saved.".into()),
+            error: Some("Cannot load settings. Monitoring and saving are disabled. Repair layout.json and restart Fleetop.".into()),
             ..Self::default()
         }
     }
 
-    fn load(path: &Path) -> io::Result<Self> {
-        match fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e),
-        }
+    pub fn load_failed(&self) -> bool {
+        self.file.is_none() && self.error.is_some()
     }
 
     pub fn save(&mut self) {
-        if let Some(path) = &self.path {
-            self.error = self.write(path).err().map(|e| {
-                eprintln!("Cannot save settings to {}: {e}", path.display());
-                "Could not save settings. Check folder permissions and free space.".into()
-            });
+        if let Some(mut file) = self.file.take() {
+            self.error = file
+                .save(self)
+                .err()
+                .map(|e| format!("Could not save settings: {e}"));
+            self.file = Some(file);
         }
     }
 
-    fn write(&self, path: &Path) -> io::Result<()> {
-        let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        fs::create_dir_all(dir)?;
-        let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer_pretty(&mut file, self)?;
-        file.persist(path)?;
-        Ok(())
-    }
-
-    pub fn display_name<'a>(&'a self, alias: &'a str) -> &'a str {
-        self.names.get(alias).map_or(alias, String::as_str)
-    }
-
-    pub fn note(&self, alias: &str) -> Option<&Note> {
-        self.notes.get(alias)
-    }
-
-    pub fn note_changed(&self, alias: &str, text: &str) -> bool {
-        match self.note(alias) {
-            Some(note) => note.text != text,
-            None => !text.trim().is_empty(),
+    pub fn commit(&mut self, edit: impl FnOnce(&mut Self)) {
+        let previous = self.organization.clone();
+        edit(self);
+        self.save();
+        if self.error.is_some() {
+            self.organization = previous;
         }
     }
 
-    pub fn set_note(&mut self, alias: &str, text: &str, updated: i64) {
-        if text.trim().is_empty() {
-            self.notes.remove(alias);
-        } else if self.note_changed(alias, text) {
-            self.notes.insert(
-                alias.into(),
-                Note {
-                    text: text.into(),
-                    updated,
-                },
-            );
-        }
+    pub fn note_input(&mut self, alias: &str) -> Option<String> {
+        self.drafts
+            .remove(alias)
+            .or_else(|| self.note(alias).map(|n| n.text.clone()))
     }
 
-    pub fn rename(&mut self, alias: &str, name: &str) {
-        let name = name.trim();
-        if name.is_empty() || name == alias {
-            self.names.remove(alias);
+    pub fn commit_note(&mut self, alias: &str, text: &str, updated: i64) {
+        self.commit(|layout| layout.set_note(alias, text, updated));
+        if self.error.is_some() {
+            self.drafts.insert(alias.into(), text.into());
         } else {
-            self.names.insert(alias.into(), name.into());
+            self.drafts.remove(alias);
         }
     }
 
@@ -252,89 +226,11 @@ impl Layout {
         }
     }
 
-    pub fn pinned(&self, alias: &str) -> bool {
-        self.pins.iter().any(|a| a == alias)
-    }
-
-    pub fn groups(&self) -> impl Iterator<Item = &str> {
-        self.groups.iter().map(|g| g.name.as_str())
-    }
-
-    pub fn unpin(&mut self, alias: &str) {
-        self.pins.retain(|a| a != alias);
-    }
-
-    /// Insert before the next visible card in the drag preview.
-    // `place` takes a slot in the original order, including hidden/offline aliases.
-    pub fn place_before(&mut self, alias: &str, group: &str, before: Option<&str>) {
-        let order = if group == PINNED {
-            Some(&self.pins)
-        } else {
-            self.groups
-                .iter()
-                .find(|g| g.name == group)
-                .map(|g| &g.aliases)
-        };
-        let mut target = before;
-        if let (Some(order), Some(next)) = (order, before)
-            && let Some(i) = order.iter().position(|a| a == next)
-            && order[..i].iter().any(|a| a == alias)
-        {
-            target = Some(&order[i - 1]);
-        }
-        if target == Some(alias) && group != PINNED && group != UNREACHABLE && !group.is_empty() {
-            self.unpin(alias);
-        } else {
-            self.place(alias, group, target.map(str::to_owned).as_deref());
-        }
-    }
-
-    /// Drop onto a card's original slot, or append on a section header.
-    pub fn place(&mut self, alias: &str, group: &str, target: Option<&str>) {
-        if target == Some(alias) || group == UNREACHABLE || group.is_empty() {
-            return;
-        }
-        let order = if group == PINNED {
-            // Pins are a separate order: the original group keeps the host's slot.
-            &mut self.pins
-        } else {
-            self.unpin(alias);
-            for g in &mut self.groups {
-                if g.name != group {
-                    g.aliases.retain(|a| a != alias);
-                }
-            }
-            let index = self
-                .groups
-                .iter()
-                .position(|g| g.name == group)
-                .unwrap_or_else(|| {
-                    self.groups.push(Group {
-                        name: group.into(),
-                        aliases: Vec::new(),
-                    });
-                    self.groups.len() - 1
-                });
-            &mut self.groups[index].aliases
-        };
-        let slot = order.iter().position(|a| Some(a.as_str()) == target);
-        order.retain(|a| a != alias);
-        order.insert(slot.unwrap_or(order.len()), alias.into());
-    }
-
     pub fn regroup(&mut self, hosts: Vec<Snapshot>) -> Vec<Section> {
-        if self.groups.is_empty() {
-            self.groups.push(Group {
-                name: "Hosts".into(),
-                aliases: vec![],
-            });
-        }
+        self.register(hosts.iter().map(|host| host.alias.as_str()));
         let mut available = HashMap::new();
         let mut offline = vec![];
         for host in hosts {
-            if !self.groups.iter().any(|g| g.aliases.contains(&host.alias)) {
-                self.groups[0].aliases.push(host.alias.clone());
-            }
             if host.failure.is_some() {
                 offline.push(host);
             } else {
@@ -352,10 +248,10 @@ impl Layout {
                 .filter_map(|alias| available.remove(alias))
                 .collect()
         };
-        let mut sections = vec![section(PINNED, take(&self.pins))];
-        for group in &self.groups {
-            sections.push(section(&group.name, take(&group.aliases)));
-        }
+        let mut sections: Vec<_> = self
+            .orders()
+            .map(|(name, aliases)| section(name, take(aliases)))
+            .collect();
         if !offline.is_empty() {
             sections.push(section(UNREACHABLE, offline));
         }
@@ -461,12 +357,30 @@ args 42 1 {args}
         fs::write(&path, b"{broken").unwrap();
         let mut layout = Layout::open(Some(path.clone()));
         let error = layout.error.clone().unwrap();
-        assert_eq!(error, "Could not load settings. Changes won't be saved.");
+        assert!(error.contains("Cannot load settings"));
         layout.rename("lab", "Training");
         layout.save();
         assert_eq!(layout.display_name("lab"), "Training");
         assert_eq!(layout.error, Some(error));
         assert_eq!(fs::read(path).unwrap(), b"{broken");
+    }
+
+    #[test]
+    fn failed_unhide_keeps_the_committed_exclusion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        fs::write(&path, r#"{"hidden":["private"]}"#).unwrap();
+        let mut layout = Layout::open(Some(path.clone()));
+        fs::write(&path, "{broken").unwrap();
+        layout.commit(|draft| {
+            draft.hidden.remove("private");
+        });
+        assert!(layout.error.is_some());
+        assert!(layout.hidden.contains("private"));
+        layout.commit_note("private", "pending", 100);
+        assert!(layout.note("private").is_none());
+        assert_eq!(layout.note_input("private").as_deref(), Some("pending"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
     }
 
     #[test]
@@ -477,9 +391,12 @@ args 42 1 {args}
         fs::create_dir(&path).unwrap();
         layout.rename("lab", "Training");
         layout.save();
-        assert_eq!(
-            layout.error.as_deref(),
-            Some("Could not save settings. Check folder permissions and free space.")
+        assert!(
+            layout
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Could not save settings")
         );
         fs::remove_dir(&path).unwrap();
         layout.save();

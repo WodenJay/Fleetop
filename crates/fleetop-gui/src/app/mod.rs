@@ -202,10 +202,9 @@ impl Fleetop {
 
     /// Preferences, notes and display names don't change session membership or grouping.
     pub fn edit_preferences(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
-        edit(&mut self.layout);
+        self.layout.commit(edit);
         self.sync_hotkey();
         self.peek.configure();
-        self.layout.save();
         cx.notify();
     }
 
@@ -224,9 +223,10 @@ impl Fleetop {
     }
 
     pub fn edit_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
-        edit(&mut self.layout);
-        self.sync_visibility(cx);
-        self.layout.save();
+        self.layout.commit(edit);
+        if self.layout.error.is_none() {
+            self.sync_visibility(cx);
+        }
         cx.notify();
     }
 }

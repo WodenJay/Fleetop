@@ -15,3 +15,11 @@ workspace = true
 
 [dependencies]
 fleetop-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+terminal_size = "0.4"
+unicode-width = "0.2"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+
+[dev-dependencies]
+tempfile = "3"
