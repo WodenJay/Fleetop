@@ -40,24 +40,24 @@ fi
 printf '%s\n' "$inventory" '@fleetop:process'
 # XML includes graphics as well as compute jobs. Use enumeration order only
 # when the UUID is absent; minor_number is a device node, not the GPU index.
-if xml=$(nvidia-smi -q -x); then
-    printf '%s\n' "$xml" | awk -F '[<>]' '
-        BEGIN { ordinal = -1 }
-        $2 ~ /^gpu id=/ { gpu = ++ordinal; visible = 0 }
-        $2 == "uuid" && $3 ~ /^GPU-/ { gpu = $3 }
-        $2 == "processes" { visible = ($3 ~ /^[[:space:]]*$/) }
-        $2 == "process_info" { pid = ""; mib = "-" }
-        $2 == "pid" && $3 ~ /^[0-9]+$/ { pid = $3 }
-        $2 == "used_memory" && $3 ~ /^[0-9]+ MiB$/ { mib = $3 + 0 }
-        $2 == "/process_info" {
-            if (pid) print "job", gpu, pid, mib
-            else visible = 0
-        }
-        $2 == "/processes" && visible { print "gpu", gpu }
-    '
-else
-    printf '%s\n' 'query-failed'
-fi
+# A failed query can still identify occupants. Invalidate empty results only.
+xml=$(nvidia-smi -q -x) || printf '%s\n' 'query-failed'
+printf '%s\n' "$xml" | awk -F '[<>]' '
+    BEGIN { ordinal = -1 }
+    $2 ~ /^gpu id=/ { gpu = ++ordinal; visible = 0 }
+    $2 == "uuid" && $3 ~ /^GPU-/ { gpu = $3 }
+    $2 == "processes" { visible = ($3 ~ /^[[:space:]]*$/) }
+    $2 == "process_info" { pending = 1; pid = ""; mib = "-" }
+    $2 == "pid" && $3 ~ /^[0-9]+$/ { pid = $3 }
+    $2 == "used_memory" && $3 ~ /^[0-9]+ MiB$/ { mib = $3 + 0 }
+    $2 == "/process_info" {
+        if (pending && pid) print "job", gpu, pid, mib
+        else print "query-failed"
+        pending = 0
+    }
+    $2 == "/processes" && visible { print "gpu", gpu; visible = 0 }
+    END { if (ordinal < 0 || pending || visible) print "query-failed" }
+'
 printf '%s\n' '@fleetop:conditions'
 nvidia-smi --query-gpu=index,temperature.gpu,power.draw,power.limit,fan.speed,clocks.current.sm,clocks.current.memory --format=csv,noheader,nounits || :
 NVIDIA
