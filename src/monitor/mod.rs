@@ -1,6 +1,8 @@
 mod gpu;
 mod process;
 mod system;
+#[cfg(all(test, target_os = "linux"))]
+mod tpu_tests;
 
 use crate::{
     model::{Snapshot, Vendor},
@@ -54,6 +56,10 @@ pub fn failure_message(error: &io::Error) -> &'static str {
     }
 }
 
+fn collector() -> String {
+    include_str!("sample.sh").replace("# tpu source", include_str!("tpu.sh"))
+}
+
 pub async fn run(alias: String, updates: Sender<Snapshot>) -> io::Result<()> {
     if let Some(root) = crate::UI_SMOKE.get() {
         let sample = std::fs::read(root.join(format!("{alias}.sample")))?;
@@ -62,7 +68,7 @@ pub async fn run(alias: String, updates: Sender<Snapshot>) -> io::Result<()> {
         updates.closed().await;
         return Ok(());
     }
-    ssh::run(&alias, include_str!("sample.sh"), async |user, output| {
+    ssh::run(&alias, &collector(), async |user, output| {
         stream(&alias, &user, output, updates).await
     })
     .await
@@ -218,7 +224,7 @@ esac
         .unwrap();
         fs::set_permissions(smi, fs::Permissions::from_mode(0o755)).unwrap();
         let pid = std::process::id();
-        let script = include_str!("sample.sh").replace(
+        let script = collector().replace(
             "    # Additional sources",
             r#"
     collect amd <<'AMD'

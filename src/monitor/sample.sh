@@ -62,6 +62,7 @@ printf '%s\n' '@fleetop:conditions'
 nvidia-smi --query-gpu=index,temperature.gpu,power.draw,power.limit,fan.speed,clocks.current.sm,clocks.current.memory --format=csv,noheader,nounits || :
 NVIDIA
     fi
+    # tpu source
     # Additional sources
 }
 
