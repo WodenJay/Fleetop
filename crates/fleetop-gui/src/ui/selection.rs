@@ -1,8 +1,9 @@
 use crate::{app::Fleetop, settings::Layout};
 use gpui_kit::{
     component::{
-        Icon, IconName, Sizable,
+        Icon, IconName, Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        notification::Notification,
     },
     prelude::*,
     *,
@@ -144,6 +145,27 @@ impl Fleetop {
                 div()
                     .text_color(rgb(p.secondary))
                     .child(format!("{} selected", self.selection.len())),
+            )
+            .child(
+                Button::new("alert-selection")
+                    .small()
+                    .icon(Icon::new(IconName::Bell).size(dp(14.)))
+                    .tooltip("Notify once when a device frees on any selected host")
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        let targets = app.selection.aliases.iter().cloned().collect();
+                        let result = fleetop_core::daemon::Client::connect().and_then(|client| {
+                            client
+                                .ok_or_else(|| std::io::Error::other("Fleetop is disconnected."))?
+                                .set_fixed_alert(targets, true)
+                        });
+                        let message = match result {
+                            Ok(_) => Notification::success(
+                                "Availability alert set. Manage it in Settings → Alerts.",
+                            ),
+                            Err(error) => Notification::error(error.to_string()),
+                        };
+                        window.push_notification(message, cx);
+                    })),
             )
             .child(
                 Button::new("copy-available-gpus")

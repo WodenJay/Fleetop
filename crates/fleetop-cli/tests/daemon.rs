@@ -47,7 +47,7 @@ fn alert_help_and_invalid_targets_do_not_start_monitoring() {
         assert!(help.status.success());
         assert!(String::from_utf8(help.stdout).unwrap().contains("--json"));
     }
-    let errors = fleet.json(&["alert", "add", "secret", "--bad", "extra"], 2);
+    let errors = fleet.json(&["alert", "add", "train", "secret", "--bad", "extra"], 2);
     assert_eq!(errors["errors"].as_array().unwrap().len(), 3);
     let invalid = fleet.json(
         &[
@@ -79,6 +79,48 @@ fn alert_help_and_invalid_targets_do_not_start_monitoring() {
         false
     );
     assert_eq!(fleet.sessions("secret"), 0);
+}
+
+#[test]
+fn fixed_alert_keeps_one_id_through_reorganization_and_hiding() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train eval spare", "{}");
+    let add = fleet.json(&["alert", "add", "train", "eval", "train"], 0);
+    let id = add["data"]["id"].as_str().unwrap();
+    assert_eq!(
+        fleet.json(&["alert", "add", "eval", "train"], 0)["data"]["id"],
+        id
+    );
+    fleet.json(&["group", "create", "Lab"], 0);
+    fleet.json(&["group", "move", "Lab", "train", "spare"], 0);
+    fleet.json(&["daemon", "restart"], 0);
+    let mut desktop = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    assert!(
+        desktop
+            .set_fixed_alert(vec!["train".into(), "missing".into()], true)
+            .is_err()
+    );
+    let mut feed = desktop.dashboard();
+    let alerts = feed.next_frame().unwrap().alerts;
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].id, id);
+    assert_eq!(alerts[0].targets, ["eval", "train"]);
+    fleet.json(&["hide", "eval"], 0);
+    fleet.json(&["unhide", "eval"], 0);
+    let remaining = feed.next_frame().unwrap().alerts;
+    assert_eq!(remaining[0].id, id);
+    assert_eq!(remaining[0].targets, ["train"]);
+    fleet.json(&["hide", "train"], 0);
+    fleet.json(&["unhide", "train"], 0);
+    assert!(feed.next_frame().unwrap().alerts.is_empty());
+    let joint = desktop
+        .set_fixed_alert(vec!["train".into(), "eval".into()], true)
+        .unwrap()
+        .unwrap();
+    fleet.json(&["alert", "remove", &joint.id], 0);
+    assert!(desktop.dashboard().next_frame().unwrap().alerts.is_empty());
 }
 
 #[test]
@@ -132,6 +174,61 @@ fn simple_reminder_and_vendor_conditions_confirm_independently() {
     assert_eq!(alerts[0].id, amd["data"]["id"]);
     assert!(alerts[0].triggered.is_none());
     assert!(alerts[1].triggered.is_some());
+}
+
+#[test]
+fn joint_alert_requires_consecutive_evidence_on_one_server_and_delivers_once() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train eval", r#"{"alert_sound":"glass"}"#);
+    let added = fleet.json(&["alert", "add", "train", "eval"], 0);
+    let connect = || {
+        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+            .unwrap()
+            .unwrap()
+    };
+    {
+        let mut desktop = connect();
+        let mut feed = desktop.dashboard();
+        feed.next_frame().unwrap();
+        for (alias, free) in [
+            ("train", true),
+            ("eval", false),
+            ("train", false),
+            ("eval", true),
+            ("train", true),
+        ] {
+            if free {
+                fleet.sample(alias, 1024);
+            } else {
+                fleet.frame(alias, "@fleetop:gpu\n0,H100,90,0,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\n@fleetop:end");
+            }
+            assert!(feed.next_frame().unwrap().alerts[0].triggered.is_none());
+        }
+    }
+    fleet.sample("train", 2048);
+    fleet.sample("eval", 2048);
+    fleet.wait_for("notifications");
+    let mut reopened = connect();
+    let mut feed = reopened.dashboard();
+    let mut frame = feed.next_frame().unwrap();
+    while frame
+        .hosts
+        .iter()
+        .any(|host| host.ram.total_mib != Some(2048))
+    {
+        frame = feed.next_frame().unwrap();
+    }
+    assert_eq!(frame.alerts.len(), 1);
+    assert_eq!(frame.alerts[0].id, added["data"]["id"]);
+    let winner = frame.alerts[0].triggered.as_ref().unwrap();
+    assert!(matches!(winner.alias.as_str(), "train" | "eval"));
+    assert!(!winner.at.is_empty());
+    assert_eq!(winner.devices.len(), 1);
+    assert_eq!(winner.devices[0].id, "0");
+    assert_eq!(
+        std::fs::read_to_string(fleet.0.path().join("notifications")).unwrap(),
+        format!("{} Glass\n", winner.alias)
+    );
 }
 
 #[test]

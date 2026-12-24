@@ -361,7 +361,7 @@ fn custom_alert(alias: String, window: &mut Window, cx: &mut Context<Fleetop>) {
                     Client::connect()
                         .map_err(|e| e.to_string())?
                         .ok_or("Fleetop is disconnected.")?
-                        .add_alert(&alias, Condition::from_filter(filter))
+                        .add_alert(vec![alias.clone()], Condition::from_filter(filter))
                         .map_err(|e| e.to_string())?;
                     Ok(())
                 };

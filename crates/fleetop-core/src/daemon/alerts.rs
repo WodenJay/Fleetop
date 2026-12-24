@@ -119,13 +119,13 @@ impl Trigger {
 }
 
 impl Alert {
-    pub(super) fn new(alias: String, condition: Condition) -> std::io::Result<Self> {
+    pub(super) fn new(targets: Vec<String>, condition: Condition) -> std::io::Result<Self> {
         use ring::rand::{SystemRandom, generate};
         let bytes = generate(&SystemRandom::new())
             .map_err(|_| std::io::Error::other("Cannot assign alert ID"))?;
         Ok(Self {
             id: format!("{:032x}", u128::from_be_bytes(bytes.expose())),
-            targets: vec![alias],
+            targets,
             condition,
             triggered: None,
         })

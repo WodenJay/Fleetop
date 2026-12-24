@@ -14,9 +14,9 @@ fn help(action: &str) {
             "list --json",
         ),
         "add" => (
-            "Register a one-time alert for one visible SSH alias. Starts monitoring if needed.\nReturns immediately. Two consecutive live samples meeting the conditions trigger it.\nRepeating the request returns the same waiting alert. Closing Fleetop clients keeps it active.\nUse fleetop free for current availability or fleetop free --watch for live updates.",
-            "add <ALIAS> [OPTIONS]\n\nConditions (all must match):\n  --vendor NAME     nvidia, amd, ascend or tpu\n  --model TEXT      Model substring, ignoring case\n  --min-count N     Minimum free devices on one server from one vendor (positive integer, default 1)\n  --min-memory SIZE Minimum remaining per device (positive integer in MiB or GiB; 1 GiB = 1024 MiB). Unknown capacity cannot qualify with this option.",
-            "add train --vendor nvidia --model H100 --min-count 4 --min-memory 64GiB",
+            "Register one alert for a fixed set of visible SSH aliases. Starts monitoring if needed.\nReturns immediately. The first server meeting all conditions in two consecutive live samples wins.\nHiding a server removes it from the set. Hiding the last server cancels the alert.\nRepeating the request returns the same waiting alert. Closing Fleetop clients keeps it active.\nUse fleetop free for current availability or fleetop free --watch for live updates.",
+            "add <ALIAS>... [OPTIONS]\n\nConditions (all must match):\n  --vendor NAME     nvidia, amd, ascend or tpu\n  --model TEXT      Model substring, ignoring case\n  --min-count N     Minimum free devices on one server from one vendor (positive integer, default 1)\n  --min-memory SIZE Minimum remaining per device (positive integer in MiB or GiB; 1 GiB = 1024 MiB). Unknown capacity cannot qualify with this option.",
+            "add train eval --vendor nvidia --model H100 --min-count 4 --min-memory 64GiB",
         ),
         "remove" => (
             "Cancel a waiting alert or delete a triggered record. Use the full ID from alert list.\nDoes not start monitoring.",
@@ -24,8 +24,8 @@ fn help(action: &str) {
             "remove 9eb285ec21df42d1913874d8f03fd7c8",
         ),
         _ => (
-            "Manage availability alerts shared with the desktop.\n\nCommands:\n  list    Show waiting and triggered alerts\n  add     Register an alert for one server\n  remove  Cancel or delete an alert by ID",
-            "<COMMAND> [ALIAS|ID]",
+            "Manage availability alerts shared with the desktop.\n\nCommands:\n  list    Show waiting and triggered alerts\n  add     Register one alert for one or more servers\n  remove  Cancel or delete an alert by ID",
+            "<COMMAND> [ALIAS...|ID]",
             "add train",
         ),
     };
@@ -108,13 +108,15 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         help(action);
         return ExitCode::SUCCESS;
     }
-    for arg in values.iter().skip(if action == "list" { 1 } else { 2 }) {
-        errors.push(Error::input(format!("Unexpected argument: {arg}")));
+    if action != "add" {
+        for arg in values.iter().skip(if action == "list" { 1 } else { 2 }) {
+            errors.push(Error::input(format!("Unexpected argument: {arg}")));
+        }
     }
     let value = values.get(1);
     let failure = |e: io::Error| {
         let invalid = e.kind() == io::ErrorKind::InvalidInput;
-        let alias = if action == "add" {
+        let alias = if action == "add" && values.len() == 2 {
             value.cloned()
         } else {
             None
@@ -137,25 +139,27 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     match (action, value) {
         ("add", None) => errors.push(Error::input("Missing SSH alias.")),
         ("remove", None) => errors.push(Error::input("Missing alert ID.")),
-        ("add", Some(alias)) => {
+        ("add", Some(_)) => {
             let (aliases, settings) = match Client::inventory() {
                 Ok(current) => current,
                 Err(e) => return failure(e),
             };
-            if !aliases.contains(alias) {
-                errors.push(Error {
-                    code: "unknown_alias",
-                    alias: Some(alias.clone()),
-                    ..Error::input(format!("Unknown SSH alias: {alias}"))
-                });
-            } else if settings.hidden.contains(alias) {
-                errors.push(Error {
-                    code: "hidden_alias",
-                    alias: Some(alias.clone()),
-                    ..Error::input(format!(
-                        "Hidden server: {alias}. Run fleetop unhide {alias} first."
-                    ))
-                });
+            for alias in &values[1..] {
+                if !aliases.contains(alias) {
+                    errors.push(Error {
+                        code: "unknown_alias",
+                        alias: Some(alias.clone()),
+                        ..Error::input(format!("Unknown SSH alias: {alias}"))
+                    });
+                } else if settings.hidden.contains(alias) {
+                    errors.push(Error {
+                        code: "hidden_alias",
+                        alias: Some(alias.clone()),
+                        ..Error::input(format!(
+                            "Hidden server: {alias}. Run fleetop unhide {alias} first."
+                        ))
+                    });
+                }
             }
         }
         _ => (),
@@ -164,9 +168,12 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         return output::failure(command, options.json, 2, &errors);
     }
     match (action, value) {
-        ("add", Some(alias)) => {
+        ("add", Some(_)) => {
             let alert = match Client::start().and_then(|mut client| {
-                client.add_alert(alias, fleetop_core::daemon::Condition::from_filter(filter))
+                client.add_alert(
+                    values[1..].to_vec(),
+                    fleetop_core::daemon::Condition::from_filter(filter),
+                )
             }) {
                 Ok(Some(alert)) => alert,
                 Ok(None) => return failure(io::Error::other("Missing alert record.")),

@@ -660,32 +660,38 @@ impl Live {
         match edit {
             super::AlertEdit::Remove(id) => next.remove_alert(&id)?,
             super::AlertEdit::Set {
-                alias,
+                mut targets,
                 armed,
                 condition,
             } => {
-                if !r.sources.aliases.contains(&alias)
-                    || next.settings.organization.hidden.contains(&alias)
+                targets.sort_unstable();
+                targets.dedup();
+                if targets.is_empty()
+                    || targets.iter().any(|alias| {
+                        !r.sources.aliases.contains(alias)
+                            || next.settings.organization.hidden.contains(alias)
+                    })
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "Choose a visible host. Unhide hidden hosts first.",
                     ));
                 }
-                let current = next.alerts.iter().find(|alert| {
+                let matches = |alert: &Alert| {
                     alert.triggered.is_none()
-                        && alert.targets == [alias.as_str()]
+                        && alert.targets == targets
                         && alert.condition == condition
-                });
+                };
+                let current = next.alerts.iter().find(|alert| matches(alert));
                 if current.is_some() == armed {
                     return Ok(current.cloned());
                 }
                 if armed {
-                    let alert = Alert::new(alias, condition)?;
+                    let alert = Alert::new(targets, condition)?;
                     next.alerts.push(alert.clone());
                     added = Some(alert);
                 } else {
-                    next.alerts.retain(|alert| !alert.armed(&alias));
+                    next.alerts.retain(|alert| !matches(alert));
                 }
             }
         }
