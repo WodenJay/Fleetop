@@ -120,10 +120,9 @@ for gpu, device in inventory.items():
     partitions[gpu] = int(part) if part.isdecimal() else None
     slots.setdefault(addresses[gpu].split(".")[0], []).append(gpu)
 
-# Reading partition registers can wake a GPU. Only probe ambiguous siblings
-# on older drivers that don't supply the partition IDs in `list`.
+# Probing can wake a GPU. Zero alone does not distinguish SPX from a primary partition.
 metadata = static
-if any(len(ids) > 1 and all(partitions[i] is None for i in ids) for ids in slots.values()):
+if any(len(ids) > 1 and not any(partitions[i] for i in ids) for ids in slots.values()):
     metadata = query("--showcomputepartition") if legacy else query("static", "--partition")
 
 groups = {}

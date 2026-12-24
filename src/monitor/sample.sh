@@ -44,22 +44,37 @@ printf '%s\n' "$inventory" '@fleetop:process'
 xml=$(nvidia-smi -q -x) || printf '%s\n' 'query-failed'
 printf '%s\n' "$xml" | awk -F '[<>]' '
     BEGIN { ordinal = -1 }
-    $2 ~ /^gpu id=/ { gpu = ++ordinal; visible = 0 }
-    $2 == "uuid" && $3 ~ /^GPU-/ { gpu = $3 }
-    $2 == "processes" { visible = ($3 ~ /^[[:space:]]*$/) }
-    $2 == "process_info" { pending = 1; pid = ""; mib = "-" }
-    $2 == "pid" && $3 ~ /^[0-9]+$/ { pid = $3 }
-    $2 == "used_memory" && $3 ~ /^[0-9]+ MiB$/ { mib = $3 + 0 }
-    $2 == "/process_info" {
-        if (pending && pid) print "job", gpu, pid, mib
-        else print "query-failed"
-        pending = 0
+    !inside && $2 ~ /^gpu id=/ { gpu = ++ordinal; next }
+    !inside && $2 == "uuid" && $3 ~ /^GPU-/ { gpu = $3; next }
+    /^[[:space:]]*<processes>[[:space:]]*$/ && !inside { inside = 1; next }
+    !inside || /^[[:space:]]*$/ { next }
+    /^[[:space:]]*<process_info>[[:space:]]*$/ && !pending {
+        pending = 1; pid = ""; mib = "-"; next
     }
-    $2 == "/processes" && visible { print "gpu", gpu; visible = 0 }
-    END { if (ordinal < 0 || pending || visible) print "query-failed" }
+    pending && $2 == "pid" && $3 ~ /^[0-9]+$/ { pid = $3; next }
+    pending && $2 == "used_memory" {
+        if ($3 ~ /^[0-9]+ MiB$/) mib = $3 + 0
+        next
+    }
+    pending && $2 ~ /^(type|process_name|gpu_instance_id|compute_instance_id|protected_memory)$/ { next }
+    /^[[:space:]]*<\/process_info>[[:space:]]*$/ && pending {
+        if (pid) print "job", gpu, pid, mib
+        else failed = 1
+        pending = 0; next
+    }
+    /^[[:space:]]*<\/processes>[[:space:]]*$/ && !pending {
+        if (!failed) print "gpu", gpu
+        inside = 0; lists++; next
+    }
+    { failed = 1 }
+    END { if (ordinal < 0 || lists != ordinal + 1 || inside || failed) print "query-failed" }
 '
 printf '%s\n' '@fleetop:conditions'
-nvidia-smi --query-gpu=index,temperature.gpu,power.draw,power.limit,fan.speed,clocks.current.sm,clocks.current.memory --format=csv,noheader,nounits || :
+if conditions=$(nvidia-smi --query-gpu=index,temperature.gpu,power.draw,power.limit,fan.speed,clocks.current.sm,clocks.current.memory --format=csv,noheader,nounits); then
+    printf '%s\n' "$conditions"
+else
+    printf '%s\n' 'query-failed'
+fi
 NVIDIA
     fi
     # amd source

@@ -174,7 +174,13 @@ async fn read_frames(
             }
             _ if section == Section::Conditions => {
                 if let Some(host) = &mut frame {
-                    gpu::conditions(&mut host.gpus, inventory.vendor, &line);
+                    if line == "query-failed" {
+                        if !host.vendor_errors.contains(&inventory.vendor) {
+                            host.vendor_errors.push(inventory.vendor);
+                        }
+                    } else {
+                        gpu::conditions(&mut host.gpus, inventory.vendor, &line);
+                    }
                 }
             }
             _ if section == Section::System => {
@@ -300,6 +306,51 @@ ASCEND
         assert_eq!(host.free_gpus(), 1);
         assert_eq!(host.gpus[3].index, "0:0");
         assert_eq!(host.gpus[2].utilization_history.len(), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn denied_process_blocks_keep_visible_jobs_but_cannot_confirm_absence() {
+        let nvidia = r#"case "$1" in
+--query-gpu=index,name,*) printf '0,T4,0,0,100\n1,T4,0,0,100\n' ;;
+-q) cat <<EOF
+<gpu id='0'>
+<processes>
+<process_info>
+<pid>$JOB_PID</pid>
+</process_info>
+</processes>
+</gpu>
+<gpu id='1'>
+<processes>
+Insufficient Permissions
+</processes>
+</gpu>
+EOF
+;;
+esac"#;
+        let host = sample_tools(&collector(), &[("nvidia-smi", Some(nvidia))], 1)
+            .pop()
+            .unwrap();
+        assert_eq!(host.free_gpus(), 0);
+        assert_eq!(host.gpus_in_use(), 1);
+        assert_eq!(host.vendor_errors, [Vendor::Nvidia]);
+    }
+
+    #[test]
+    fn failed_hardware_query_does_not_discard_valid_process_coverage() {
+        let host = sample_frame(
+            b"@fleetop:gpu
+0,T4,0,0,100
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:conditions
+query-failed
+@fleetop:end\n",
+        );
+        assert_eq!(host.free_gpus(), 1);
+        assert_eq!(host.vendor_errors, [Vendor::Nvidia]);
     }
 
     #[test]

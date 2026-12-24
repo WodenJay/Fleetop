@@ -64,6 +64,7 @@ fn rocm_links_jobs_across_partitions_and_dies_without_assigning_aggregate_vram()
 esac"#), None, 1).pop().unwrap();
     assert!(host.vendor_errors.is_empty());
     assert_eq!(host.gpus.len(), 2);
+    assert!(!host.gpus[0].processes_complete);
     assert_eq!(host.gpus[0].id.physical, "0000:23:00");
     assert_eq!(host.gpus[0].utilization, Some(12));
     assert_eq!(host.gpus_in_use(), 2);
@@ -176,9 +177,8 @@ esac"#,
 }
 
 #[test]
-fn older_inventory_without_partition_ids_uses_the_reported_partition_mode() {
-    let host = amd_sample(
-        r#"case "$1" in
+fn ambiguous_partition_ids_use_the_reported_partition_mode() {
+    let tool = r#"case "$1" in
 list) echo '[{"gpu":0,"bdf":"0000:0c:00.0"},{"gpu":1,"bdf":"0000:0c:00.1"}]' ;;
 static) case "$2" in
     --partition) echo '[{"gpu":0,"partition":{"accelerator_partition":"DPX"}}]' ;;
@@ -186,11 +186,16 @@ static) case "$2" in
     esac ;;
 metric) echo '[{"gpu":0,"usage":{"gfx_activity":0}},{"gpu":1,"usage":{"gfx_activity":60}}]' ;;
 process) echo '[{"gpu":0,"process_info":"Not Found"},{"gpu":1,"process_info":"Not Found"}]' ;;
-esac"#,
-    );
-    assert_eq!(host.gpus.len(), 1);
-    assert_eq!(host.gpus[0].model, "MI300A");
-    assert_eq!(host.gpus[0].utilization, Some(60));
+esac"#;
+    for inventory in [
+        tool.to_owned(),
+        tool.replace("00.0\"", "00.0\",\"partition_id\":0"),
+    ] {
+        let host = amd_sample(&inventory);
+        assert_eq!(host.gpus.len(), 1);
+        assert_eq!(host.gpus[0].model, "MI300A");
+        assert_eq!(host.gpus[0].utilization, Some(60));
+    }
 }
 
 #[test]
