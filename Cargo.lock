@@ -1647,6 +1647,7 @@ dependencies = [
  "futures-lite",
  "glob",
  "libc",
+ "notify-rust",
  "ring",
  "serde",
  "serde_json",

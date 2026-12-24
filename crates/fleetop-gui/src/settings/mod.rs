@@ -39,15 +39,7 @@ pub enum Appearance {
     FleetopDark,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AlertSound {
-    Chime,
-    Glass,
-    #[default]
-    #[serde(other)]
-    Marimba,
-}
+pub use fleetop_core::sounds::AlertSound;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

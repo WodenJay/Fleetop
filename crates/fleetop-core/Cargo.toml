@@ -17,6 +17,7 @@ async-process = "2"
 dirs = "6"
 futures-lite = "2"
 glob = "0.3"
+notify-rust = "4"
 ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,7 +27,7 @@ time = { version = "0.3", features = ["formatting", "serde"] }
 
 [target.'cfg(windows)'.dependencies]
 blocking = "1"
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

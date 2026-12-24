@@ -234,8 +234,14 @@ impl Change {
                 }
             }
             Self::Alert(armed) => {
-                app.sessions.set_alert(alias, *armed);
-                cx.notify();
+                let result = fleetop_core::daemon::Client::connect().and_then(|client| {
+                    client
+                        .ok_or_else(|| std::io::Error::other("Fleetop is disconnected."))?
+                        .set_alert(alias, *armed)
+                });
+                if let Err(error) = result {
+                    window.push_notification(Notification::error(error.to_string()), cx);
+                }
             }
             Self::Hide => {
                 app.edit_layout(

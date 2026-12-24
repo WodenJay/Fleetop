@@ -1,16 +1,15 @@
 use super::Fleetop;
 use crate::{
-    model::{Confirmation, Snapshot},
+    model::Snapshot,
     settings::{Layout, Section},
 };
-use fleetop_core::daemon::Client;
+use fleetop_core::daemon::{Alert, Client};
 use gpui_kit::Context;
-use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct Sessions {
     sections: Vec<Section>,
-    alerts: HashMap<String, Confirmation>,
+    alerts: Vec<Alert>,
     pub(crate) error: Option<String>,
 }
 
@@ -24,60 +23,7 @@ impl Sessions {
     }
 
     pub(crate) fn alert_armed(&self, alias: &str) -> bool {
-        self.alerts.contains_key(alias)
-    }
-
-    pub(crate) fn set_alert(&mut self, alias: &str, armed: bool) {
-        if armed {
-            self.alerts.entry(alias.into()).or_default();
-        } else {
-            self.alerts.remove(alias);
-        }
-    }
-
-    pub(super) fn armed_alerts(&self) -> Vec<String> {
-        let mut aliases: Vec<_> = self.alerts.keys().cloned().collect();
-        aliases.sort();
-        aliases
-    }
-
-    pub(super) fn resume_alerts(&mut self, aliases: Vec<String>) {
-        for alias in aliases {
-            if self.hosts().any(|host| host.alias == alias) {
-                self.set_alert(&alias, true);
-            }
-        }
-    }
-
-    pub(crate) fn reset_confirmation(&mut self, alias: &str) {
-        if let Some(alert) = self.alerts.get_mut(alias) {
-            *alert = Confirmation::default();
-        }
-    }
-
-    fn replace(&mut self, hosts: Vec<Snapshot>, layout: &mut Layout) -> bool {
-        let mut fired = false;
-        self.alerts.retain(|alias, alert| {
-            let Some(host) = hosts.iter().find(|h| &h.alias == alias) else {
-                return false;
-            };
-            // A preference edit or another server's sample can repeat this reading.
-            let previous = self
-                .sections
-                .iter()
-                .flat_map(|s| &s.hosts)
-                .find(|h| &h.alias == alias);
-            if host.live()
-                && previous.is_some_and(|old| old.live() && old.last_seen == host.last_seen)
-            {
-                return true;
-            }
-            let ready = alert.observe(Some(host));
-            fired |= ready;
-            !ready
-        });
-        self.sections = layout.regroup(hosts);
-        fired
+        self.alerts.iter().any(|alert| alert.armed(alias))
     }
 
     pub(super) fn regroup(&mut self, layout: &mut Layout) {
@@ -87,8 +33,6 @@ impl Sessions {
             .flat_map(|s| s.hosts)
             .filter(|host| !layout.hidden.contains(&host.alias))
             .collect();
-        self.alerts
-            .retain(|alias, _| !layout.hidden.contains(alias));
         self.sections = layout.regroup(hosts);
     }
 
@@ -99,7 +43,7 @@ impl Sessions {
 }
 
 impl Fleetop {
-    pub(super) fn subscribe(alerts: Vec<String>, cx: &mut Context<Self>) {
+    pub(super) fn subscribe(cx: &mut Context<Self>) {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let run = || -> std::io::Result<()> {
@@ -118,7 +62,6 @@ impl Fleetop {
             }
         });
         cx.spawn(async move |this, cx| {
-            let mut alerts = Some(alerts);
             while let Ok(result) = rx.recv().await {
                 if this
                     .update(cx, |app, cx| {
@@ -132,7 +75,6 @@ impl Fleetop {
                                             .get(alias)
                                             .map_or(&[][..], Vec::as_slice)
                                     {
-                                        app.sessions.reset_confirmation(alias);
                                         app.motion.invalidate(alias);
                                     }
                                 }
@@ -142,14 +84,8 @@ impl Fleetop {
                                 app.aliases = frame.aliases;
                                 app.motion.retain_visible(&app.layout);
                                 app.selection.retain_visible(&app.layout);
-                                if app.sessions.replace(frame.hosts, &mut app.layout)
-                                    && crate::UI_SMOKE.get().is_none()
-                                {
-                                    crate::sounds::play(app.layout.alert_sound);
-                                }
-                                if let Some(alerts) = alerts.take() {
-                                    app.sessions.resume_alerts(alerts);
-                                }
+                                app.sessions.alerts = frame.alerts;
+                                app.sessions.sections = app.layout.regroup(frame.hosts);
                             }
                             Err(error) => {
                                 app.sessions.error =

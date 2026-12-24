@@ -1,13 +1,16 @@
-use crate::settings::AlertSound;
+use serde::{Deserialize, Serialize};
 
-// All playback requests originate on the UI thread. A passing hover must
-// only silence previews, never an alert that just fired.
-thread_local! {
-    static PREVIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertSound {
+    Chime,
+    Glass,
+    #[default]
+    #[serde(other)]
+    Marimba,
 }
 
 pub fn play(sound: AlertSound) {
-    PREVIEW.set(false);
     let wav: &'static [u8] = match sound {
         AlertSound::Chime => include_bytes!("chime.wav"),
         AlertSound::Marimba => include_bytes!("marimba.wav"),
@@ -16,15 +19,8 @@ pub fn play(sound: AlertSound) {
     playback(Some(wav));
 }
 
-pub fn preview(sound: AlertSound) {
-    play(sound);
-    PREVIEW.set(true);
-}
-
 pub fn stop_preview() {
-    if PREVIEW.replace(false) {
-        playback(None);
-    }
+    playback(None);
 }
 
 #[cfg(windows)]

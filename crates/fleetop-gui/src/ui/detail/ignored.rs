@@ -55,9 +55,6 @@ pub(super) fn action(id: usize, rule: IgnoreRule, ignore: bool, cx: &Context<Fle
             let alias = &detail.alias;
             app.layout
                 .commit(|layout| layout.set_ignored(alias, &rule, ignore));
-            if app.layout.error.is_none() {
-                app.sessions.reset_confirmation(alias);
-            }
             if app.layout.ignored(alias).is_empty() {
                 detail.table.ignored = false;
             }

@@ -11,7 +11,6 @@ mod peek;
 #[cfg(windows)]
 use fleetop_core::process;
 mod settings;
-mod sounds;
 mod ssh;
 #[cfg(test)]
 mod test_support;

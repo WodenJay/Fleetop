@@ -35,20 +35,18 @@ impl Fleetop {
     fn install_update(&mut self, request: Restart, cx: &mut Context<Self>) {
         let settled = self.settled_in_background(cx);
         let attempt = self.updates.update(cx, |updates, cx| {
-            updates.begin_install(request, settled, || self.sessions.armed_alerts(), cx)
+            updates.begin_install(request, settled, cx)
         });
         let Some(attempt) = attempt else { return };
         cx.spawn(async move |this, cx| {
             let staged = cx.background_spawn(async move { attempt.prepare() }).await;
             let _ = this.update(cx, |app, cx| {
                 let settled = app.settled_in_background(cx);
-                let alerts = app.sessions.armed_alerts();
                 let outcome = app.updates.update(cx, |updates, cx| {
-                    updates.finish_install(staged, settled, alerts, cx)
+                    updates.finish_install(staged, settled, cx)
                 });
                 match outcome {
                     Outcome::Stay => {}
-                    Outcome::Retry => app.install_update(request, cx),
                     Outcome::Restart => {
                         app.finish_note(cx);
                         cx.quit();

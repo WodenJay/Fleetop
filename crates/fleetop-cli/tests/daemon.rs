@@ -2,6 +2,103 @@ mod support;
 use support::Fleet;
 
 #[test]
+fn alert_survives_restart_and_fires_once_without_clients() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", r#"{"alert_sound":"glass"}"#);
+    let connect = || {
+        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+            .unwrap()
+            .unwrap()
+    };
+    fleet.json(&["daemon", "start"], 0);
+    connect().set_alert("train", true).unwrap();
+    fleet.sample("train", 1024);
+    let first = connect().status(&[]).unwrap();
+    assert_eq!(
+        first.servers[0].last_sample_at,
+        connect().status(&[]).unwrap().servers[0].last_sample_at
+    );
+    let pending = connect().dashboard().next_frame().unwrap().alerts.remove(0);
+    assert!(pending.triggered.is_none());
+    connect().shutdown().unwrap();
+    fleet.json(&["status"], 0);
+    let mut client = connect();
+    let mut feed = client.dashboard();
+    assert!(feed.next_frame().unwrap().alerts[0].triggered.is_none());
+    fleet.frame(
+        "train",
+        "@fleetop:gpu\n0,H100,0,0,81920\n@fleetop:gpu-status 0\n@fleetop:end",
+    );
+    let incomplete = feed.next_frame().unwrap();
+    assert!(!incomplete.hosts[0].gpus[0].processes_complete);
+    fleet.sample("train", 2048);
+    assert!(feed.next_frame().unwrap().alerts[0].triggered.is_none());
+    drop(client);
+    fleet.frame("train", "@fleetop:gpu\n@fleetop:source amd\n7,MI250X,0,20,64000,-,die-a\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 7\n@fleetop:end");
+    fleet.wait_for("notifications");
+    let alerts = connect().dashboard().next_frame().unwrap().alerts;
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].id, pending.id);
+    let trigger = alerts[0].triggered.as_ref().unwrap();
+    assert_eq!(trigger.alias, "train");
+    assert!(!trigger.at.is_empty());
+    assert_eq!(trigger.devices.len(), 1);
+    assert_eq!(trigger.devices[0].vendor, fleetop_core::model::Vendor::Amd);
+    assert_eq!(trigger.devices[0].id, "7");
+    connect().shutdown().unwrap();
+    fleet.json(&["status"], 0);
+    fleet.sample("train", 4096);
+    fleet.wait_for("train-4096");
+    assert_eq!(connect().dashboard().next_frame().unwrap().alerts, alerts);
+    assert_eq!(
+        std::fs::read_to_string(fleet.0.path().join("notifications"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["train Glass"]
+    );
+}
+
+#[test]
+fn layout_writes_preserve_alerts_but_hiding_cancels_them_even_offline() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    let connect = || {
+        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+            .unwrap()
+            .unwrap()
+    };
+    fleet.json(&["daemon", "start"], 0);
+    let mut client = connect();
+    client.set_alert("train", true).unwrap();
+    let layout = serde_json::json!({"alerts":[],"theme":"dark"});
+    let revision = client.dashboard().next_frame().unwrap().settings_revision;
+    client.commit_layout(revision, &layout).unwrap();
+    client.save_preferences(&layout).unwrap();
+    assert!(client.dashboard().next_frame().unwrap().alerts[0].armed("train"));
+    client.set_alert("train", false).unwrap();
+    assert!(client.dashboard().next_frame().unwrap().alerts.is_empty());
+    for offline in [false, true] {
+        connect().set_alert("train", true).unwrap();
+        if offline {
+            connect().shutdown().unwrap();
+        }
+        fleet.json(&["hide", "train"], 0);
+        fleet.json(&["daemon", "start"], 0);
+        assert!(connect().set_alert("train", true).is_err());
+        fleet.json(&["unhide", "train"], 0);
+        assert!(
+            connect()
+                .dashboard()
+                .next_frame()
+                .unwrap()
+                .alerts
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn visibility_batches_are_atomic_before_monitoring_and_shared_with_the_dashboard() {
     let fleet = Fleet::new();
     fleet.configure("Host train eval", r#"{"names":{"train":"Lab"},"pins":["train"],"notes":{"train":{"text":"keep","updated":1}}}"#);
@@ -268,6 +365,32 @@ fn shared_edits_wake_the_dashboard_and_survive_stale_preferences() {
     fleet.wait_for("eval-2048");
     assert_eq!(fleet.sessions("train"), 1);
     assert_eq!(fleet.sessions("eval"), 1);
+}
+
+#[test]
+fn rule_changes_require_two_new_samples() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.json(&["daemon", "start"], 0);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    client.set_alert("train", true).unwrap();
+    fleet.frame("train", "@fleetop:gpu\n0,H100,0,0,81920\n1,H100,0,80,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\ngpu 1\njob 1 42 80\nps 42 lee 1 120\nargs 42 1 586f7267003a3000\n@fleetop:end");
+    client.status(&[]).unwrap();
+    let mut initial = client.dashboard().next_frame().unwrap();
+    let job = &initial.hosts[0].processes.as_ref().unwrap()[0];
+    let rule = fleetop_core::model::IgnoreRule::from_process(job).unwrap();
+    initial.settings.ignored.insert("train".into(), vec![rule]);
+    client
+        .commit(initial.settings_revision, initial.settings)
+        .unwrap();
+    let mut feed = client.dashboard();
+    assert_eq!(feed.next_frame().unwrap().hosts[0].free_gpus(), 2);
+    fleet.sample("train", 1024);
+    assert!(feed.next_frame().unwrap().alerts[0].triggered.is_none());
+    fleet.sample("train", 2048);
+    assert!(feed.next_frame().unwrap().alerts[0].triggered.is_some());
 }
 
 #[test]

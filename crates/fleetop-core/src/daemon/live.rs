@@ -1,4 +1,4 @@
-use super::Info;
+use super::{Alert, Info, alerts};
 use crate::{
     model::{Diagnostic, Measurement, Memory, Occupancy, Snapshot, Vendor},
     monitor,
@@ -249,6 +249,7 @@ impl Server {
 
 #[derive(Serialize, Deserialize)]
 pub struct Dashboard {
+    pub alerts: Vec<Alert>,
     pub hosts: Vec<Snapshot>,
     pub aliases: Vec<String>,
     pub settings: Settings,
@@ -257,8 +258,9 @@ pub struct Dashboard {
 
 type Fields = serde_json::Map<String, serde_json::Value>;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct Document {
+    alerts: Vec<Alert>,
     #[serde(flatten)]
     pub settings: Settings,
     #[serde(flatten)]
@@ -266,34 +268,39 @@ pub(super) struct Document {
 }
 
 impl Document {
-    fn save(
-        &mut self,
-        file: &mut SettingsFile,
-        settings: &Settings,
-        preferences: Fields,
-    ) -> io::Result<()> {
-        let shared = serde_json::to_value(settings)?;
-        let mut merged = self.preferences.clone();
-        merged.extend(
+    pub(super) fn cancel_hidden(&mut self) {
+        let hidden = &self.settings.organization.hidden;
+        self.alerts.retain_mut(|alert| {
+            if alert.triggered.is_some() {
+                return true;
+            }
+            alert.targets.retain(|alias| !hidden.contains(alias));
+            !alert.targets.is_empty()
+        });
+    }
+
+    fn merge_preferences(&mut self, preferences: Fields) -> io::Result<()> {
+        let shared = serde_json::to_value(&self.settings)?;
+        self.preferences.extend(
             preferences
                 .into_iter()
-                .filter(|(key, _)| shared.get(key).is_none()),
+                .filter(|(key, _)| key != "alerts" && shared.get(key).is_none()),
         );
-        let next = Self {
-            settings: settings.clone(),
-            preferences: merged,
-        };
-        file.save(&next)?;
-        *self = next;
         Ok(())
     }
 
     pub fn open(mut preferences: Fields) -> io::Result<Self> {
+        let alerts = preferences
+            .remove("alerts")
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
         let settings: Settings =
             serde_json::from_value(serde_json::Value::Object(preferences.clone()))?;
         let shared = serde_json::to_value(&settings)?;
         preferences.retain(|key, _| shared.get(key).is_none());
         Ok(Self {
+            alerts,
             settings,
             preferences,
         })
@@ -308,6 +315,10 @@ pub(super) enum Change {
         preferences: Fields,
     },
     Preferences(Fields),
+    Alert {
+        alias: String,
+        armed: bool,
+    },
     Reconnect(Vec<String>),
     #[serde(skip)]
     Lease {
@@ -319,7 +330,9 @@ pub(super) enum Change {
 type Pending = (Change, async_channel::Sender<Result<u64, String>>);
 
 struct Readings {
-    settings: Settings,
+    document: Document,
+    file: SettingsFile,
+    confirmations: HashMap<String, crate::model::Confirmation>,
     settings_revision: u64,
     leases: HashMap<String, usize>,
     hosts: Vec<Snapshot>,
@@ -342,12 +355,16 @@ pub(super) struct Live {
 }
 
 impl Live {
-    pub fn start(aliases: Vec<String>, mut settings: Settings) -> Arc<Self> {
-        settings
+    pub fn start(aliases: Vec<String>, file: SettingsFile, mut document: Document) -> Arc<Self> {
+        document.cancel_hidden();
+        document
+            .settings
             .organization
             .register(aliases.iter().map(String::as_str));
         let mut readings = Readings {
-            settings,
+            document,
+            file,
+            confirmations: HashMap::new(),
             settings_revision: 0,
             leases: HashMap::new(),
             hosts: Vec::new(),
@@ -366,8 +383,6 @@ impl Live {
         self: Arc<Self>,
         executor: &LocalExecutor<'_>,
         pending: async_channel::Receiver<Pending>,
-        mut file: SettingsFile,
-        mut document: Document,
     ) {
         let mut tasks = HashMap::new();
         let mut restart = Vec::new();
@@ -387,23 +402,39 @@ impl Live {
                 return;
             };
             restart.clear();
-            let result = self.change(change, &mut file, &mut document, &mut restart);
+            let result = self.change(change, &mut restart);
             let _ = reply.try_send(result.map_err(|e| e.to_string()));
         }
     }
 
-    fn change(
-        &self,
-        change: Change,
-        file: &mut SettingsFile,
-        document: &mut Document,
-        restart: &mut Vec<String>,
-    ) -> io::Result<u64> {
+    fn change(&self, change: Change, restart: &mut Vec<String>) -> io::Result<u64> {
         let mut r = self.readings.lock().unwrap();
         match change {
             Change::Preferences(preferences) => {
-                document.save(file, &r.settings, preferences)?;
+                let mut next = r.document.clone();
+                next.merge_preferences(preferences)?;
+                r.save(next)?;
                 return Ok(r.settings_revision);
+            }
+            Change::Alert { alias, armed } => {
+                if !self.aliases.contains(&alias)
+                    || r.document.settings.organization.hidden.contains(&alias)
+                {
+                    return Err(io::Error::other(
+                        "Choose a visible host. Unhide hidden hosts first.",
+                    ));
+                }
+                let mut next = r.document.clone();
+                if next.alerts.iter().any(|alert| alert.armed(&alias)) == armed {
+                    return Ok(r.settings_revision);
+                }
+                if armed {
+                    next.alerts.push(Alert::new(alias.clone())?);
+                } else {
+                    next.alerts.retain(|alert| !alert.armed(&alias));
+                }
+                r.save(next)?;
+                r.confirmations.remove(&alias);
             }
             Change::Commit {
                 revision,
@@ -413,11 +444,23 @@ impl Live {
                 if revision != r.settings_revision {
                     return Err(io::Error::other("Settings changed. Try your edit again."));
                 }
-                document.save(file, &settings, preferences)?;
-                for host in &mut r.hosts {
-                    host.apply_rules(settings.ignored.get(&host.alias).map_or(&[], Vec::as_slice));
+                let mut next = r.document.clone();
+                next.settings = *settings;
+                next.cancel_hidden();
+                next.merge_preferences(preferences)?;
+                r.save(next)?;
+                let Readings {
+                    hosts, document, ..
+                } = &mut *r;
+                for host in hosts {
+                    host.apply_rules(
+                        document
+                            .settings
+                            .ignored
+                            .get(&host.alias)
+                            .map_or(&[], Vec::as_slice),
+                    );
                 }
-                r.settings = *settings;
                 r.settings_revision += 1;
                 r.reconcile(&self.aliases);
             }
@@ -491,12 +534,34 @@ impl Live {
     ) -> T {
         let mut readings = self.readings.lock().unwrap();
         let Readings {
-            hosts, settings, ..
+            hosts,
+            document,
+            confirmations,
+            ..
         } = &mut *readings;
         let Some(host) = hosts.iter_mut().find(|h| h.alias == alias) else {
             return T::default();
         };
-        let result = change(host, settings);
+        let result = change(host, &document.settings);
+        if let Some(index) = document.alerts.iter().position(|alert| alert.armed(alias))
+            && let Some(trigger) = document.alerts[index]
+                .observe(host, confirmations.entry(alias.to_owned()).or_default())
+        {
+            let mut next = document.clone();
+            next.alerts[index].triggered = Some(trigger);
+            let sound = next
+                .preferences
+                .get("alert_sound")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            match readings.save(next) {
+                Ok(()) => {
+                    readings.confirmations.remove(alias);
+                    alerts::deliver(alias, sound);
+                }
+                Err(error) => eprintln!("Could not save alert for {alias}: {error}"),
+            }
+        }
         readings.revision += 1;
         self.changed.notify_all();
         result
@@ -504,7 +569,11 @@ impl Live {
 
     pub fn inventory(&self) -> (&[String], Settings, u64) {
         let r = self.readings.lock().unwrap();
-        (&self.aliases, r.settings.clone(), r.settings_revision)
+        (
+            &self.aliases,
+            r.document.settings.clone(),
+            r.settings_revision,
+        )
     }
 
     pub fn dashboard(&self, after: Option<u64>) -> (u64, Dashboard) {
@@ -519,7 +588,8 @@ impl Live {
             Dashboard {
                 hosts: readings.scoped(&[]).cloned().collect(),
                 aliases: self.aliases.clone(),
-                settings: readings.settings.clone(),
+                alerts: readings.document.alerts.clone(),
+                settings: readings.document.settings.clone(),
                 settings_revision: readings.settings_revision,
             },
         )
@@ -600,9 +670,20 @@ fn eligible(h: &Snapshot, now: OffsetDateTime, requested: Option<OffsetDateTime>
 }
 
 impl Readings {
+    fn save(&mut self, next: Document) -> io::Result<()> {
+        self.file.save(&next)?;
+        self.confirmations.retain(|alias, _| {
+            !next.settings.organization.hidden.contains(alias)
+                && next.settings.ignored.get(alias) == self.document.settings.ignored.get(alias)
+        });
+        self.document = next;
+        Ok(())
+    }
+
     fn reconcile(&mut self, aliases: &[String]) {
         let needed = |alias: &String| {
-            !self.settings.organization.hidden.contains(alias) || self.leases.contains_key(alias)
+            !self.document.settings.organization.hidden.contains(alias)
+                || self.leases.contains_key(alias)
         };
         self.hosts.retain(|h| needed(&h.alias));
         for alias in aliases.iter().filter(|alias| needed(alias)) {
@@ -618,7 +699,12 @@ impl Readings {
     fn scoped(&self, aliases: &[String]) -> impl Iterator<Item = &Snapshot> + Clone {
         self.hosts.iter().filter(move |h| {
             if aliases.is_empty() {
-                !self.settings.organization.hidden.contains(&h.alias)
+                !self
+                    .document
+                    .settings
+                    .organization
+                    .hidden
+                    .contains(&h.alias)
             } else {
                 aliases.contains(&h.alias)
             }
@@ -630,7 +716,7 @@ impl Readings {
         aliases: &[String],
         options: &StatusOptions,
     ) -> impl Iterator<Item = &Snapshot> + Clone {
-        let layout = &self.settings.organization;
+        let layout = &self.document.settings.organization;
         self.scoped(aliases).filter(move |h| {
             (!options.pinned || layout.pinned(&h.alias))
                 && (options.groups.is_empty()
