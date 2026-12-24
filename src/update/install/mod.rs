@@ -3,7 +3,7 @@ mod helper;
 #[cfg(unix)]
 mod swap;
 use super::Verified;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(unix, test))]
 use anyhow::ensure;
 use anyhow::{Context, Result, bail};
 pub use handoff::{Resume, restart_dir, window_opened};
