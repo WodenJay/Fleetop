@@ -33,18 +33,28 @@ fn main() {
         .and_then(|arg| arg.to_str())
     {
         Some("--ui-smoke") => {
+            let root = std::env::current_dir().unwrap();
+            if std::env::var_os("FLEETOP_HOME").and_then(|path| std::fs::canonicalize(path).ok())
+                != Some(root.canonicalize().unwrap())
+            {
+                std::process::exit(2);
+            }
+            // Exercise the packaged desktop's first subscription without a display.
+            if std::env::args_os()
+                .nth(2)
+                .is_some_and(|arg| arg == "--package")
+            {
+                fleetop_core::daemon::Client::start()
+                    .unwrap()
+                    .dashboard()
+                    .next_frame()
+                    .unwrap();
+                return;
+            }
             #[cfg(not(debug_assertions))]
             std::process::exit(2);
             #[cfg(debug_assertions)]
             {
-                let root = std::env::current_dir().unwrap();
-                if std::env::var_os("FLEETOP_HOME")
-                    .map(std::path::PathBuf::from)
-                    .as_ref()
-                    != Some(&root)
-                {
-                    std::process::exit(2);
-                }
                 if std::env::args_os()
                     .nth(2)
                     .is_some_and(|arg| arg == "--stop")
