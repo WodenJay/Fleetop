@@ -7,6 +7,8 @@ mod local;
 #[path = "windows.rs"]
 mod local;
 
+mod devices;
+pub use devices::{DeviceDetails, DeviceUser};
 mod live;
 pub use live::{Dashboard, Device, Server, Settings, State, Status, StatusOptions};
 use local::{Endpoint, Stream};
@@ -319,7 +321,7 @@ impl Subscription<'_> {
             Request::Status {
                 aliases: self.aliases.clone(),
                 after: self.after,
-                options: self.options,
+                options: self.options.clone(),
                 wait,
             },
         )?;
@@ -418,11 +420,11 @@ fn serve() -> io::Result<()> {
                             let frame = if wait {
                                 // A blocked read cannot notice a killed client. Probe the pipe
                                 // while waiting so its explicit aliases are released promptly.
-                                live.status(&aliases, after, requested, options.timeout, || {
+                                live.status(&aliases, after, requested, &options, || {
                                     send(&mut conn, None::<(u64, Status)>)
                                 })
                             } else {
-                                Ok(live.refresh(&aliases, requested))
+                                Ok(live.refresh(&aliases, &options, requested))
                             };
                             frame.and_then(|frame| send(&mut conn, Some(frame)))
                         }

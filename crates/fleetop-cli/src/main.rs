@@ -1,7 +1,8 @@
 mod daemon;
+mod devices;
 mod hosts;
 mod output;
-mod status;
+mod query;
 mod visibility;
 mod watch;
 
@@ -15,6 +16,7 @@ Usage: fleetop [OPTIONS] [COMMAND]
 Commands:
   daemon     Start or check background monitoring
   status     Show live server and accelerator usage
+  devices    List accelerators, users and hardware readings
   hosts      List configured SSH aliases, including hidden servers
   hide       Exclude SSH aliases from ordinary monitoring
   unhide     Restore SSH aliases to ordinary monitoring
@@ -73,7 +75,7 @@ fn main() -> ExitCode {
             Ok(arg)
                 if matches!(
                     command.as_deref(),
-                    Some("hosts" | "daemon" | "status" | "hide" | "unhide")
+                    Some("hosts" | "daemon" | "status" | "devices" | "hide" | "unhide")
                 ) =>
             {
                 args.push(arg)
@@ -92,7 +94,7 @@ fn main() -> ExitCode {
         errors.push(Error::input("Use --version alone."));
     }
     match command {
-        "status" => return status::run(options, args, errors),
+        "status" | "devices" => return query::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "hide" | "unhide" => return visibility::run(command, options, args, errors),
