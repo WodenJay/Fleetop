@@ -2,10 +2,44 @@
 # -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|drag|search|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','drag','search','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario
+    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','drag','search','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario,
+    [switch]$OwnFixture
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
+
+# A killed script cannot run finally. A separate owner sees EOF on its input
+# pipe and cleans only the private sandbox it created.
+if ($OwnFixture) {
+    $name = "$Mode-$([Guid]::NewGuid().ToString('N'))"
+    $root = "$repo\target\ui-smoke\$name"
+    New-Item -ItemType Directory -Path $root | Out-Null
+    [Console]::WriteLine($name)
+    $keep = [Console]::ReadLine() -eq 'screenshots'
+    # Retain only requested screenshots. Never stop by process name alone.
+    for ($attempt = 0; ; $attempt++) {
+        foreach ($child in Get-Process fleetop,fleetop-gui,ssh -ErrorAction SilentlyContinue) {
+            try {
+                if ($child.Path -in "$root\fleetop.exe","$root\fleetop-gui.exe","$root\ssh.exe") {
+                    $child.Kill()
+                    $null = $child.WaitForExit(5000)
+                }
+            } catch [InvalidOperationException] { } finally { $child.Dispose() }
+        }
+        try {
+            if ($keep) {
+                Get-ChildItem -LiteralPath $root -Force | Where-Object Name -ne screenshots | Remove-Item -Recurse -Force
+            } else {
+                Remove-Item -LiteralPath $root -Recurse -Force
+            }
+            return
+        } catch {
+            if ($attempt -ge 20) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
 if ($LASTEXITCODE) { throw 'Fleetop build failed' }
@@ -15,10 +49,17 @@ if ($usesCli) {
     if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
 }
 
-$root = "$repo\target\ui-smoke\$Mode-$([Guid]::NewGuid().ToString('N'))"
-New-Item -ItemType Directory -Path $root | Out-Null
-Write-Output $root
+$info = [Diagnostics.ProcessStartInfo]::new('powershell.exe', "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Mode $Mode -OwnFixture")
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+$info.RedirectStandardInput = $true
+$info.RedirectStandardOutput = $true
+$owner = [Diagnostics.Process]::Start($info)
 try {
+$name = $owner.StandardOutput.ReadLine()
+if ($name -notmatch "^$Mode-[a-f0-9]{32}$") { throw 'Cannot start smoke fixture' }
+$root = "$repo\target\ui-smoke\$name"
+Write-Output $root
 New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
 # A private binary path identifies even detached fixture children after a failure.
 Copy-Item "$target\debug\fleetop-gui.exe" $root
@@ -1044,22 +1085,10 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
     }
 }
 } finally {
-    # Retain only requested screenshots. Never stop by process name alone.
-    for ($attempt = 0; ; $attempt++) {
-        foreach ($child in Get-Process fleetop,fleetop-gui,ssh -ErrorAction SilentlyContinue) {
-            try {
-                if ($child.Path -in "$root\fleetop.exe","$root\fleetop-gui.exe","$root\ssh.exe") {
-                    $child.Kill()
-                    $null = $child.WaitForExit(5000)
-                }
-            } catch [InvalidOperationException] { } finally { $child.Dispose() }
-        }
-        try {
-            Get-ChildItem -LiteralPath $root -Force | Where-Object Name -ne screenshots | Remove-Item -Recurse -Force
-            break
-        } catch {
-            if ($attempt -ge 20) { throw }
-            Start-Sleep -Milliseconds 100
-        }
-    }
+    try {
+        if (!$owner.HasExited) { $owner.StandardInput.WriteLine('screenshots') }
+        $owner.StandardInput.Close()
+        $owner.WaitForExit()
+        if ($owner.ExitCode) { throw 'Smoke cleanup failed' }
+    } finally { $owner.Dispose() }
 }
