@@ -31,7 +31,7 @@ fn search_expanded(focused: bool, text: &str) -> bool {
 pub(super) static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
         ImageFormat::Png,
-        include_bytes!("../../docs/assets/icon-72.png").to_vec(),
+        include_bytes!("../../assets/icon-72.png").to_vec(),
     ))
 });
 

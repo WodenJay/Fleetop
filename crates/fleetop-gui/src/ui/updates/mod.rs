@@ -210,7 +210,7 @@ impl Render for Updates {
                         .on_click(cx.listener(|state, _, _, cx| state.check(cx))),
                 );
             } else if !update::DISTRIBUTION {
-                const INSTALL: &str = "cargo install fleetop --locked --force";
+                const INSTALL: &str = "cargo install fleetop-gui --locked --force";
                 lines.push(INSTALL.into());
                 actions.push(action.label("Copy command").on_click(|_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(INSTALL.into()))

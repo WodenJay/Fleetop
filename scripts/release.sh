@@ -53,14 +53,14 @@ clean() {
     [[ -z $status && $(git rev-parse HEAD) == "$sha" ]] || die 'Expected a clean, unchanged checkout'
 }
 clean
-version=$(cargo metadata --locked --no-deps --format-version=1 | jq -er '.packages[] | select(.name == "fleetop") | .version')
+version=$(cargo metadata --locked --no-deps --format-version=1 | jq -er '[.packages[].version] | unique | select(length == 1) | first')
 [[ $tag == "v$version" ]] || die "Expected v$version from Cargo.toml"
 remote_tag=$(git ls-remote origin "refs/tags/$tag")
 if [[ -n $remote_tag ]] || git show-ref --verify --quiet "refs/tags/$tag"; then die "Tag already exists: $tag"; fi
 gh auth status >/dev/null
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-targets --all-features
+cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+cargo test --workspace --locked --all-targets --all-features
 clean
 git push --no-follow-tags origin "$sha:refs/heads/main"
 wait_for_ci desktop.yml main
@@ -73,6 +73,8 @@ wait_for_ci release.yml "$tag"
 
 gh release view "$tag" --json tagName,isDraft,assets,body,url | jq -er --arg tag "$tag" '
     select(.tagName == $tag and (.isDraft | not) and (.assets | length > 0) and (.body | contains("## CHANGELOG"))) | .url'
-curl -fsS --max-time 30 --retry 3 -A "Fleetop release (https://github.com/$GH_REPO)" \
-    "https://crates.io/api/v1/crates/fleetop/$version" | jq -er --arg v "$version" '
-    .version | select(.num == $v and (.yanked | not)) | "https://crates.io/crates/fleetop/\(.num)"'
+for crate in fleetop-core fleetop-gui fleetop-cli; do
+    curl -fsS --max-time 30 --retry 3 -A "Fleetop release (https://github.com/$GH_REPO)" \
+        "https://crates.io/api/v1/crates/$crate/$version" | jq -er --arg v "$version" '
+        .version | select(.num == $v and (.yanked | not)) | "https://crates.io/crates/\(.crate)/\(.num)"'
+done

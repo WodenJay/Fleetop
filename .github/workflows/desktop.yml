@@ -39,14 +39,26 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo test --locked --all-targets --all-features
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo build --locked
+      - name: Build the standalone terminal client
+        shell: bash
+        run: |
+          cargo build --locked -p fleetop-cli
+          dependencies=$(cargo tree --locked -p fleetop-cli --prefix none)
+          if grep -E '^(gpui|fleetop-gui)' <<< "$dependencies"; then exit 1; fi
+      - name: Build the desktop and compare release versions
+        shell: bash
+        run: |
+          cargo build --locked -p fleetop-gui
+          version=$(cargo metadata --locked --no-deps --format-version=1 | jq -er '[.packages[].version] | unique | select(length == 1) | first')
+          [[ $(target/debug/fleetop --version) == "fleetop $version" ]]
+          [[ $(target/debug/fleetop-gui --version) == "fleetop-gui $version" ]]
+      - run: cargo test --workspace --locked --all-targets --all-features
+      - run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
       - name: Open and resize the X11 window
         if: runner.os == 'Linux'
         run: |
           xvfb-run -a -s '-screen 0 1440x900x24' bash -euc '
-            target/debug/fleetop &
+            target/debug/fleetop-gui &
             app=$!
             trap "kill $app" EXIT
             window=$(timeout 30 xdotool search --sync --onlyvisible --limit 1 --name Fleetop)
@@ -61,7 +73,7 @@ jobs:
             echo '::warning::No Metal device on runner; macOS window smoke test unavailable.'
             exit 0
           fi
-          target/debug/fleetop &
+          target/debug/fleetop-gui &
           app=$!
           trap 'kill "$app"' EXIT
           sleep 5

@@ -21,10 +21,10 @@ use std::{
 
 #[cfg(windows)]
 fn stage(package: fs::File, dir: &Path) -> Result<PathBuf> {
-    let path = dir.join("fleetop.exe");
+    let path = dir.join("fleetop-gui.exe");
     let mut archive = zip::ZipArchive::new(std::io::BufReader::new(package))?;
     std::io::copy(
-        &mut archive.by_name("fleetop.exe")?,
+        &mut archive.by_name("fleetop-gui.exe")?,
         &mut fs::File::create(&path)?,
     )?;
     Ok(path)
@@ -77,7 +77,7 @@ fn destination() -> Result<PathBuf> {
             .context("Not running from an app bundle")?;
         ensure!(
             bundle.extension().is_some_and(|s| s == "app")
-                && exe.ends_with("Contents/MacOS/fleetop"),
+                && exe.ends_with("Contents/MacOS/fleetop-gui"),
             "Not running from an app bundle"
         );
         Ok(bundle.to_owned())
@@ -89,7 +89,7 @@ fn destination() -> Result<PathBuf> {
 #[cfg(any(unix, test))]
 fn command(path: &Path) -> Command {
     if cfg!(target_os = "macos") {
-        Command::new(path.join("Contents/MacOS/fleetop"))
+        Command::new(path.join("Contents/MacOS/fleetop-gui"))
     } else {
         let mut cmd = Command::new(path);
         cmd.env_remove("APPIMAGE")

@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $work = $env:FLEETOP_WORK
 $target = $env:FLEETOP_TARGET
-$next = [IO.Path]::Combine($work, 'fleetop.exe')
+$next = [IO.Path]::Combine($work, 'fleetop-gui.exe')
 $backup = [IO.Path]::Combine($work, 'previous.exe')
 $ready = [IO.Path]::Combine($work, 'ready')
 # Antivirus scanners can hold a new or just closed executable for a moment.

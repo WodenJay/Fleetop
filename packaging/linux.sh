@@ -13,10 +13,10 @@ cmp -i 18 -n 2 "$work/runtime" "$binary"
 # tray-icon's ksni backend uses the desktop's D-Bus StatusNotifier host.
 # It links no GTK or AppIndicator libraries into the AppImage.
 app=$work/AppDir
-install -Dm755 "$binary" "$app/usr/bin/fleetop"
-install -Dm644 docs/assets/icon.png "$app/usr/share/icons/hicolor/512x512/apps/fleetop.png"
+install -Dm755 "$binary" "$app/usr/bin/fleetop-gui"
+install -Dm644 "$assets/icon.png" "$app/usr/share/icons/hicolor/512x512/apps/fleetop.png"
 install -Dm644 packaging/fleetop.desktop "$app/usr/share/applications/fleetop.desktop"
-ln -s usr/bin/fleetop "$app/AppRun"
+ln -s usr/bin/fleetop-gui "$app/AppRun"
 ln -s usr/share/applications/fleetop.desktop "$app/fleetop.desktop"
 ln -s usr/share/icons/hicolor/512x512/apps/fleetop.png "$app/fleetop.png"
 ln -s fleetop.png "$app/.DirIcon"
@@ -30,7 +30,7 @@ chmod +x "$image"
 root=$work/squashfs-root
 [[ -x $root/AppRun ]]
 cmp "$binary" "$root/AppRun"
-cmp docs/assets/icon.png "$root/.DirIcon"
+cmp "$assets/icon.png" "$root/.DirIcon"
 cmp packaging/fleetop.desktop "$root/fleetop.desktop"
 desktop-file-validate "$root/fleetop.desktop"
 ldd "$root/AppRun" | tee "$work/dependencies"

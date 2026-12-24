@@ -1,0 +1,10 @@
+[package]
+name = "fleetop-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared Fleetop monitoring library"
+
+[lints]
+workspace = true

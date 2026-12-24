@@ -54,7 +54,7 @@ fn helper_waits_for_exit_and_cleans_up_after_success_or_rollback() -> Result<()>
         let work = tempfile::Builder::new()
             .prefix(".fleetop-")
             .tempdir_in(&data)?;
-        let next = work.path().join("fleetop.exe");
+        let next = work.path().join("fleetop-gui.exe");
         fs::copy(&stub, &next)?;
         fs::OpenOptions::new()
             .append(true)
@@ -107,7 +107,7 @@ fn confirmed_window_removes_backup_and_work_dir() -> Result<()> {
     let executable = if cfg!(target_os = "macos") {
         fs::create_dir(&target)?;
         fs::create_dir_all(next.join("Contents/MacOS"))?;
-        next.join("Contents/MacOS/fleetop")
+        next.join("Contents/MacOS/fleetop-gui")
     } else {
         fs::write(&target, "old")?;
         next.clone()

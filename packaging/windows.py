@@ -8,12 +8,12 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 binary, output = map(Path, sys.argv[1:])
 with ZipFile(output, 'w', ZIP_DEFLATED) as archive:
-    archive.write(binary, 'fleetop.exe')
+    archive.write(binary, 'fleetop-gui.exe')
 
 with ZipFile(output) as archive:
-    if archive.namelist() != ['fleetop.exe']:
+    if archive.namelist() != ['fleetop-gui.exe']:
         sys.exit('Unexpected Windows ZIP contents')
-    exe = archive.extract('fleetop.exe', output.parent)
+    exe = archive.extract('fleetop-gui.exe', output.parent)
     if not filecmp.cmp(binary, exe, shallow=False):
         sys.exit('Windows ZIP executable differs from build')
 

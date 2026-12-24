@@ -1617,7 +1617,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "fleetop"
+name = "fleetop-cli"
+version = "0.8.0"
+dependencies = [
+ "fleetop-core",
+]
+
+[[package]]
+name = "fleetop-core"
+version = "0.8.0"
+
+[[package]]
+name = "fleetop-gui"
 version = "0.8.0"
 dependencies = [
  "anyhow",
@@ -1626,6 +1637,7 @@ dependencies = [
  "async-process",
  "blocking",
  "dirs 6.0.0",
+ "fleetop-core",
  "futures-lite",
  "glob",
  "global-hotkey",

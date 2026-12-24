@@ -35,7 +35,7 @@ fn without_tray(startup: Startup, can_relaunch: bool) -> WithoutTray {
 }
 
 fn create() -> anyhow::Result<tray_icon::TrayIcon> {
-    let image = image::load_from_memory(include_bytes!("../docs/assets/icon.png"))?.into_rgba8();
+    let image = image::load_from_memory(include_bytes!("../assets/icon.png"))?.into_rgba8();
     let (width, height) = image.dimensions();
     let menu = Menu::new();
     menu.append(&MenuItem::new("Exit", true, None))?;

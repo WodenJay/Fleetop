@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
-& cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
+& cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
 if ($LASTEXITCODE) { throw 'Fleetop build failed' }
 
 $root = "$repo\target\ui-smoke\$Mode-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff'))"
@@ -459,7 +459,7 @@ function Test-Interaction($process) {
     Write-Output "PASS: $Mode $Scenario"
 }
 
-$start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", '--ui-smoke')
+$start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop-gui.exe", '--ui-smoke')
 $usesTray = $Scenario -in 'tray','background','autostart','peek','accelerators'
 if ($usesTray) { $start.Arguments += ' --tray' }
 if ($Scenario -eq 'autostart') { $start.Arguments += ' --autostart' }

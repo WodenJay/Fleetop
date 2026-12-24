@@ -99,7 +99,12 @@ mod tests {
             "Include ${CARGO_PKG_NAME}-*.conf",
         )
         .unwrap();
-        fs::write(root.path().join("fleetop-lab.conf"), "Host gpu").unwrap();
+        fs::write(
+            root.path()
+                .join(concat!(env!("CARGO_PKG_NAME"), "-lab.conf")),
+            "Host gpu",
+        )
+        .unwrap();
         assert_eq!(aliases(None, Some(root.path())), ["gpu"]);
     }
 

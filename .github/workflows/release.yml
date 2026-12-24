@@ -34,7 +34,7 @@ jobs:
           fi
       - id: version
         run: |
-          tag=v$(cargo metadata --locked --no-deps --format-version=1 | jq -r '.packages[0].version')
+          tag=v$(cargo metadata --locked --no-deps --format-version=1 | jq -er '[.packages[].version] | unique | select(length == 1) | first')
           [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ $GITHUB_EVENT_NAME == workflow_dispatch || $GITHUB_REF == "refs/tags/$tag" ]]
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -70,7 +70,7 @@ jobs:
         with:
           key: rehearsal-${{ matrix.target }}
           save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-      - run: cargo +stable build --locked --release
+      - run: cargo +stable build --workspace --locked --release
       - shell: bash
         run: bash packaging/package.sh "$TAG" "$TARGET"
       - name: Test native update package, replacement and relaunch
@@ -78,8 +78,8 @@ jobs:
         run: |
           ext=zip
           if [[ $TARGET == linux-* ]]; then ext=AppImage; fi
-          export FLEETOP_TEST_PACKAGE="dist/fleetop-$TAG-$TARGET.$ext"
-          cargo +stable test --locked --release
+          export FLEETOP_TEST_PACKAGE="$GITHUB_WORKSPACE/dist/fleetop-$TAG-$TARGET.$ext"
+          cargo +stable test --workspace --locked --release
       - name: Open AppImage and verify restart acknowledgment without FUSE
         if: runner.os == 'Linux'
         run: |
@@ -114,8 +114,8 @@ jobs:
           sudo apt-get install -y libfontconfig1-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libssl-dev libvulkan1
           rustup update stable --no-self-update
       - run: cargo +stable fmt --all -- --check
-      - run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo +stable publish --locked --dry-run
+      - run: cargo +stable clippy --workspace --locked --all-targets --all-features -- -D warnings
+      - run: cargo +stable publish --workspace --locked --dry-run
 
   sign:
     needs: [version, build, crate]
@@ -172,21 +172,27 @@ jobs:
           gh release upload "$TAG" ./* --clobber
           cd ../..
           version=${TAG#v}
-          status=$(curl -sS -A "Fleetop release (https://github.com/$GITHUB_REPOSITORY)" -o "$RUNNER_TEMP/crate" -w '%{http_code}' "https://crates.io/api/v1/crates/fleetop/$version")
-          if [[ $status == 200 ]]; then
-            cargo +1.100.1 package --locked --no-verify
-            echo "$(jq -er .version.checksum "$RUNNER_TEMP/crate")  target/package/fleetop-$version.crate" | sha256sum --check
-            echo 'published=true' >> "$GITHUB_OUTPUT"
-          else
-            [[ $status == 404 ]]
-          fi
+          cargo +1.100.1 package --workspace --locked --no-verify
+          for crate in fleetop-core fleetop-gui fleetop-cli; do
+            status=$(curl -sS -A "Fleetop release (https://github.com/$GITHUB_REPOSITORY)" -o "$RUNNER_TEMP/crate" -w '%{http_code}' "https://crates.io/api/v1/crates/$crate/$version")
+            if [[ $status == 200 ]]; then
+              echo "$(jq -er .version.checksum "$RUNNER_TEMP/crate")  target/package/$crate-$version.crate" | sha256sum --check
+            else
+              [[ $status == 404 ]]
+              echo "$crate" >> "$RUNNER_TEMP/unpublished"
+            fi
+          done
+          if [[ ! -f $RUNNER_TEMP/unpublished ]]; then echo 'published=true' >> "$GITHUB_OUTPUT"; fi
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
         if: steps.draft.outputs.published != 'true' && env.TAG != 'v0.1.0'
         id: oidc
       - if: steps.draft.outputs.published != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.oidc.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo +1.100.1 publish --locked --no-verify
+        run: |
+          while read -r crate; do
+            cargo +1.100.1 publish --locked --no-verify -p "$crate"
+          done < "$RUNNER_TEMP/unpublished"
       - run: gh release edit "$TAG" --draft=false
         env:
           GH_TOKEN: ${{ github.token }}

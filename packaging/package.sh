@@ -9,7 +9,8 @@ cd "$(dirname "$0")/.."
 version=${1#v}
 target=$2
 arch=${target#*-}
-binary=target/release/fleetop
+binary=target/release/fleetop-gui
+assets=crates/fleetop-gui/assets
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 output="$work/fleetop-$1-$target"

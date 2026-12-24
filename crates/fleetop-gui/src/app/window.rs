@@ -229,7 +229,7 @@ pub fn options(layout: &Layout, main: Option<&MainWindow>, cx: &App) -> WindowOp
         app_id: Some("fleetop".into()),
         #[cfg(target_os = "linux")]
         icon: Some(
-            image::load_from_memory(include_bytes!("../../docs/assets/icon.png"))
+            image::load_from_memory(include_bytes!("../../assets/icon.png"))
                 .expect("decode Fleetop window icon")
                 .into_rgba8()
                 .into(),

@@ -54,7 +54,7 @@ fn main() {
             UI_SMOKE.set(std::env::current_dir().unwrap()).unwrap();
         }
         Some("--version") => {
-            println!("fleetop {}", env!("CARGO_PKG_VERSION"));
+            println!("fleetop-gui {}", fleetop_core::VERSION);
             return;
         }
         #[cfg(unix)]

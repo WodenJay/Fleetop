@@ -1,0 +1,17 @@
+[package]
+name = "fleetop-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Fleetop terminal client"
+
+[[bin]]
+name = "fleetop"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+fleetop-core.workspace = true
