@@ -458,6 +458,23 @@ function Test-Interaction($process) {
             Capture copied
             $copied = Get-Content $clipboard -Raw -ErrorAction Ignore
             if ($copied -ne "Available GPU: lab-01: GPU0 1 2 3 4 5 6 7, $($pick.gpus)") { throw "Unexpected clipboard: $copied" }
+            # Keep both picks across replacement and require a reading that
+            # could not have come from the old dashboard.
+            if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Duplicate monitoring session' }
+            $cli.Arguments = 'daemon restart --json'
+            $restart = [Diagnostics.Process]::Start($cli)
+            if (!$restart.WaitForExit(10000) -or $restart.ExitCode) { throw 'Restart failed' }
+            $restart.Dispose()
+            $sample = "$root\lab-01.sample"
+            (Get-Content $sample -Raw).Replace('0, NVIDIA H100, 0,', '0, NVIDIA H100, 90,') | Set-Content $sample -Encoding ASCII
+            for ($i = 0; $i -lt 12; $i++) {
+                Start-Sleep -Milliseconds 250
+                Click 567 752
+                $copied = Get-Content $clipboard -Raw -ErrorAction Ignore
+                if ($copied -eq "Available GPU: lab-01: GPU1 2 3 4 5 6 7, $($pick.gpus)") { break }
+            }
+            Capture restarted
+            if ($i -eq 12) { throw "Selection or readings lost on restart: $copied" }
             # The second pick rides along with lab-01.
             $order = Drag-FirstCard
             if ($order -ne ($aliases[$pick.order + (4..7)] -join ',')) { throw "Unexpected saved order: $order" }
@@ -559,7 +576,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
             if (!$stop.WaitForExit(5000) -or $stop.ExitCode) { throw 'Cannot stop fixture daemon' }
             $stop.Dispose()
             $start.Arguments = $argsBeforeStop
-            if ($Scenario -eq 'select' -and @(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Duplicate monitoring session' }
+            if ($Scenario -eq 'select' -and @(Get-Content "$root\lab-01.sessions").Count -ne 2) { throw 'Expected one monitoring session per run' }
         }
     }
 }

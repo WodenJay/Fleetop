@@ -400,6 +400,7 @@ fn help_and_invalid_requests_never_start_monitoring() {
         &["daemon"],
         &["daemon", "status"],
         &["daemon", "start"],
+        &["daemon", "restart"],
     ] {
         let short = fleet.cli(command).arg("-h").output().unwrap();
         let long = fleet.cli(command).arg("--help").output().unwrap();
@@ -525,6 +526,38 @@ fn empty_status_succeeds_unless_a_match_is_required() {
         fleet.json(&["status", "--require-match"], 5)["status"],
         "success"
     );
+}
+
+#[test]
+fn restart_replaces_the_resident_and_reopens_committed_settings() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    let first = fleet.json(&["daemon", "restart"], 0);
+    fleet.json(&["status"], 0);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut frame = client.dashboard().next_frame().unwrap();
+    frame.settings.organization.rename("train", "Training");
+    let revision = client
+        .commit(frame.settings_revision, frame.settings)
+        .unwrap();
+    let mut feed = client.dashboard();
+    let run_id = feed.next_frame().unwrap().run_id;
+    let second = fleet.json(&["daemon", "restart"], 0);
+    assert_ne!(first["data"]["pid"], second["data"]["pid"]);
+    fleet.json(&["status"], 0);
+    let frame = feed.next_frame().unwrap();
+    assert_eq!(
+        frame.settings.organization.display_name("train"),
+        "Training"
+    );
+    assert_ne!(frame.run_id, run_id);
+    assert_ne!(frame.settings_revision, revision);
+    assert!(client.commit(revision, frame.settings).is_err());
+    assert_eq!(frame.hosts[0].gpus[0].memory_history.len(), 1);
+    assert_eq!(fleet.sessions("train"), 2);
 }
 
 #[test]
