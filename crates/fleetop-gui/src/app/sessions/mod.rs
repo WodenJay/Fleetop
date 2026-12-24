@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(crate) struct Sessions {
+    run_id: Option<u64>,
     sections: Vec<Section>,
     alerts: HashMap<String, Confirmation>,
     pub(crate) error: Option<String>,
@@ -53,6 +54,18 @@ impl Sessions {
         if let Some(alert) = self.alerts.get_mut(alias) {
             *alert = Confirmation::default();
         }
+    }
+
+    fn begin_run(&mut self, id: u64) -> bool {
+        if self.run_id == Some(id) {
+            return false;
+        }
+        self.run_id = Some(id);
+        self.sections.clear();
+        for alert in self.alerts.values_mut() {
+            *alert = Confirmation::default();
+        }
+        true
     }
 
     fn replace(&mut self, hosts: Vec<Snapshot>, layout: &mut Layout) -> bool {
@@ -124,6 +137,12 @@ impl Fleetop {
                     .update(cx, |app, cx| {
                         match result {
                             Ok(frame) => {
+                                if app.sessions.begin_run(frame.run_id) {
+                                    app.layout.reset_revision();
+                                    for alias in &app.aliases {
+                                        app.motion.invalidate(alias);
+                                    }
+                                }
                                 for alias in &frame.aliases {
                                     if app.layout.ignored(alias)
                                         != frame

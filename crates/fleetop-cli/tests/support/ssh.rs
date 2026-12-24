@@ -15,6 +15,10 @@ fn main() {
     let active = fs::File::create(root.join(format!("{alias}.active"))).unwrap();
     active.lock_shared().unwrap();
     let mut log = fs::File::options().create(true).append(true).open(root.join(format!("{alias}.sessions"))).unwrap();
+    let owner = fs::File::options().create(true).write(true).open(root.join(format!("{alias}.owner"))).unwrap();
+    if owner.try_lock().is_err() {
+        fs::write(root.join(format!("{alias}.overlap")), "").unwrap();
+    }
     writeln!(log, "collector").unwrap();
     let smoke = env::var_os("FLEETOP_UI_SMOKE").is_some();
     if alias == "offline" || (smoke && !root.join(format!("{alias}.sample")).exists()) { eprintln!("Connection refused"); return; }

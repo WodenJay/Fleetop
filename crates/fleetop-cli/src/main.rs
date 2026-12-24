@@ -16,7 +16,7 @@ const HELP: &str = "Fleetop terminal client
 Usage: fleetop [OPTIONS] [COMMAND]
 
 Commands:
-  daemon     Start or check background monitoring
+  daemon     Start, restart or check background monitoring
   status     Show live server and accelerator usage
   reconnect  Retry failed SSH connections
   devices    List accelerators, users and hardware readings
