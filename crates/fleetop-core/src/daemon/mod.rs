@@ -8,7 +8,7 @@ mod local;
 mod local;
 
 mod live;
-pub use live::{Device, Server, State, Status, StatusOptions};
+pub use live::{Device, Job, JobDevice, Jobs, Server, State, Status, StatusOptions};
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -285,9 +285,9 @@ fn serve() -> io::Result<()> {
                                 requested = options.fresh.then(time::OffsetDateTime::now_utc);
                             }
                             let frame = if wait {
-                                live.status(&aliases, after, requested, options.timeout)
+                                live.status(&aliases, after, requested, options)
                             } else {
-                                live.refresh(&aliases, requested)
+                                live.refresh(&aliases, requested, options.jobs)
                             };
                             send(&mut conn, frame)
                         }

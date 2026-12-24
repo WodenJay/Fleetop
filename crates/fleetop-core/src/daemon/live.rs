@@ -17,6 +17,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub struct StatusOptions {
     pub fresh: bool,
     pub timeout: Duration,
+    pub jobs: Jobs,
 }
 
 impl Default for StatusOptions {
@@ -24,8 +25,81 @@ impl Default for StatusOptions {
         Self {
             fresh: false,
             timeout: Duration::from_secs(15),
+            jobs: Jobs::None,
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Jobs {
+    None,
+    Programs,
+    FullCommand,
+}
+
+impl Jobs {
+    fn collect(self, host: &Snapshot) -> Option<Vec<Job>> {
+        if self == Self::None {
+            return None;
+        }
+        // A failed vendor can hide another vendor's confirmed empty list.
+        let Some(processes) = &host.processes else {
+            let complete_scope = host.gpus.iter().any(|g| g.processes_complete);
+            let no_devices = host.gpus.is_empty()
+                && !host.inventory_failed()
+                && !host
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.measurement == Measurement::Processes && d.code.is_failure());
+            return (complete_scope || no_devices).then(Vec::new);
+        };
+        Some(
+            processes
+                .iter()
+                .map(|p| Job {
+                    pid: p.pid,
+                    user: p.user.clone(),
+                    cpu_percent: p.cpu_percent,
+                    runtime_seconds: p.runtime_secs,
+                    program: p.command.as_ref().and_then(|c| c.program.clone()),
+                    command: p
+                        .command_text()
+                        .filter(|_| self == Self::FullCommand)
+                        .map(str::to_owned),
+                    memory_mib: p.memory_mib(),
+                    devices: p
+                        .devices
+                        .iter()
+                        .map(|d| JobDevice {
+                            vendor: d.id.vendor,
+                            id: d.index.clone(),
+                            memory_mib: d.mib,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Job {
+    pub pid: u32,
+    pub user: Option<String>,
+    pub cpu_percent: Option<f32>,
+    pub runtime_seconds: Option<u64>,
+    pub program: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    pub memory_mib: Option<u64>,
+    pub devices: Vec<JobDevice>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct JobDevice {
+    pub vendor: Vendor,
+    pub id: String,
+    pub memory_mib: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -48,6 +122,8 @@ pub struct Server {
     pub error: Option<String>,
     pub retries_exhausted: bool,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<Vec<Job>>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -72,7 +148,13 @@ pub struct Device {
 }
 
 impl Server {
-    fn status(host: &Snapshot, now: OffsetDateTime, eligible: bool, timed_out: bool) -> Self {
+    fn status(
+        host: &Snapshot,
+        now: OffsetDateTime,
+        eligible: bool,
+        timed_out: bool,
+        jobs: Jobs,
+    ) -> Self {
         let mut row = Self {
             alias: host.alias.clone(),
             state: State::Connecting,
@@ -83,6 +165,7 @@ impl Server {
             memory: Memory::default(),
             devices: vec![],
             diagnostics: vec![],
+            jobs: None,
             error: None,
             retries_exhausted: false,
         };
@@ -97,10 +180,17 @@ impl Server {
             row.state = State::Online;
             row.cpu_percent = host.cpu_percent;
             row.memory = host.ram.clone();
+            row.jobs = jobs.collect(host);
             row.diagnostics = host
                 .diagnostics
                 .iter()
                 .filter(|d| {
+                    if jobs != Jobs::None {
+                        return matches!(
+                            d.measurement,
+                            Measurement::Inventory | Measurement::Processes
+                        );
+                    }
                     matches!(
                         d.measurement,
                         Measurement::Inventory
@@ -270,11 +360,11 @@ impl Live {
         aliases: &[String],
         after: Option<u64>,
         requested: Option<OffsetDateTime>,
-        timeout: Duration,
+        options: StatusOptions,
     ) -> (u64, Status) {
         let (readings, wait) = self
             .changed
-            .wait_timeout_while(self.readings.lock().unwrap(), timeout, |r| {
+            .wait_timeout_while(self.readings.lock().unwrap(), options.timeout, |r| {
                 if let Some(after) = after {
                     return r.revision == after;
                 }
@@ -283,14 +373,19 @@ impl Live {
                     .any(|h| h.failure.is_none() && !eligible(h, now, requested))
             })
             .unwrap();
-        readings.status(aliases, requested, wait.timed_out())
+        readings.status(aliases, requested, wait.timed_out(), options.jobs)
     }
 
-    pub fn refresh(&self, aliases: &[String], requested: Option<OffsetDateTime>) -> (u64, Status) {
+    pub fn refresh(
+        &self,
+        aliases: &[String],
+        requested: Option<OffsetDateTime>,
+        jobs: Jobs,
+    ) -> (u64, Status) {
         self.readings
             .lock()
             .unwrap()
-            .status(aliases, requested, false)
+            .status(aliases, requested, false, jobs)
     }
 }
 
@@ -310,6 +405,7 @@ impl Readings {
         aliases: &[String],
         requested: Option<OffsetDateTime>,
         timed_out: bool,
+        jobs: Jobs,
     ) -> (u64, Status) {
         let hosts = self.selected(aliases);
         let now = OffsetDateTime::now_utc();
@@ -320,7 +416,7 @@ impl Readings {
         );
         let users = crate::users::summarize(hosts.clone().filter(|h| current(h)));
         let servers = hosts
-            .map(|h| Server::status(h, now, current(h), timed_out))
+            .map(|h| Server::status(h, now, current(h), timed_out, jobs))
             .collect();
         (
             self.revision,

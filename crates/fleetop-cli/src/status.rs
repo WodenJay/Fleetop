@@ -39,18 +39,25 @@ Examples:
   fleetop status train eval --by-user --json
   fleetop status --watch --interval 0.5 --count 10";
 
-pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> ExitCode {
+pub fn run(
+    command: &str,
+    mut options: Options,
+    args: Vec<String>,
+    mut errors: Vec<Error>,
+) -> ExitCode {
     let mut aliases = vec![];
     let mut require_match = false;
     let mut by_user = false;
     let mut watch = watch::Watch::default();
     let mut query = StatusOptions::default();
+    let mut ps = crate::ps::Flags::default();
     let mut timeout = None;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             _ if watch.flag(&arg, &mut args, &mut errors) => (),
             _ if options.flag(&arg) => (),
+            _ if command == "ps" && ps.flag(&arg, &mut args, &mut errors) => (),
             "--require-match" => require_match = true,
             "--fresh" => query.fresh = true,
             "--timeout" => {
@@ -72,7 +79,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                     ));
                 }
             }
-            "--by-user" => by_user = true,
+            "--by-user" if command == "status" => by_user = true,
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))
             }
@@ -102,18 +109,32 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                     message: e.to_string(),
                     alias: None,
                 });
-                return output::failure("status", options.json, code, &errors);
+                return output::failure(command, options.json, code, &errors);
             }
         }
     }
     if !errors.is_empty() {
-        return output::failure("status", options.json, 2, &errors);
+        return output::failure(command, options.json, 2, &errors);
     }
     if options.help {
-        println!("{}", HELP.replace("{watch_help}", watch::HELP));
+        let help = if command == "ps" {
+            crate::ps::HELP
+        } else {
+            HELP
+        };
+        println!("{}", help.replace("{watch_help}", watch::HELP));
         return ExitCode::SUCCESS;
     }
-    let display = |status: &Status| report(&options, status, require_match, by_user);
+    if command == "ps" {
+        query.jobs = ps.jobs();
+    }
+    let display = |status: &Status| {
+        if command == "ps" {
+            ps.report(&options, status, require_match)
+        } else {
+            report(&options, status, require_match, by_user)
+        }
+    };
     let result = if watch.enabled {
         watch.run(aliases, query, options.json, display)
     } else {
@@ -124,7 +145,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     match result {
         Ok(code) => code,
         Err(e) => output::failure(
-            "status",
+            command,
             options.json,
             1,
             &[Error {
