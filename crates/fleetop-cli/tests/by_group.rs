@@ -4,6 +4,38 @@ use serde_json::json;
 use support::Fleet;
 
 #[test]
+fn empty_groups_persist_without_monitoring() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train hidden", r#"{"hidden":["hidden"]}"#);
+    fleet.json(&["group", "create", "Lab"], 0);
+    for name in [" ", "Pinned", "unreachable", "Hosts", "lab", "bad\nname"] {
+        fleet.json(&["group", "create", name], 2);
+    }
+    assert_eq!(fleet.json(&["group", "list"], 0)["data"], json!([
+        {"name":"Hosts","aliases":["train","hidden"]}, {"name":"Lab","aliases":[]}
+    ]));
+    assert!(Client::connect_isolated(fleet.0.path()).unwrap().is_none());
+}
+
+#[test]
+fn moves_validate_every_target_before_changing_original_groups() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train hidden", r#"{"hidden":["hidden"],"pins":["hidden","train"]}"#);
+    fleet.json(&["group", "create", "Lab"], 0);
+    for (dest, count) in [("Pinned",3), ("Missing",3), ("Lab",2)] {
+        let bad = fleet.json(&["group","move",dest,"train","missing1","missing2"], 2);
+        assert_eq!(bad["errors"].as_array().unwrap().len(),count);
+        assert_eq!(fleet.json(&["hosts","train"],0)["data"][0]["group"],"Hosts");
+    }
+    fleet.json(&["group","move","Lab","train","hidden"],0);
+    let members = fleet.json(&["hosts","--group","Lab","--pinned"],0);
+    assert_eq!(members["data"].as_array().unwrap().len(),2);
+    fleet.json(&["group","move","Hosts","train"],0);
+    assert_eq!(fleet.json(&["hosts","train"],0)["data"][0]["group"],"Hosts");
+    assert!(Client::connect_isolated(fleet.0.path()).unwrap().is_none());
+}
+
+#[test]
 fn group_summaries_match_dashboard_counts_in_text_and_json() {
     let fleet = Fleet::new();
     fleet.configure(

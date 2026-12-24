@@ -170,7 +170,7 @@ impl Organization {
             .collect();
         if let Some(hosts) = self.groups.iter_mut().find(|g| g.name == "Hosts") {
             hosts.aliases.extend(new);
-        } else if self.groups.is_empty() || !new.is_empty() {
+        } else {
             self.groups.insert(
                 0,
                 Group {
@@ -233,6 +233,43 @@ impl Organization {
 
     pub fn groups(&self) -> impl Iterator<Item = &str> {
         self.groups.iter().map(|g| g.name.as_str())
+    }
+
+    fn validate_name(&self, name: &str) -> Result<(), String> {
+        if name.is_empty() || name.trim() != name || name.starts_with('-') || name.contains(char::is_control) {
+            return Err("Use a nonempty group name without outer spaces, a leading dash or control characters.".into());
+        }
+        if ["Hosts", PINNED, UNREACHABLE].iter().any(|reserved| name.eq_ignore_ascii_case(reserved)) {
+            return Err(format!("Reserved group: {name}"));
+        }
+        if self.groups().any(|existing| existing.to_lowercase() == name.to_lowercase()) {
+            return Err(format!("Group already exists: {name}"));
+        }
+        Ok(())
+    }
+
+    pub fn create_group(&mut self, name: &str) -> Result<(), String> {
+        self.validate_name(name)?;
+        self.groups.push(Group { name: name.into(), aliases: vec![] });
+        Ok(())
+    }
+
+    pub fn move_to_group(&mut self, group: &str, aliases: &[String]) -> Result<(), String> {
+        if matches!(group, PINNED | UNREACHABLE) || !self.groups().any(|g| g == group) {
+            return Err(format!("Unknown or reserved group: {group}"));
+        }
+        for alias in aliases {
+            if self.original_group(alias) != group {
+                for g in &mut self.groups {
+                    if g.name == group {
+                        g.aliases.push(alias.clone());
+                    } else {
+                        g.aliases.retain(|a| a != alias);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn unpin(&mut self, alias: &str) {
