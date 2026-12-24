@@ -214,6 +214,9 @@ pub(super) fn deliver(alias: &str, sound: AlertSound) {
 }
 
 pub(super) fn notify(message: String) {
+    if super::home().is_some() {
+        return;
+    }
     let _ = std::thread::Builder::new().spawn(move || {
         let _ = notify_rust::Notification::new()
             .summary("Fleetop")

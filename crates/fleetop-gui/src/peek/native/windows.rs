@@ -126,7 +126,8 @@ impl Native {
         // SAFETY: plain Win32 calls with valid out pointers.
         unsafe {
             let inside = area.is_some_and(|area| {
-                GetCursorPos(&mut pointer) != 0
+                crate::UI_SMOKE.get().is_none()
+                    && GetCursorPos(&mut pointer) != 0
                     && ScreenToClient(self.0, &mut pointer) != 0
                     && area.contains(&point(DevicePixels(pointer.x), DevicePixels(pointer.y)))
             });

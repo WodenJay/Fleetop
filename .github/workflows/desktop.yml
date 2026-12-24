@@ -67,15 +67,7 @@ jobs:
       - name: Open and resize the X11 window
         if: runner.os == 'Linux'
         run: |
-          xvfb-run -a -s '-screen 0 1440x900x24' bash -euc '
-            target/gui/bin/fleetop-gui &
-            app=$!
-            trap "kill $app" EXIT
-            window=$(timeout 30 xdotool search --sync --onlyvisible --limit 1 --name Fleetop)
-            xdotool windowsize "$window" 560 720
-            sleep 2
-            kill -0 "$app"
-          '
+          xvfb-run -a -s '-screen 0 1440x900x24' bash scripts/desktop-smoke.sh target/gui/bin/fleetop-gui
       - name: Launch on macOS when Metal is available
         if: runner.os == 'macOS'
         run: |
@@ -83,8 +75,4 @@ jobs:
             echo '::warning::No Metal device on runner; macOS window smoke test unavailable.'
             exit 0
           fi
-          target/gui/bin/fleetop-gui &
-          app=$!
-          trap 'kill "$app"' EXIT
-          sleep 5
-          kill -0 "$app"
+          bash scripts/desktop-smoke.sh target/gui/bin/fleetop-gui

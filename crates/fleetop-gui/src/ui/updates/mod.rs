@@ -212,9 +212,11 @@ impl Render for Updates {
             } else if !update::DISTRIBUTION {
                 const INSTALL: &str = "cargo install fleetop-gui --locked --force";
                 lines.push(INSTALL.into());
-                actions.push(action.label("Copy command").on_click(|_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(INSTALL.into()))
-                }));
+                actions.push(
+                    action
+                        .label("Copy command")
+                        .on_click(|_, _, cx| super::copy(cx, INSTALL.into())),
+                );
             } else if self.package.is_some() {
                 actions.push(
                     action
@@ -227,7 +229,7 @@ impl Render for Updates {
                         .small()
                         .ghost()
                         .label("Download manually")
-                        .on_click(|_, _, cx| cx.open_url(update::RELEASES)),
+                        .on_click(|_, _, cx| super::open_url(cx, update::RELEASES)),
                 );
                 actions.push(
                     action
