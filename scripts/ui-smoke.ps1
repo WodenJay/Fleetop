@@ -677,6 +677,13 @@ function Test-Interaction($process) {
             Click 1035 248
             Capture deleted
             if ((Alert-Command list).alerts.Count) { throw 'Desktop did not delete completed alert' }
+            Click 355 263
+            Capture scopes
+            Click 355 298
+            Capture fleet-dialog
+            Click 700 430
+            Capture fleet-alert
+            if ((Alert-Command list).alerts[0].targets -ne 'all_visible') { throw 'Desktop fleet alert missing' }
         }
         'notes' {
             if ($Mode -eq 'overview') { $x = 166; $y = 180 } else { $x = 995; $y = 201 }

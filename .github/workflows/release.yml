@@ -79,6 +79,7 @@ jobs:
           ext=zip
           if [[ $TARGET == linux-* ]]; then ext=AppImage; fi
           export FLEETOP_TEST_PACKAGE="$GITHUB_WORKSPACE/dist/fleetop-$TAG-$TARGET.$ext"
+          export FLEETOP_TEST_FULL="$FLEETOP_TEST_PACKAGE"
           archive=$(bash packaging/cli.sh "$TAG" "$TARGET")
           export FLEETOP_TEST_CLI="$GITHUB_WORKSPACE/$archive"
           cargo +stable test --workspace --locked --release

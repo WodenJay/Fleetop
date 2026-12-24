@@ -85,6 +85,97 @@ fn alert_help_and_invalid_targets_do_not_start_monitoring() {
 }
 
 #[test]
+fn dynamic_alerts_only_count_live_samples_during_membership() {
+    let fleet = Fleet::new();
+    fleet.configure("Include *.conf\nHost stable", "{}");
+    fleet.json(&["group", "create", "Lab"], 0);
+    fleet.json(&["alert", "add", "stable"], 0);
+    fleet.json(&["alert", "add", "--model", "H100"], 0);
+    fleet.json(
+        &["alert", "add", "--group", "Lab", "--min-memory", "64GiB"],
+        0,
+    );
+    let config = fleet.0.path().join(".ssh/train.conf");
+    std::fs::write(&config, "Host train\nhostname old").unwrap();
+    fleet.json(&["hosts", "train"], 0);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut feed = client.dashboard();
+    let mut sample = |mib| {
+        fleet.sample("train", mib);
+        let start = std::time::Instant::now();
+        loop {
+            let frame = feed.next_frame().unwrap();
+            if frame
+                .hosts
+                .iter()
+                .any(|h| h.alias == "train" && h.ram.total_mib == Some(mib))
+            {
+                assert!(frame.alerts[0].armed("stable"));
+                return frame.alerts;
+            }
+            assert!(start.elapsed().as_secs() < 5);
+        }
+    };
+    sample(1000);
+    fleet.json(&["pin", "train"], 0);
+    fleet.json(&["group", "move", "Lab", "train"], 0);
+    let alerts = sample(1001);
+    assert_eq!(alerts[1].triggered.as_ref().unwrap().alias, "train");
+    assert!(alerts[2].triggered.is_none());
+    fleet.json(&["group", "move", "Hosts", "train"], 0);
+    fleet.json(&["group", "move", "Lab", "train"], 0);
+    assert!(sample(1002)[2].triggered.is_none());
+    fleet.json(&["hide", "train"], 0);
+    std::fs::remove_file(fleet.0.path().join("train.sample")).unwrap();
+    fleet.json(&["unhide", "train"], 0);
+    assert!(sample(1003)[2].triggered.is_none());
+    std::fs::remove_file(fleet.0.path().join("train.sample")).unwrap();
+    std::fs::write(config, "Host train\nhostname new").unwrap();
+    fleet.json(&["hosts", "train"], 0);
+    assert!(sample(1004)[2].triggered.is_none());
+    assert_eq!(sample(1005)[2].triggered.as_ref().unwrap().alias, "train");
+}
+
+#[test]
+fn dynamic_alerts_keep_their_scope_across_restart_and_group_edits() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.json(&["group", "create", "Lab"], 0);
+    fleet.json(&["alert", "add", "--group", "missing"], 2);
+    fleet.json(&["alert", "add", "--group", "Lab", "train"], 2);
+    fleet.json(&["alert", "add", "--group", "Lab", "--group", "Hosts"], 2);
+    assert_eq!(
+        fleet.json(&["daemon", "status"], 0)["data"]["running"],
+        false
+    );
+    let group = fleet.json(&["alert", "add", "--group", "Lab"], 0);
+    let all = fleet.json(&["alert", "add"], 0);
+    let fixed = fleet.json(&["alert", "add", "train"], 0);
+    fleet.json(&["group", "rename", "Lab", "Training"], 0);
+    fleet.json(&["daemon", "restart"], 0);
+    let renamed = fleet.json(&["alert", "add", "--group", "Training"], 0);
+    assert_eq!(renamed["data"]["id"], group["data"]["id"]);
+    assert_eq!(renamed["data"]["targets"]["group"], "Training");
+    assert_eq!(all["data"]["targets"], "all_visible");
+    let text = String::from_utf8(fleet.cli(&["alert", "list"]).output().unwrap().stdout).unwrap();
+    for label in ["Group: Training", "All visible hosts", "Fixed: train"] {
+        assert!(text.contains(label), "{text}");
+    }
+    fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap()
+        .shutdown()
+        .unwrap();
+    fleet.json(&["group", "remove", "Training"], 0);
+    assert_eq!(
+        fleet.json(&["alert", "list"], 0)["data"]["alerts"],
+        serde_json::json!([all["data"], fixed["data"]])
+    );
+}
+
+#[test]
 fn fixed_alert_keeps_one_id_through_reorganization_and_hiding() {
     let fleet = Fleet::new();
     fleet.configure("Host train eval spare", "{}");
@@ -109,12 +200,15 @@ fn fixed_alert_keeps_one_id_through_reorganization_and_hiding() {
     let alerts = feed.next_frame().unwrap().alerts;
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].id, id);
-    assert_eq!(alerts[0].targets, ["eval", "train"]);
+    assert_eq!(
+        alerts[0].targets,
+        fleetop_core::daemon::AlertTarget::Fixed(vec!["eval".into(), "train".into()])
+    );
     fleet.json(&["hide", "eval"], 0);
     fleet.json(&["unhide", "eval"], 0);
     let remaining = feed.next_frame().unwrap().alerts;
     assert_eq!(remaining[0].id, id);
-    assert_eq!(remaining[0].targets, ["train"]);
+    assert!(remaining[0].armed("train"));
     fleet.json(&["hide", "train"], 0);
     fleet.json(&["unhide", "train"], 0);
     assert!(feed.next_frame().unwrap().alerts.is_empty());

@@ -24,6 +24,7 @@ const HELP: &str = "Fleetop terminal client
 Usage: fleetop [OPTIONS] [COMMAND]
 
 Commands:
+  gui        Open or activate the Fleetop desktop
   daemon     Start, restart or check background monitoring
   status     Show live server and accelerator usage
   inspect    Show one server's system, accelerators, jobs and recent trends
@@ -188,13 +189,38 @@ fn main() -> ExitCode {
         "note" => return note::run(options, args, errors),
         "hide" | "unhide" => return visibility::run(command, options, args, errors),
         "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),
-        "" | "help" => (),
+        "" | "help" | "gui" => (),
         _ => errors.push(Error::input(format!("Unknown command: {command}"))),
     }
     if !errors.is_empty() {
         return output::failure(command, options.json, 2, &errors);
     }
-    if version {
+    if command == "gui" {
+        if options.help {
+            println!(
+                "Open or activate the Fleetop desktop.\n\nUsage: fleetop gui [OPTIONS]\n\nOptions:\n  --json      Print results as JSON\n  -h, --help  Show this guide\n\nExamples:\n  fleetop gui"
+            );
+        } else if let Err(error) = fleetop_core::daemon::open_gui() {
+            return output::failure(
+                command,
+                options.json,
+                1,
+                &[Error {
+                    code: "gui_unavailable",
+                    message: error.to_string(),
+                    alias: None,
+                    vendor: None,
+                }],
+            );
+        } else if options.json {
+            output::report(
+                command,
+                "success",
+                serde_json::json!({"requested":true}),
+                &[],
+            );
+        }
+    } else if version {
         println!("fleetop {}", fleetop_core::VERSION);
     } else if command == "help" && options.help {
         println!("{HELP_COMMAND}");

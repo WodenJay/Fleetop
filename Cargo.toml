@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/WodenJay/Fleetop"
 
 [workspace.dependencies]
-fleetop-core = { path = "crates/fleetop-core", version = "0.8" }
+fleetop-core = { path = "crates/fleetop-core", version = "=0.8.0" }
 
 [workspace.lints.clippy]
 self_named_module_files = "deny"

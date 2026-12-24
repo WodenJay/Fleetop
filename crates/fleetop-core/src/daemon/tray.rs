@@ -133,7 +133,7 @@ pub(super) fn run(
     }
 }
 
-pub(super) fn show() -> io::Result<()> {
+pub fn show() -> io::Result<()> {
     launch(false)
 }
 
@@ -155,6 +155,17 @@ pub(super) fn launch(shortcut: bool) -> io::Result<()> {
         command
     };
     if let Some(home) = super::home() {
+        if env::var_os("FLEETOP_TEST_FULL").is_some() {
+            let result = command
+                .current_dir(home)
+                .args(["--ui-smoke", "--package"])
+                .status()?;
+            return if result.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(result.to_string()))
+            };
+        }
         if !cfg!(debug_assertions) || env::var_os("FLEETOP_UI_SMOKE").is_none() {
             return Err(io::Error::other(
                 "Fleetop desktop is not installed in this isolated environment.",
@@ -165,11 +176,13 @@ pub(super) fn launch(shortcut: bool) -> io::Result<()> {
     if shortcut {
         command.arg("--shortcut");
     }
+    // The standalone CLI also opens the GUI without running a tray.
+    let generation = match GENERATION.get() {
+        Some(&generation) => generation,
+        None => super::stop_token(None)?,
+    };
     let mut child = command
-        .env(
-            super::LAUNCH_GENERATION,
-            GENERATION.get().unwrap().to_string(),
-        )
+        .env(super::LAUNCH_GENERATION, generation.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

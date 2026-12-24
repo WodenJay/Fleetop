@@ -120,10 +120,8 @@ impl Endpoint {
                 Ok(file) => break file,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
-                    let name: Vec<_> = self.name.encode_utf16().chain([0]).collect();
-                    // SAFETY: name is terminated and lives until the call returns.
-                    if unsafe { WaitNamedPipeW(name.as_ptr(), 2000) } == 0 {
-                        return Err(io::Error::last_os_error());
+                    if !self.wait_for_pipe()? {
+                        return Ok(None);
                     }
                 }
                 Err(e) => return Err(e),
@@ -153,6 +151,20 @@ impl Endpoint {
             }
         }
         Ok(Some(pipe))
+    }
+
+    fn wait_for_pipe(&self) -> io::Result<bool> {
+        let name: Vec<_> = self.name.encode_utf16().chain([0]).collect();
+        // SAFETY: name is terminated and lives until the call returns.
+        if unsafe { WaitNamedPipeW(name.as_ptr(), 2000) } != 0 {
+            return Ok(true);
+        }
+        // Restart can remove the last busy instance between open and wait.
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::NotFound {
+            return Ok(false);
+        }
+        Err(error)
     }
 
     fn pipe(&self, first: bool) -> io::Result<File> {
@@ -209,6 +221,20 @@ impl Endpoint {
             next,
         })
     }
+}
+
+#[test]
+fn restart_can_remove_a_busy_pipe_before_the_wait() {
+    let endpoint = Endpoint::new(&format!("-restart-test-{}", std::process::id())).unwrap();
+    let listener = endpoint.pipe(true).unwrap();
+    let client = endpoint.connect().unwrap().unwrap();
+    assert_eq!(
+        File::open(&endpoint.name).unwrap_err().raw_os_error(),
+        Some(ERROR_PIPE_BUSY as i32)
+    );
+    drop(client);
+    drop(listener);
+    assert!(!endpoint.wait_for_pipe().unwrap());
 }
 
 pub(super) struct Listener {

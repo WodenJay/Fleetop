@@ -1,3 +1,4 @@
 .pi
 .worktrees
+/dist/
 target
