@@ -214,8 +214,10 @@ impl Fleetop {
                 .px(dp((width - cards_width) / 2.))
                 .child(content.child(self.user_table(cards_width, cx)));
         }
-        let show_empty_groups =
-            !filter.active() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
+        let show_empty_groups = !filter.active()
+            && self.sessions.sections().iter().any(|s| {
+                !s.hosts.is_empty() || !matches!(s.name.as_str(), "Hosts" | PINNED | UNREACHABLE)
+            });
         let columns = ((cards_width + 8.) / (194. + 8.)).floor().max(1.) as u16;
         let mut cards = cards::Cards::new(cards_width, columns, self);
         let mut found = false;
@@ -294,6 +296,10 @@ impl Fleetop {
                     )
                 })
                 .child(div().flex_1().h(px(1.)).bg(rgb(p.line)))
+                .when(
+                    !matches!(section.name.as_str(), PINNED | UNREACHABLE),
+                    |header| header.child(super::organize::group_menu(&section.name, cx)),
+                )
                 .when(
                     section.name == UNREACHABLE && self.sessions.can_retry_any(),
                     |header| {

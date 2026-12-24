@@ -36,6 +36,7 @@ fn nested_includes_update_inventory_and_live_scopes() {
     options.scope.groups.push("Lab".into());
     let mut lab = second.subscribe(vec![]).with_options(options);
     assert!(lab.next_status().unwrap().servers.is_empty());
+    fleet.json(&["group", "rename", "Lab", "Team"], 0);
     fs::write(&included, "Host eval private").unwrap();
     fleet.wait_for("eval-2048");
     assert_eq!(
@@ -49,6 +50,7 @@ fn nested_includes_update_inventory_and_live_scopes() {
     let group = lab.refresh().unwrap();
     assert_eq!(group.servers.len(), 1);
     assert_eq!(group.servers[0].alias, "eval");
+    assert!(group.groups.contains_key("Team"));
     fs::remove_file(included).unwrap();
     assert_eq!(
         fleet.json(&["hosts"], 0)["data"].as_array().unwrap().len(),
@@ -92,6 +94,10 @@ fn retarget_drops_history_without_restarting_neighbors() {
     };
     let first = train();
     assert_eq!(first.ram.total_mib, Some(1024));
+    let mut alerts = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    alerts.set_alert("train", true).unwrap();
     fleet.sample("train", 2048);
     let mut confirmation = fleetop_core::model::Confirmation::default();
     let mut before = train();
@@ -120,6 +126,7 @@ fn retarget_drops_history_without_restarting_neighbors() {
         fleet.json(&["status", "train"], 0);
         let current = train();
         assert!(!confirmation.observe(Some(&current)));
+        assert!(alerts.dashboard().next_frame().unwrap().alerts[0].armed("train"));
         assert_eq!(current.cpu_history.len(), 1);
         assert_eq!(current.gpus[0].memory_history.len(), 1);
         assert_eq!(
@@ -133,6 +140,8 @@ fn retarget_drops_history_without_restarting_neighbors() {
     }
     fs::write(&config, "Host train\nhostname new\nuser bob\n# comment").unwrap();
     config_row();
+    fleet.sample("train", 4096);
+    fleet.wait_for("notifications");
     assert_eq!(fleet.sessions("train"), 3);
     assert!(!fleet.0.path().join("train.overlap").exists());
     assert_eq!(fleet.sessions("stable"), 1);
