@@ -7,6 +7,8 @@ mod local;
 #[path = "windows.rs"]
 mod local;
 
+mod devices;
+pub use devices::{DeviceDetails, DeviceUser};
 mod live;
 pub use live::{
     Dashboard, Device, Outcome, Reconnect, Server, Settings, State, Status, StatusOptions,
@@ -306,7 +308,7 @@ impl Subscription<'_> {
             Request::Status {
                 aliases: self.aliases.clone(),
                 after: self.after,
-                options: self.options,
+                options: self.options.clone(),
                 wait,
             },
         )?;
@@ -364,9 +366,9 @@ fn serve() -> io::Result<()> {
                                 requested = options.fresh.then(time::OffsetDateTime::now_utc);
                             }
                             let frame = if wait {
-                                live.status(&aliases, after, requested, options.timeout)
+                                live.status(&aliases, after, requested, &options)
                             } else {
-                                live.refresh(&aliases, requested)
+                                live.refresh(&aliases, &options, requested)
                             };
                             send(&mut conn, frame)
                         }

@@ -15,8 +15,10 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct StatusOptions {
+    pub groups: Vec<String>,
+    pub pinned: bool,
     pub fresh: bool,
     pub timeout: Duration,
 }
@@ -24,6 +26,8 @@ pub struct StatusOptions {
 impl Default for StatusOptions {
     fn default() -> Self {
         Self {
+            groups: Vec::new(),
+            pinned: false,
             fresh: false,
             timeout: Duration::from_secs(15),
         }
@@ -33,6 +37,7 @@ impl Default for StatusOptions {
 #[derive(Serialize, Deserialize)]
 pub struct Status {
     pub servers: Vec<Server>,
+    pub(super) device_data: std::collections::BTreeMap<String, super::devices::DeviceData>,
     pub summary: Totals,
     pub users: std::collections::BTreeMap<String, crate::users::Usage>,
 }
@@ -545,14 +550,19 @@ impl Live {
         aliases: &[String],
         after: Option<u64>,
         requested: Option<OffsetDateTime>,
-        timeout: Duration,
+        options: &StatusOptions,
     ) -> (u64, Status) {
         let mut readings = self.readings.lock().unwrap();
         if after.is_none() {
-            let Readings { hosts, retries, .. } = &mut *readings;
+            let Readings {
+                hosts,
+                retries,
+                settings,
+                ..
+            } = &mut *readings;
             let mut started = false;
             for host in hosts {
-                if (aliases.is_empty() || aliases.contains(&host.alias))
+                if options.selects(aliases, &settings.organization, &host.alias)
                     && let Some(retry) = retries.get(&host.alias)
                     && host
                         .failure
@@ -570,25 +580,30 @@ impl Live {
         }
         let (readings, wait) = self
             .changed
-            .wait_timeout_while(readings, timeout, |r| {
+            .wait_timeout_while(readings, options.timeout, |r| {
                 if let Some(after) = after {
                     return r.revision == after;
                 }
                 let now = OffsetDateTime::now_utc();
-                r.selected(aliases).any(|h| match &h.failure {
+                r.selected(aliases, options).any(|h| match &h.failure {
                     Some(f) => !f.can_retry_now(),
                     None => !eligible(h, now, requested),
                 })
             })
             .unwrap();
-        readings.status(aliases, requested, wait.timed_out())
+        readings.status(aliases, options, requested, wait.timed_out())
     }
 
-    pub fn refresh(&self, aliases: &[String], requested: Option<OffsetDateTime>) -> (u64, Status) {
+    pub fn refresh(
+        &self,
+        aliases: &[String],
+        options: &StatusOptions,
+        requested: Option<OffsetDateTime>,
+    ) -> (u64, Status) {
         self.readings
             .lock()
             .unwrap()
-            .status(aliases, requested, false)
+            .status(aliases, options, requested, false)
     }
 }
 
@@ -596,20 +611,38 @@ fn eligible(h: &Snapshot, now: OffsetDateTime, requested: Option<OffsetDateTime>
     h.live_at(now) && requested.is_none_or(|at| h.last_seen > Some(at))
 }
 
+impl StatusOptions {
+    fn selects(&self, aliases: &[String], layout: &Organization, alias: &str) -> bool {
+        (aliases.is_empty() || aliases.iter().any(|a| a == alias))
+            && (!self.pinned || layout.pinned(alias))
+            && (self.groups.is_empty()
+                || self
+                    .groups
+                    .iter()
+                    .any(|g| g == layout.original_group(alias)))
+    }
+}
+
 impl Readings {
-    fn selected(&self, aliases: &[String]) -> impl Iterator<Item = &Snapshot> + Clone {
+    fn selected(
+        &self,
+        aliases: &[String],
+        options: &StatusOptions,
+    ) -> impl Iterator<Item = &Snapshot> + Clone {
+        let layout = &self.settings.organization;
         self.hosts
             .iter()
-            .filter(move |h| aliases.is_empty() || aliases.contains(&h.alias))
+            .filter(move |h| options.selects(aliases, layout, &h.alias))
     }
 
     fn status(
         &self,
         aliases: &[String],
+        options: &StatusOptions,
         requested: Option<OffsetDateTime>,
         timed_out: bool,
     ) -> (u64, Status) {
-        let hosts = self.selected(aliases);
+        let hosts = self.selected(aliases, options);
         let now = OffsetDateTime::now_utc();
         let current = |h: &Snapshot| eligible(h, now, requested);
         let summary = summary::totals_at(
@@ -617,6 +650,11 @@ impl Readings {
             now,
         );
         let users = crate::users::summarize(hosts.clone().filter(|h| current(h)));
+        let device_data = hosts
+            .clone()
+            .filter(|h| current(h))
+            .map(|h| (h.alias.clone(), super::devices::DeviceData::new(h)))
+            .collect();
         let servers = hosts
             .map(|h| Server::status(h, now, current(h), timed_out))
             .collect();
@@ -624,6 +662,7 @@ impl Readings {
             self.revision,
             Status {
                 servers,
+                device_data,
                 summary,
                 users,
             },

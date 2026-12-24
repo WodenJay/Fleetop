@@ -1,8 +1,9 @@
 mod daemon;
+mod devices;
 mod hosts;
 mod output;
+mod query;
 mod reconnect;
-mod status;
 mod watch;
 
 use output::Error;
@@ -16,6 +17,7 @@ Commands:
   daemon     Start or check background monitoring
   status     Show live server and accelerator usage
   reconnect  Retry failed SSH connections
+  devices    List accelerators, users and hardware readings
   hosts      List configured SSH aliases, including hidden servers
   help       Show this guide
 
@@ -48,15 +50,21 @@ struct Options {
 }
 
 impl Options {
-    fn validate_aliases(
+    fn validate_scope(
         &self,
         command: &str,
         aliases: &[String],
+        groups: &[String],
         errors: &mut Vec<Error>,
     ) -> Option<ExitCode> {
-        if !self.help && !aliases.is_empty() {
+        if !self.help && (!aliases.is_empty() || !groups.is_empty()) {
             match fleetop_core::daemon::Client::inventory() {
                 Ok((inventory, settings)) => {
+                    for name in groups {
+                        if name != "Hosts" && !settings.groups().any(|g| g == name) {
+                            errors.push(Error::input(format!("Unknown group: {name}")));
+                        }
+                    }
                     for alias in aliases {
                         if !inventory.contains(alias) || settings.hidden.contains(alias) {
                             errors.push(Error {
@@ -107,7 +115,7 @@ fn main() -> ExitCode {
             Ok(arg)
                 if matches!(
                     command.as_deref(),
-                    Some("hosts" | "daemon" | "status" | "reconnect")
+                    Some("hosts" | "daemon" | "status" | "devices" | "reconnect")
                 ) =>
             {
                 args.push(arg)
@@ -126,8 +134,8 @@ fn main() -> ExitCode {
         errors.push(Error::input("Use --version alone."));
     }
     match command {
-        "status" => return status::run(options, args, errors),
         "reconnect" => return reconnect::run(options, args, errors),
+        "status" | "devices" => return query::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "" | "help" => (),

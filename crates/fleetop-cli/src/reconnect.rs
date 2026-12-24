@@ -37,7 +37,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             aliases.push(arg);
         }
     }
-    if let Some(code) = options.validate_aliases("reconnect", &aliases, &mut errors) {
+    if let Some(code) = options.validate_scope("reconnect", &aliases, &[], &mut errors) {
         return code;
     }
     if options.help {
