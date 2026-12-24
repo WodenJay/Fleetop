@@ -1,7 +1,7 @@
 use super::*;
 
 fn sample(cli: &str, observations: &str) -> Snapshot {
-    let script = format!("printf '0020\\t1ae0005e\\t0\\n' > pci\n{}", collector())
+    let script = format!("printf '0020\\t1ae0005e\\t0\\n' > pci\n{}", script())
         .replace("/proc/bus/pci/devices", "pci")
         .replace("/sys/bus/pci/devices/*/device", "missing")
         .replace("# TPU observations", observations);

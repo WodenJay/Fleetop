@@ -11,7 +11,7 @@ fn sample_tools(
     count: usize,
 ) -> Vec<Snapshot> {
     super::sample_tools(
-        &collector(),
+        &script(),
         &[("amd-smi", amd), ("rocm-smi", rocm), ("nvidia-smi", nvidia)],
         count,
     )

@@ -6,7 +6,7 @@ fn sample(report: &str) -> Snapshot {
 
 fn collect(report: &str, status: i32, extra_source: &str) -> Snapshot {
     let tool = format!("cat <<'REPORT'\n{report}\nREPORT\nexit {status}");
-    let script = collector().replace("# Additional sources", extra_source);
+    let script = assemble(extra_source);
     sample_tools(&script, &[("npu-smi", Some(&tool))], 1)
         .pop()
         .unwrap()
