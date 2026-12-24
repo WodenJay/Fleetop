@@ -244,6 +244,9 @@ impl Change {
                     },
                     cx,
                 );
+                if !app.layout.hidden.contains(alias) {
+                    return;
+                }
                 let message = format!("Hidden {} · Undo", app.layout.display_name(alias));
                 let view = cx.entity().downgrade();
                 let alias = alias.to_owned();

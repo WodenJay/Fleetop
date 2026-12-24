@@ -309,6 +309,11 @@ pub(super) enum Change {
     },
     Preferences(Fields),
     Reconnect(Vec<String>),
+    #[serde(skip)]
+    Lease {
+        acquire: Vec<String>,
+        release: Vec<String>,
+    },
 }
 
 type Pending = (Change, async_channel::Sender<Result<u64, String>>);
@@ -316,6 +321,7 @@ type Pending = (Change, async_channel::Sender<Result<u64, String>>);
 struct Readings {
     settings: Settings,
     settings_revision: u64,
+    leases: HashMap<String, usize>,
     hosts: Vec<Snapshot>,
     revision: u64,
 }
@@ -340,23 +346,18 @@ impl Live {
         settings
             .organization
             .register(aliases.iter().map(String::as_str));
-        let hosts = aliases
-            .iter()
-            .filter(|alias| !settings.organization.hidden.contains(*alias))
-            .map(|alias| Snapshot {
-                alias: alias.clone(),
-                ..Default::default()
-            })
-            .collect();
+        let mut readings = Readings {
+            settings,
+            settings_revision: 0,
+            leases: HashMap::new(),
+            hosts: Vec::new(),
+            revision: 0,
+        };
+        readings.reconcile(&aliases);
         Arc::new(Self {
             started: Instant::now(),
             aliases,
-            readings: Mutex::new(Readings {
-                settings,
-                settings_revision: 0,
-                hosts,
-                revision: 0,
-            }),
+            readings: Mutex::new(readings),
             changed: Condvar::new(),
         })
     }
@@ -413,23 +414,27 @@ impl Live {
                     return Err(io::Error::other("Settings changed. Try your edit again."));
                 }
                 document.save(file, &settings, preferences)?;
-                r.hosts
-                    .retain(|h| !settings.organization.hidden.contains(&h.alias));
-                for alias in &self.aliases {
-                    if settings.organization.hidden.contains(alias) {
-                        continue;
-                    }
-                    if let Some(host) = r.hosts.iter_mut().find(|h| h.alias == *alias) {
-                        host.apply_rules(settings.ignored.get(alias).map_or(&[], Vec::as_slice));
-                    } else {
-                        r.hosts.push(Snapshot {
-                            alias: alias.clone(),
-                            ..Default::default()
-                        });
-                    }
+                for host in &mut r.hosts {
+                    host.apply_rules(settings.ignored.get(&host.alias).map_or(&[], Vec::as_slice));
                 }
                 r.settings = *settings;
                 r.settings_revision += 1;
+                r.reconcile(&self.aliases);
+            }
+            Change::Lease { acquire, release } => {
+                for alias in release {
+                    if let Some(count) = r.leases.get_mut(&alias) {
+                        *count -= 1;
+                        if *count == 0 {
+                            r.leases.remove(&alias);
+                        }
+                    }
+                }
+                for alias in acquire {
+                    *r.leases.entry(alias).or_default() += 1;
+                }
+                r.reconcile(&self.aliases);
+                return Ok(r.settings_revision);
             }
             Change::Reconnect(aliases) => {
                 for host in &mut r.hosts {
@@ -497,11 +502,9 @@ impl Live {
         result
     }
 
-    pub fn inventory(&self) -> (&[String], Organization) {
-        (
-            &self.aliases,
-            self.readings.lock().unwrap().settings.organization.clone(),
-        )
+    pub fn inventory(&self) -> (&[String], Settings, u64) {
+        let r = self.readings.lock().unwrap();
+        (&self.aliases, r.settings.clone(), r.settings_revision)
     }
 
     pub fn dashboard(&self, after: Option<u64>) -> (u64, Dashboard) {
@@ -514,7 +517,7 @@ impl Live {
         (
             readings.revision,
             Dashboard {
-                hosts: readings.hosts.clone(),
+                hosts: readings.scoped(&[]).cloned().collect(),
                 aliases: self.aliases.clone(),
                 settings: readings.settings.clone(),
                 settings_revision: readings.settings_revision,
@@ -549,19 +552,34 @@ impl Live {
         after: Option<u64>,
         requested: Option<OffsetDateTime>,
         options: &StatusOptions,
-    ) -> (u64, Status) {
-        let (readings, wait) = self
-            .changed
-            .wait_timeout_while(self.readings.lock().unwrap(), options.timeout, |r| {
-                if let Some(after) = after {
-                    return r.revision == after;
-                }
-                let now = OffsetDateTime::now_utc();
-                r.selected(aliases, options)
-                    .any(|h| h.failure.is_none() && !eligible(h, now, requested))
-            })
-            .unwrap();
-        readings.status(aliases, options, requested, wait.timed_out())
+        mut probe: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<(u64, Status)> {
+        let started = Instant::now();
+        let timeout = options.timeout;
+        loop {
+            let remaining = timeout.saturating_sub(started.elapsed());
+            let period = if aliases.is_empty() {
+                remaining
+            } else {
+                remaining.min(Duration::from_millis(250))
+            };
+            let (readings, wait) = self
+                .changed
+                .wait_timeout_while(self.readings.lock().unwrap(), period, |r| {
+                    if let Some(after) = after {
+                        return r.revision == after;
+                    }
+                    let now = OffsetDateTime::now_utc();
+                    r.selected(aliases, options)
+                        .any(|h| h.failure.is_none() && !eligible(h, now, requested))
+                })
+                .unwrap();
+            if !wait.timed_out() || started.elapsed() >= timeout {
+                return Ok(readings.status(aliases, options, requested, wait.timed_out()));
+            }
+            drop(readings);
+            probe()?;
+        }
     }
 
     pub fn refresh(
@@ -582,15 +600,39 @@ fn eligible(h: &Snapshot, now: OffsetDateTime, requested: Option<OffsetDateTime>
 }
 
 impl Readings {
+    fn reconcile(&mut self, aliases: &[String]) {
+        let needed = |alias: &String| {
+            !self.settings.organization.hidden.contains(alias) || self.leases.contains_key(alias)
+        };
+        self.hosts.retain(|h| needed(&h.alias));
+        for alias in aliases.iter().filter(|alias| needed(alias)) {
+            if !self.hosts.iter().any(|h| h.alias == *alias) {
+                self.hosts.push(Snapshot {
+                    alias: alias.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    fn scoped(&self, aliases: &[String]) -> impl Iterator<Item = &Snapshot> + Clone {
+        self.hosts.iter().filter(move |h| {
+            if aliases.is_empty() {
+                !self.settings.organization.hidden.contains(&h.alias)
+            } else {
+                aliases.contains(&h.alias)
+            }
+        })
+    }
+
     fn selected(
         &self,
         aliases: &[String],
         options: &StatusOptions,
     ) -> impl Iterator<Item = &Snapshot> + Clone {
         let layout = &self.settings.organization;
-        self.hosts.iter().filter(move |h| {
-            (aliases.is_empty() || aliases.contains(&h.alias))
-                && (!options.pinned || layout.pinned(&h.alias))
+        self.scoped(aliases).filter(move |h| {
+            (!options.pinned || layout.pinned(&h.alias))
                 && (options.groups.is_empty()
                     || options
                         .groups
