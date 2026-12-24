@@ -14,7 +14,7 @@ const HELP: &str = "Show connectivity, CPU, memory and accelerator usage.
 Usage: fleetop status [OPTIONS] [ALIAS...]
 
 Arguments:
-  ALIAS...          Unhidden SSH aliases (default: all unhidden servers)
+  ALIAS...          SSH aliases (default: all unhidden servers)
 
 Options:
 {watch_help}
@@ -30,7 +30,8 @@ Options:
   -h, --help        Show this guide
 
 Starts background monitoring for all unhidden servers, even when you select
-one alias. Reuses connected samples up to 3 seconds old. Mine counts devices
+one alias. Named hidden servers are monitored only for the query or watch.
+Reuses connected samples up to 3 seconds old. Mine counts devices
 used by your SSH login on each server. Partial memory includes only known
 amounts. An em dash means no reliable amount is available.
 
@@ -110,12 +111,12 @@ pub fn run(
                     }
                 }
                 for alias in &aliases {
-                    if !inventory.contains(alias) || settings.hidden.contains(alias) {
+                    if !inventory.contains(alias) {
                         errors.push(Error {
                             code: "unknown_alias",
                             vendor: None,
                             alias: Some(alias.clone()),
-                            message: format!("Unknown or hidden SSH alias: {alias}"),
+                            message: format!("Unknown SSH alias: {alias}"),
                         });
                     }
                 }

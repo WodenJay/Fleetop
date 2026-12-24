@@ -5,6 +5,7 @@ mod output;
 mod ps;
 mod query;
 mod rules;
+mod visibility;
 mod watch;
 
 use output::Error;
@@ -22,6 +23,8 @@ Commands:
   ignore     Ignore an exact command selected by live PID
   unignore   Remove a saved rule by ID
   hosts      List configured SSH aliases, including hidden servers
+  hide       Exclude SSH aliases from ordinary monitoring
+  unhide     Restore SSH aliases to ordinary monitoring
   help       Show this guide
 
 Global options:
@@ -77,7 +80,17 @@ fn main() -> ExitCode {
             Ok(arg)
                 if matches!(
                     command.as_deref(),
-                    Some("hosts" | "daemon" | "status" | "devices" | "ps" | "ignore" | "unignore")
+                    Some(
+                        "hosts"
+                            | "daemon"
+                            | "status"
+                            | "devices"
+                            | "ps"
+                            | "ignore"
+                            | "unignore"
+                            | "hide"
+                            | "unhide"
+                    )
                 ) =>
             {
                 args.push(arg)
@@ -100,6 +113,7 @@ fn main() -> ExitCode {
         "ignore" | "unignore" => return rules::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
+        "hide" | "unhide" => return visibility::run(command, options, args, errors),
         "" | "help" => (),
         _ => errors.push(Error::input(format!("Unknown command: {command}"))),
     }
