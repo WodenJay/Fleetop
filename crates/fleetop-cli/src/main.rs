@@ -1,7 +1,8 @@
 mod daemon;
+mod devices;
 mod hosts;
 mod output;
-mod status;
+mod query;
 mod watch;
 
 use output::Error;
@@ -14,6 +15,7 @@ Usage: fleetop [OPTIONS] [COMMAND]
 Commands:
   daemon     Start or check background monitoring
   status     Show live server and accelerator usage
+  devices    List accelerators, users and hardware readings
   hosts      List configured SSH aliases, including hidden servers
   help       Show this guide
 
@@ -67,7 +69,12 @@ fn main() -> ExitCode {
     let mut args = vec![];
     for arg in std::env::args_os().skip(1) {
         match arg.into_string() {
-            Ok(arg) if matches!(command.as_deref(), Some("hosts" | "daemon" | "status")) => {
+            Ok(arg)
+                if matches!(
+                    command.as_deref(),
+                    Some("hosts" | "daemon" | "status" | "devices")
+                ) =>
+            {
                 args.push(arg)
             }
             Ok(arg) if options.flag(&arg) => (),
@@ -84,7 +91,7 @@ fn main() -> ExitCode {
         errors.push(Error::input("Use --version alone."));
     }
     match command {
-        "status" => return status::run(options, args, errors),
+        "status" | "devices" => return query::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "" | "help" => (),

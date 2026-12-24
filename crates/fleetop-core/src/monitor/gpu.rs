@@ -176,7 +176,8 @@ fn device(
     };
     // Older NVIDIA drivers omit the MIG field but still report a UUID.
     let mode = fields.next();
-    gpu.mig_enabled = vendor == Vendor::Nvidia && mode == Some("Enabled");
+    gpu.mig_known = vendor == Vendor::Nvidia && matches!(mode, Some("Enabled" | "Disabled"));
+    gpu.mig_enabled = gpu.mig_known && mode == Some("Enabled");
     let physical = fields
         .next()
         .or_else(|| mode.filter(|s| s.starts_with("GPU-")))
