@@ -102,13 +102,14 @@ fn command(hex: &str) -> Option<ProcessCommand> {
     }
     // Hash argv before display formatting loses argument boundaries and invalid UTF-8.
     let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
-    // Only argv[0] can supply a persistent label, never a later argument.
+    // A rewritten process title can include arguments in argv[0]. Never
+    // persist a basename from a path embedded in an ambiguous title.
     let argv0 = bytes.split(|b| *b == 0).next()?;
-    let program = String::from_utf8_lossy(argv0)
-        .rsplit('/')
-        .next()?
-        .split_whitespace()
-        .next()
+    let program = std::str::from_utf8(argv0)
+        .ok()
+        .filter(|s| !s.contains(|c: char| c.is_whitespace() || c.is_control()))
+        .and_then(|s| s.rsplit('/').next())
+        .filter(|name| !name.is_empty())
         .map(str::to_owned);
     for byte in &mut bytes {
         if byte.is_ascii_control() {

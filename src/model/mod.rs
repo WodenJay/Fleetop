@@ -185,6 +185,19 @@ impl Snapshot {
         self.last_seen.is_some() && self.failure.is_none()
     }
 
+    pub fn filter_processes(&mut self, ignored: impl Fn(&Process) -> bool) {
+        let Some(jobs) = &mut self.processes else {
+            return;
+        };
+        let had_ignored = !self.ignored_processes.is_empty();
+        jobs.append(&mut self.ignored_processes);
+        self.ignored_processes
+            .extend(jobs.extract_if(.., |job| ignored(job)));
+        if had_ignored || !self.ignored_processes.is_empty() {
+            self.refresh_allocations();
+        }
+    }
+
     pub fn refresh_allocations(&mut self) {
         let Some(jobs) = &self.processes else { return };
         for gpu in &mut self.gpus {

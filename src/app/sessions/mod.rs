@@ -35,16 +35,9 @@ impl<T> Default for Sessions<T> {
 }
 
 fn apply_rules(host: &mut Snapshot, rules: &[IgnoreRule]) {
-    if rules.is_empty() && host.ignored_processes.is_empty() {
-        return;
+    if !rules.is_empty() || !host.ignored_processes.is_empty() {
+        host.filter_processes(|job| rules.iter().any(|rule| rule.matches(job)));
     }
-    let Some(jobs) = &mut host.processes else {
-        return;
-    };
-    jobs.append(&mut host.ignored_processes);
-    host.ignored_processes
-        .extend(jobs.extract_if(.., |job| rules.iter().any(|rule| rule.matches(job))));
-    host.refresh_allocations();
 }
 
 impl<T> Sessions<T> {

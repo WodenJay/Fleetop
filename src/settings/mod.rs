@@ -368,21 +368,34 @@ mod tests {
     use super::*;
     use crate::model::Snapshot;
 
-    #[test]
-    fn an_empty_program_never_exposes_the_first_argument_as_its_name() {
+    fn process_with_args(args: &str) -> crate::model::Process {
         let host = crate::monitor::sample_frame(
-            b"@fleetop:gpu
+            format!(
+                "@fleetop:gpu
 0,A100,0,12,81920
 @fleetop:gpu-status 0
 @fleetop:process
 gpu 0
 job 0 42 12
 ps 42 root 0 5
-args 42 1 0073656372657400
+args 42 1 {args}
 @fleetop:end
-",
+"
+            )
+            .as_bytes(),
         );
-        assert!(IgnoreRule::from_process(&host.processes.unwrap()[0]).is_none());
+        host.processes.unwrap().pop().unwrap()
+    }
+
+    #[test]
+    fn ambiguous_program_names_never_expose_arguments() {
+        // Empty argv[0] followed by a secret; a rewritten title containing a path.
+        for args in [
+            "0073656372657400",
+            "776f726b6572202d2d636f6e6669673d2f73656372657400",
+        ] {
+            assert!(IgnoreRule::from_process(&process_with_args(args)).is_none());
+        }
     }
 
     #[test]
@@ -390,19 +403,7 @@ args 42 1 0073656372657400
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("layout.json");
         let mut layout = Layout::open(Some(path.clone()));
-        let mut host = crate::monitor::sample_frame(
-            b"@fleetop:gpu
-0,A100,0,12,81920
-@fleetop:gpu-status 0
-@fleetop:process
-gpu 0
-job 0 42 12
-ps 42 root 0 5
-args 42 1 2f62696e2f586f72670073656372657400
-@fleetop:end
-",
-        );
-        let job = &mut host.processes.as_mut().unwrap()[0];
+        let job = &mut process_with_args("2f62696e2f586f72670073656372657400");
         let rule = IgnoreRule::from_process(job).unwrap();
         layout.set_ignored("lab", &rule, true);
         layout.save();
@@ -413,6 +414,7 @@ args 42 1 2f62696e2f586f72670073656372657400
         assert_eq!(saved.program, "Xorg");
         job.pid = 101;
         assert!(saved.matches(job));
+        assert!(!saved.matches(&process_with_args("2f62696e2f586f7267003a3000")));
         job.user = Some("alice".into());
         assert!(!saved.matches(job));
         layout.set_ignored("lab", &rule, false);

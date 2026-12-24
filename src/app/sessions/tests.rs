@@ -67,6 +67,15 @@ fn ignoring_an_exact_command_updates_all_matches_and_alerts() {
     assert!(host.gpus[0].allocations.is_empty());
     assert!(host.processes.as_ref().unwrap().is_empty());
     assert_eq!(host.ignored_processes.len(), 2);
+
+    let mut active = desktop();
+    active.gpus[0].utilization = Some(1);
+    sessions.update(&mut layout, "lab", Ok(active));
+    assert_eq!(sessions.hosts().next().unwrap().gpus_in_use(), 1);
+    let mut incomplete = desktop();
+    incomplete.gpus[0].processes_complete = false;
+    sessions.update(&mut layout, "lab", Ok(incomplete));
+    assert_eq!(sessions.hosts().next().unwrap().free_gpus(), 0);
     assert!(
         !sessions
             .update(&mut layout, "lab", Ok(desktop()))

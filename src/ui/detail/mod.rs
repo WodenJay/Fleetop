@@ -126,6 +126,7 @@ impl Fleetop {
                 },
             );
         let shown = self.motion.display(host);
+        let rules = self.layout.ignored(&host.alias);
         let body = div()
             .w(dp(content_width))
             .pt(dp(18.))
@@ -147,18 +148,12 @@ impl Fleetop {
                         .child(gpu_chart::devices(host, &self.motion, content_width, p)),
                 )
             })
-            .when(
-                host.last_seen.is_some() || !self.layout.ignored(&host.alias).is_empty(),
-                |body| {
-                    body.child(detail.table.render(
-                        host,
-                        self.layout.ignored(&host.alias),
-                        &self.motion.users,
-                        content_width,
-                        cx,
-                    ))
-                },
-            );
+            .when(host.last_seen.is_some() || !rules.is_empty(), |body| {
+                let table = detail
+                    .table
+                    .render(host, rules, &self.motion.users, content_width, cx);
+                body.child(table.when(!host.live() && !detail.table.ignored, |t| t.opacity(0.5)))
+            });
         let mut layer = div()
             .absolute()
             .inset_0()

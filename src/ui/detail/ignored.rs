@@ -20,16 +20,16 @@ pub(super) fn tabs(running: String, count: usize, ignored: bool, cx: &Context<Fl
                 .into_iter()
                 .enumerate()
                 .map(|(i, label)| {
-                    let show = i == 1;
+                    let is_ignored_tab = i == 1;
                     Button::new(("process-tab", i))
                         .small()
                         .ghost()
                         .label(label)
-                        .when(show, |b| b.icon(Icon::new(IconName::EyeOff)))
-                        .when(show == ignored, |b| b.bg(rgb(p.highlight)))
+                        .when(is_ignored_tab, |b| b.icon(Icon::new(IconName::EyeOff)))
+                        .when(is_ignored_tab == ignored, |b| b.bg(rgb(p.highlight)))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(detail) = app.overlays.detail_mut() {
-                                detail.table.ignored = show;
+                                detail.table.ignored = is_ignored_tab;
                                 cx.notify();
                             }
                         }))
@@ -63,20 +63,37 @@ pub(super) fn action(id: usize, rule: IgnoreRule, ignore: bool, cx: &Context<Fle
         }))
 }
 
-pub(super) fn status<'a>(host: &'a Snapshot, rule: &IgnoreRule) -> (&'static str, &'a str) {
+#[derive(Debug, PartialEq)]
+enum Status<'a> {
+    Running(&'a str),
+    NotRunning,
+    Unknown,
+}
+
+fn status<'a>(host: &'a Snapshot, rule: &IgnoreRule) -> Status<'a> {
     let Some(jobs) = host.processes.as_ref().filter(|_| host.live()) else {
-        return ("Unknown", "—");
+        return Status::Unknown;
     };
-    if let Some(job) = host.ignored_processes.iter().find(|job| rule.matches(job)) {
-        return ("Running", job.command_text().unwrap_or("—"));
+    if let Some(command) = host
+        .ignored_processes
+        .iter()
+        .find(|job| rule.matches(job))
+        .and_then(|job| job.command_text())
+    {
+        return Status::Running(command);
     }
-    if host.gpus.iter().any(|g| !g.processes_complete)
-        || !host.vendor_errors.is_empty()
+    // A conditions query can fail even when the inventory and process list succeeded.
+    let missing_inventory = host
+        .vendor_errors
+        .iter()
+        .any(|vendor| !host.gpus.iter().any(|g| g.id.vendor == *vendor));
+    if missing_inventory
+        || host.gpus.iter().any(|g| !g.processes_complete)
         || jobs.iter().any(|job| rule.could_match(job))
     {
-        return ("Unknown", "—");
+        return Status::Unknown;
     }
-    ("Not running", "—")
+    Status::NotRunning
 }
 
 pub(super) fn render(
@@ -106,7 +123,11 @@ pub(super) fn render(
         .overflow_hidden()
         .child(header)
         .children(rules.iter().enumerate().map(|(i, rule)| {
-            let (state, command) = status(host, rule);
+            let (state, color, command) = match status(host, rule) {
+                Status::Running(command) => ("Running", p.online, command),
+                Status::NotRunning => ("Not running", p.muted, "—"),
+                Status::Unknown => ("Unknown", p.muted, "—"),
+            };
             line()
                 .py(dp(9.))
                 .border_t_1()
@@ -114,15 +135,7 @@ pub(super) fn render(
                 .text_size(dp(12.))
                 .child(cell(124.).flex().child(user(&rule.user, host, users, p)))
                 .child(cell(128.).font_family(MONO).child(rule.program.clone()))
-                .child(
-                    cell(100.)
-                        .text_color(rgb(if state == "Running" {
-                            p.online
-                        } else {
-                            p.muted
-                        }))
-                        .child(state),
-                )
+                .child(cell(100.).text_color(rgb(color)).child(state))
                 .child(
                     div()
                         .flex_1()
@@ -133,4 +146,42 @@ pub(super) fn render(
                 .child(action(i, rule.clone(), false, cx))
         }));
     div().id("ignored-scroll").overflow_x_scroll().child(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{IgnoreRule, Status, status};
+    use crate::model::Process;
+
+    #[test]
+    fn ignored_command_is_only_shown_while_running() {
+        let mut host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0,A100,0,8,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 0 8 8
+ps 8 root 0 100
+args 8 42 586f7267003a3000
+@fleetop:conditions
+query-failed
+@fleetop:end
+",
+        );
+        let job = host.processes.as_mut().unwrap().pop().unwrap();
+        let rule = IgnoreRule::from_process(&job).unwrap();
+        host.ignored_processes.push(job);
+        assert_eq!(status(&host, &rule), Status::Running("Xorg :0"));
+        host.ignored_processes.clear();
+        assert_eq!(status(&host, &rule), Status::NotRunning);
+        let job = host.processes.as_mut().unwrap();
+        job.push(Process {
+            user: Some("root".into()),
+            ..Default::default()
+        });
+        assert_eq!(status(&host, &rule), Status::Unknown);
+        host.processes = None;
+        assert_eq!(status(&host, &rule), Status::Unknown);
+    }
 }

@@ -342,36 +342,6 @@ mod tests {
     use super::{Column, Process, Table};
 
     #[test]
-    fn ignored_command_is_only_shown_while_running() {
-        let mut host = crate::monitor::sample_frame(
-            b"@fleetop:gpu
-0,A100,0,8,81920
-@fleetop:gpu-status 0
-@fleetop:process
-gpu 0
-job 0 8 8
-ps 8 root 0 100
-args 8 42 586f7267003a3000
-@fleetop:end
-",
-        );
-        let job = host.processes.as_mut().unwrap().pop().unwrap();
-        let rule = crate::settings::IgnoreRule::from_process(&job).unwrap();
-        host.ignored_processes.push(job);
-        assert_eq!(super::ignored::status(&host, &rule), ("Running", "Xorg :0"));
-        host.ignored_processes.clear();
-        assert_eq!(super::ignored::status(&host, &rule), ("Not running", "—"));
-        let job = host.processes.as_mut().unwrap();
-        job.push(Process {
-            user: Some("root".into()),
-            ..Default::default()
-        });
-        assert_eq!(super::ignored::status(&host, &rule), ("Unknown", "—"));
-        host.processes = None;
-        assert_eq!(super::ignored::status(&host, &rule), ("Unknown", "—"));
-    }
-
-    #[test]
     fn shared_job_lists_each_vendor_and_only_reported_memory() {
         let host = crate::monitor::sample_frame(
             b"@fleetop:gpu
