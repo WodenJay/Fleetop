@@ -34,13 +34,13 @@ fn help(action: &str) {
 
 Usage: fleetop note [OPTIONS] {usage}
 
-Use an SSH alias for ALIAS. Hidden servers are allowed.
-This command does not start monitoring.
-
 Options:
   --json      Print results as JSON
   -h, --help  Show this guide
   --          Treat remaining arguments as literal values
+
+Use an SSH alias for ALIAS. Hidden servers are allowed.
+This command does not start monitoring.
 
 Examples:
   fleetop note {example}"

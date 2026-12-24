@@ -11,9 +11,10 @@ Usage: fleetop ignore [OPTIONS] ALIAS PID
 
 Arguments:
   ALIAS  SSH alias (hidden servers are contacted temporarily)
-  PID    Positive process ID from a live sample with known user and command
+  PID    Positive process ID from a live sample with known user and command";
 
-Starts monitoring all unhidden servers. All matching jobs are ignored immediately.
+const IGNORE_NOTES: &str =
+    "Starts monitoring all unhidden servers. All matching jobs are ignored immediately.
 Measured memory and utilization are unchanged. See ps --ignored for rule IDs.
 
 Examples:
@@ -25,9 +26,9 @@ Usage: fleetop unignore [OPTIONS] ALIAS ID
 
 Arguments:
   ALIAS  SSH alias
-  ID     Rule ID shown by ps --ignored for this alias
+  ID     Rule ID shown by ps --ignored for this alias";
 
-Does not start monitoring.
+const UNIGNORE_NOTES: &str = "Does not start monitoring.
 
 Examples:
   fleetop unignore train 14cc9d0123";
@@ -74,8 +75,9 @@ pub fn run(
     }
     if options.help {
         println!(
-            "{}\n\nOptions:\n  --json      Print the result as JSON\n  --wide      Show untruncated output\n  --no-color  Disable color\n  -h, --help  Show this guide",
-            if ignore { IGNORE } else { UNIGNORE }
+            "{}\n\nOptions:\n  --json      Print the result as JSON\n  --wide      Show untruncated output\n  --no-color  Disable color\n  -h, --help  Show this guide\n\n{}",
+            if ignore { IGNORE } else { UNIGNORE },
+            if ignore { IGNORE_NOTES } else { UNIGNORE_NOTES }
         );
         return ExitCode::SUCCESS;
     }

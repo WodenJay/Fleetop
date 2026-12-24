@@ -60,18 +60,23 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
 
 Usage: fleetop group {usage} [OPTIONS]
 
-Changes are shared without starting monitoring. Hosts is the default group.
-Pinned and Unreachable are reserved sections. New names must be unique
-ignoring case, with no outer whitespace, leading dash or control characters.
-
 Options:
   --json      Print results as JSON
   --wide      Show complete table values
   --no-color  Disable terminal color
   -h, --help  Show this guide
 
+Changes are shared without starting monitoring. Hosts is the default group.
+Pinned and Unreachable are reserved sections. New names must be unique
+ignoring case, with no outer whitespace, leading dash or control characters.{}
+
 Examples:
-  fleetop group {example}"
+  fleetop group {example}",
+            if matches!(action, "remove" | "") {
+                "\nRemoving a group cancels its waiting alerts."
+            } else {
+                ""
+            }
         );
         return ExitCode::SUCCESS;
     }

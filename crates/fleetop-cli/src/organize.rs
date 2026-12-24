@@ -28,12 +28,12 @@ fn help(command: &str) {
 
 Usage: fleetop {command} [OPTIONS] {usage}
 
-Use exact SSH aliases from fleetop hosts. All must be valid. Changes are
-shared with the dashboard and saved without starting monitoring.
-
 Options:
   --json      Print results as JSON
   -h, --help  Show this guide
+
+Use exact SSH aliases from fleetop hosts. All must be valid. Changes are
+shared with the dashboard and saved without starting monitoring.
 
 Examples:
   fleetop {command} {example}"

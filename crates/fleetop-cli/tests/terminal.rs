@@ -190,6 +190,30 @@ fn corrupt_or_unreadable_settings_are_runtime_errors() {
 }
 
 #[test]
+fn help_explains_persistent_effects_after_options() {
+    for (args, note) in [
+        (&["hide", "--help"][..], "permanently"),
+        (&["group", "remove", "--help"], "waiting alerts"),
+        (&["update", "--help"], "starts monitoring"),
+        (&["ignore", "--help"], "Starts monitoring"),
+        (&["unignore", "--help"], "Does not start monitoring"),
+        (&["pin", "--help"], "without starting monitoring"),
+        (&["note", "set", "--help"], "does not start monitoring"),
+    ] {
+        let out = run(args);
+        let text = String::from_utf8(out.stdout).unwrap();
+        let notes = text
+            .split_once("Options:")
+            .unwrap()
+            .1
+            .split_once("Examples:")
+            .unwrap()
+            .0;
+        assert!(notes.contains(note), "{text}");
+    }
+}
+
+#[test]
 fn hosts_help_scopes_and_validation() {
     let help = run(&["hosts", "--help"]);
     assert!(help.status.success());

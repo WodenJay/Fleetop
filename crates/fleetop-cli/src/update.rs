@@ -17,6 +17,9 @@ Options:
   --json      Print the result as JSON
   -h, --help  Show this guide
 
+Even --check starts monitoring all unhidden servers if the daemon is stopped.
+Installing an update restarts the daemon.
+
 Examples:
   fleetop update --check --json
   fleetop update";

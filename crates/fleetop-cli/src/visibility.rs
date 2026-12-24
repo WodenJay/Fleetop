@@ -45,6 +45,8 @@ Options:
 
 Changes take effect immediately without starting a stopped daemon.
 Hidden servers remain in hosts and can still be queried or watched by alias.
+Hiding a server permanently removes it from waiting alerts for specific
+aliases. An alert is canceled when its last target is removed.
 
 Examples:
   fleetop {command} train
