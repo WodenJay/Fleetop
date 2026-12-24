@@ -1,5 +1,6 @@
 mod daemon;
 mod devices;
+mod free;
 mod hosts;
 mod organize;
 mod output;
@@ -21,6 +22,7 @@ Commands:
   status     Show live server and accelerator usage
   reconnect  Retry failed SSH connections
   devices    List accelerators, users and hardware readings
+  free       List confirmed free accelerators
   ps         List jobs using accelerators
   hosts      List configured SSH aliases, including hidden servers
   hide       Exclude SSH aliases from ordinary monitoring
@@ -129,6 +131,7 @@ fn main() -> ExitCode {
                             | "daemon"
                             | "status"
                             | "devices"
+                            | "free"
                             | "ps"
                             | "hide"
                             | "unhide"
@@ -156,7 +159,7 @@ fn main() -> ExitCode {
     }
     match command {
         "reconnect" => return reconnect::run(options, args, errors),
-        "status" | "devices" | "ps" => return query::run(command, options, args, errors),
+        "status" | "devices" | "free" | "ps" => return query::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "hide" | "unhide" => return visibility::run(command, options, args, errors),
