@@ -18,7 +18,7 @@ install -Dm755 "$cli" "$app/usr/bin/fleetop"
 install -Dm755 "$binary" "$app/usr/bin/fleetop-gui"
 install -Dm644 "$assets/icon.png" "$app/usr/share/icons/hicolor/512x512/apps/fleetop.png"
 install -Dm644 packaging/fleetop.desktop "$app/usr/share/applications/fleetop.desktop"
-ln -s usr/bin/fleetop-gui "$app/AppRun"
+install -m755 packaging/AppRun "$app/AppRun"
 ln -s usr/share/applications/fleetop.desktop "$app/fleetop.desktop"
 ln -s usr/share/icons/hicolor/512x512/apps/fleetop.png "$app/fleetop.png"
 ln -s fleetop.png "$app/.DirIcon"
@@ -32,9 +32,13 @@ chmod +x "$image"
 root=$work/squashfs-root
 [[ -x $root/AppRun && -x $root/usr/bin/fleetop ]]
 cmp "$cli" "$root/usr/bin/fleetop"
-cmp "$binary" "$root/AppRun"
+cmp "$binary" "$root/usr/bin/fleetop-gui"
+cmp packaging/AppRun "$root/AppRun"
+[[ $(APPDIR="$root" ARGV0=Fleetop.AppImage "$root/AppRun" --version) == "fleetop-gui $version" ]]
+ln -s "$image" "$work/fleetop"
+[[ $("$work/fleetop" --appimage-extract-and-run --version) == "fleetop $version" ]]
 cmp "$assets/icon.png" "$root/.DirIcon"
 cmp packaging/fleetop.desktop "$root/fleetop.desktop"
 desktop-file-validate "$root/fleetop.desktop"
-ldd "$root/AppRun" "$root/usr/bin/fleetop" | tee "$work/dependencies"
+ldd "$root/usr/bin/fleetop-gui" "$root/usr/bin/fleetop" | tee "$work/dependencies"
 if grep -q 'not found' "$work/dependencies"; then exit 1; fi

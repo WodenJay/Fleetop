@@ -35,9 +35,8 @@ fn main() {
         Some("--ui-smoke") => {
             let root = std::env::current_dir().unwrap();
             if std::env::var_os("FLEETOP_HOME")
-                .map(std::path::PathBuf::from)
-                .as_ref()
-                != Some(&root)
+                .and_then(|path| std::fs::canonicalize(path).ok())
+                != Some(root.canonicalize().unwrap())
             {
                 std::process::exit(2);
             }
