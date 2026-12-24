@@ -59,11 +59,7 @@ fn main() {
                     .nth(2)
                     .is_some_and(|arg| arg == "--stop")
                 {
-                    if let Some(client) =
-                        fleetop_core::daemon::Client::connect_isolated(&root).unwrap()
-                    {
-                        client.shutdown().unwrap();
-                    }
+                    fleetop_core::daemon::Client::stop().unwrap();
                     return;
                 }
                 if std::env::args_os()

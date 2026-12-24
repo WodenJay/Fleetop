@@ -124,8 +124,7 @@ impl Watch {
                     return Ok(code);
                 }
             }
-            std::thread::sleep(interval.saturating_sub(start.elapsed()));
-            frame = subscription.refresh()?;
+            frame = subscription.refresh_after(interval.saturating_sub(start.elapsed()))?;
         }
     }
 

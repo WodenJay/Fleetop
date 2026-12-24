@@ -1,4 +1,7 @@
+#[path = "support/child.rs"]
+mod child;
 mod support;
+use child::SpawnGuarded;
 use support::Fleet;
 
 #[test]
@@ -6,7 +9,7 @@ fn login_monitors_without_a_gui_and_shares_the_resident() {
     let fleet = Fleet::new();
     fleet.configure("Host train", r#"{"close":"quit"}"#);
     fleet.sample("train", 1024);
-    let mut login = fleet.cli(&["--autostart"]).spawn().unwrap();
+    let mut login = fleet.cli(&["--autostart"]).spawn_guarded();
     fleet.wait_for("train-1024");
     assert_eq!(
         fleet.json(&["daemon", "start"], 0)["data"]["pid"],
@@ -614,8 +617,7 @@ fn interrupted_hidden_watch_releases_the_collector_before_the_first_sample() {
     fleet.configure("Host train", r#"{"hidden":["train"]}"#);
     let mut watch = fleet
         .cli(&["status", "train", "--watch", "--timeout", "60"])
-        .spawn()
-        .unwrap();
+        .spawn_guarded();
     fleet.wait_for("train.sessions");
     watch.kill().unwrap();
     watch.wait().unwrap();

@@ -1,23 +1,40 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|background|autostart|toggle|coldpeek|peek|tile|drag|search|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|drag|search|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','background','autostart','toggle','coldpeek','peek','tile','drag','search','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario
+    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','drag','search','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
 if ($LASTEXITCODE) { throw 'Fleetop build failed' }
-$usesCli = $Scenario -in 'tray','select','notes','users','alerts','filters'
+$usesCli = $Scenario -in 'stop','tray','select','notes','users','alerts','filters'
 if ($usesCli) {
     & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
     if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
 }
 
-$root = "$repo\target\ui-smoke\$Mode-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff'))"
-New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
+$root = "$repo\target\ui-smoke\$Mode-$([Guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $root | Out-Null
 Write-Output $root
+try {
+New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
+# A private binary path identifies even detached fixture children after a failure.
+Copy-Item "$target\debug\fleetop-gui.exe" $root
+if ($usesCli) { Copy-Item "$target\debug\fleetop.exe" $root }
+function Get-FixtureGui {
+    $gui = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+    if ($gui.MainModule.FileName -ne "$root\fleetop-gui.exe") { throw 'Stale fixture PID' }
+    return $gui
+}
+function Set-FixtureEnvironment($info) {
+    foreach ($name in @($info.EnvironmentVariables.Keys)) {
+        if ($name -like 'FLEETOP_*') { $info.EnvironmentVariables.Remove($name) }
+    }
+    $info.EnvironmentVariables['FLEETOP_HOME'] = $root
+    $info.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
+}
 & rustc "$repo\crates\fleetop-cli\tests\support\ssh.rs" --out-dir $root
 if ($LASTEXITCODE) { throw 'Cannot build isolated SSH fixture' }
 $aliases = 1..12 | ForEach-Object { 'lab-{0:00}' -f $_ }
@@ -274,7 +291,7 @@ function Start-ColdPeek {
     Remove-Item "$root\gui.pid","$root\peek.shown" -ErrorAction Ignore
     Show-FromTray '--press'
     for ($i=0; $i -lt 100 -and !(Test-Path "$root\peek.shown"); $i++) { Start-Sleep -Milliseconds 50 }
-    [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+    Get-FixtureGui
 }
 function Edit-PeekNote([char]$letter) {
     if ($Mode -eq 'overview') { Click 271 192 } else { Click 1115 213 }
@@ -479,6 +496,20 @@ function Test-Interaction($process) {
             Write-Output "PASS: $Mode $Scenario"
             return
         }
+        'stop' {
+            if ($Mode -eq 'overview') { $x = 166; $y = 180 } else { $x = 995; $y = 201 }
+            Click $x $y
+            Wait-Frames $window 450
+            Send-Input $window 0x102 ([int][char]'Q') 1
+            Capture unfinished
+            $cli.Arguments = 'daemon stop'
+            $stop = [Diagnostics.Process]::Start($cli)
+            if (!$stop.WaitForExit(5000) -or $stop.ExitCode) { throw 'Daemon stop failed' }
+            if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'Daemon stop left the GUI running' }
+            $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+            if ($saved.text -ne ($notes['lab-01'].text + 'Q')) { throw 'Stopping lost the last edit' }
+            return
+        }
         'tray' {
             Assert-OneActivationRequest $window 'startup'
             Click 805 24
@@ -502,7 +533,7 @@ function Test-Interaction($process) {
             }
             Show-FromTray
             for ($i=0; $i -lt 50 -and (Get-Content "$root\gui.pid") -eq $process.Id; $i++) { Start-Sleep -Milliseconds 100 }
-            $restored = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+            $restored = Get-FixtureGui
             try {
                 for ($i=0; $i -lt 50 -and $restored.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $restored.Refresh() }
                 $window = $restored.MainWindowHandle
@@ -513,6 +544,16 @@ function Test-Interaction($process) {
                 if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Relaunch did not exit' }
                 Wait-Frames $window 500
                 Assert-OneActivationRequest $window 'relaunch'
+                Show-FromTray '--press'
+                Start-Sleep -Milliseconds 900
+                $peek = [Shot]::OtherVisibleWindow($restored.Id, $window)
+                if ($peek -eq [IntPtr]::Zero) { throw 'Missing Peek before tray Exit' }
+                Save-Frame $peek "$shots\before-exit.png"
+                Show-FromTray '--release'
+                Wait-Frames $peek 650
+                if ([Shot]::IsWindowVisible($peek) -or $restored.HasExited) { throw 'Expected warm Peek' }
+                Show-FromTray '--stop'
+                if (!$restored.WaitForExit(5000) -or $restored.ExitCode) { throw 'Tray Exit left the GUI running' }
             } finally {
                 if (!$restored.HasExited -and (!$restored.CloseMainWindow() -or !$restored.WaitForExit(5000))) { $restored.Kill() }
                 $restored.Dispose()
@@ -848,30 +889,26 @@ function Test-Interaction($process) {
     Write-Output "PASS: $Mode $Scenario"
 }
 
-$start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop-gui.exe", '--ui-smoke')
-$usesTray = $Scenario -in 'tray','background','autostart','toggle','coldpeek','peek','accelerators'
+$start = [Diagnostics.ProcessStartInfo]::new("$root\fleetop-gui.exe", '--ui-smoke')
+$usesTray = $Scenario -in 'stop','tray','background','autostart','toggle','coldpeek','peek','accelerators'
 if ($usesTray) { $start.Arguments += ' --tray' }
 if ($Scenario -in 'autostart','toggle','coldpeek') { $start.Arguments = '--autostart' }
 $start.UseShellExecute = $false
 $start.RedirectStandardInput = $usesTray
 $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
-$start.EnvironmentVariables['FLEETOP_HOME'] = $root
-$start.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
+Set-FixtureEnvironment $start
 if ($usesCli) {
-    $cli = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", 'status lab-01 --json')
+    $cli = [Diagnostics.ProcessStartInfo]::new("$root\fleetop.exe", 'status lab-01 --json')
     if ($Scenario -eq 'users') { $cli.Arguments = 'status --by-user --json' }
     $cli.UseShellExecute = $false
     $cli.CreateNoWindow = $true
     $cli.RedirectStandardOutput = $true
-    $cli.EnvironmentVariables['FLEETOP_HOME'] = $root
-    $cli.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
+    Set-FixtureEnvironment $cli
 }
-$start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
-$start.EnvironmentVariables.Remove('FLEETOP_RESUME')
 if ($Scenario -eq 'background') { $start.EnvironmentVariables['FLEETOP_RESUME'] = '{"background":true}' }
 $notes = @{}
-if (!$Scenario -or $Scenario -in 'notes','coldpeek') {
+if (!$Scenario -or $Scenario -in 'notes','coldpeek','stop') {
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $notes['lab-01'] = @{ text = "Reserved for evaluation`nCheck results before restarting."; updated = $now - 11520 }
     $notes['lab-03'] = @{ text = 'Training overnight'; updated = $now - 600 }
@@ -880,7 +917,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
     foreach ($scale in 'normal','large') {
         $layout = @{
             mode = $Mode.ToLowerInvariant(); theme = $theme; scale = $scale
-            shortcut_mode = $(if ($Scenario -in 'coldpeek','peek') { 'hold' } else { 'toggle' })
+            shortcut_mode = $(if ($Scenario -in 'tray','coldpeek','peek') { 'hold' } else { 'toggle' })
             groups = @(@{name='Training'; aliases=$aliases[0..7]}, @{name='Research'; aliases=$aliases[8..11]})
             hidden = @('lab-08'); names = @{'lab-03'='long-training-node-03'}
             notes = $notes; collapsed = @(if ($Scenario -eq 'draft') { 'Training','Research' })
@@ -910,7 +947,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                     elseif ($Scenario -eq 'toggle') { Show-FromTray '--press' } else { Show-FromTray }
                     for ($i=0; $i -lt 50 -and !(Test-Path "$root\gui.pid"); $i++) { Start-Sleep -Milliseconds 100 }
                     $p.Dispose()
-                    $p = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+                    $p = Get-FixtureGui
                     if ($Scenario -eq 'coldpeek') {
                         for ($i=0; $i -lt 100 -and !(Test-Path "$root\idle"); $i++) { Start-Sleep -Milliseconds 50 }
                         Start-Sleep -Milliseconds 800
@@ -1003,6 +1040,26 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
             $stop.Dispose()
             $start.Arguments = $argsBeforeStop
             if ($Scenario -eq 'select' -and @(Get-Content "$root\lab-01.sessions").Count -ne 2) { throw 'Expected one monitoring session per run' }
+        }
+    }
+}
+} finally {
+    # Retain only requested screenshots. Never stop by process name alone.
+    for ($attempt = 0; ; $attempt++) {
+        foreach ($child in Get-Process fleetop,fleetop-gui,ssh -ErrorAction SilentlyContinue) {
+            try {
+                if ($child.Path -in "$root\fleetop.exe","$root\fleetop-gui.exe","$root\ssh.exe") {
+                    $child.Kill()
+                    $null = $child.WaitForExit(5000)
+                }
+            } catch [InvalidOperationException] { } finally { $child.Dispose() }
+        }
+        try {
+            Get-ChildItem -LiteralPath $root -Force | Where-Object Name -ne screenshots | Remove-Item -Recurse -Force
+            break
+        } catch {
+            if ($attempt -ge 20) { throw }
+            Start-Sleep -Milliseconds 100
         }
     }
 }

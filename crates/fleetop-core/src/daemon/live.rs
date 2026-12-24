@@ -350,7 +350,7 @@ impl Document {
         });
     }
 
-    fn merge_preferences(&mut self, preferences: Fields) -> io::Result<()> {
+    pub(super) fn merge_preferences(&mut self, preferences: Fields) -> io::Result<()> {
         let shared = serde_json::to_value(&self.settings)?;
         self.preferences.extend(
             preferences
