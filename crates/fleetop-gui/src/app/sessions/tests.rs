@@ -371,10 +371,11 @@ fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
         ..Default::default()
     };
     let failure = || Err("Permission denied".into());
+    let seen = time::OffsetDateTime::now_utc();
     let sample = |alias: &str, percent| {
         Ok(Snapshot {
             alias: alias.into(),
-            last_seen: Some(time::OffsetDateTime::UNIX_EPOCH),
+            last_seen: Some(seen),
             cpu_percent: Some(percent),
             ..Default::default()
         })
@@ -389,10 +390,7 @@ fn outages_keep_only_the_failed_alias_stale_until_its_next_frame() {
     let offline = sessions.sections.last().unwrap();
     assert_eq!(offline.name, crate::settings::UNREACHABLE);
     assert_eq!(offline.hosts[0].cpu_percent, Some(42));
-    assert_eq!(
-        offline.hosts[0].last_seen,
-        Some(time::OffsetDateTime::UNIX_EPOCH)
-    );
+    assert_eq!(offline.hosts[0].last_seen, Some(seen));
     let live: Vec<_> = sessions
         .sections
         .iter()

@@ -217,7 +217,7 @@ mod tests {
             .collect();
         Snapshot {
             alias: alias.into(),
-            last_seen: Some(time::OffsetDateTime::UNIX_EPOCH),
+            last_seen: Some(time::OffsetDateTime::now_utc()),
             gpus,
             ..Default::default()
         }

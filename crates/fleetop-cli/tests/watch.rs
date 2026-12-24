@@ -9,6 +9,38 @@ use std::{
 use support::Fleet;
 
 #[test]
+fn fresh_watch_never_reuses_a_sample_from_before_its_timeout() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    fleet.json(&["status"], 0);
+    let output = fleet
+        .cli(&[
+            "status",
+            "--watch",
+            "--fresh",
+            "--timeout",
+            "0.1",
+            "--count",
+            "2",
+            "--interval",
+            "0.05",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    for line in text.lines() {
+        let frame: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(frame["data"]["summary"]["online"], 0);
+        assert_eq!(frame["errors"][0]["code"], "timeout");
+    }
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
 fn independent_watches_repeat_complete_frames_and_share_collection() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");

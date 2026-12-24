@@ -4,10 +4,10 @@ use crate::{
     watch,
 };
 use fleetop_core::{
-    daemon::{Client, State, Status},
+    daemon::{Client, State, Status, StatusOptions},
     model::Occupancy,
 };
-use std::process::ExitCode;
+use std::{process::ExitCode, time::Duration};
 
 const HELP: &str = "Show connectivity, CPU, memory and accelerator usage.
 
@@ -18,6 +18,9 @@ Arguments:
 
 Options:
 {watch_help}
+  --fresh           Wait for a completed sample after this request
+  --timeout SEC     Maximum wait across servers, positive seconds (default: 15)
+                    Both options apply to the first round of a watch.
   --by-user         Add server, device and process counts and attributable
                     memory per active login across the selected servers
   --require-match   Exit with code 5 instead of 0 when no servers match
@@ -27,7 +30,7 @@ Options:
   -h, --help        Show this guide
 
 Starts background monitoring for all unhidden servers, even when you select
-one alias. Waits up to 15 seconds for initial readings. Mine counts devices
+one alias. Reuses connected samples up to 3 seconds old. Mine counts devices
 used by your SSH login on each server. Partial memory includes only known
 amounts. An em dash means no reliable amount is available.
 
@@ -41,12 +44,34 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     let mut require_match = false;
     let mut by_user = false;
     let mut watch = watch::Watch::default();
+    let mut query = StatusOptions::default();
+    let mut timeout = None;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             _ if watch.flag(&arg, &mut args, &mut errors) => (),
             _ if options.flag(&arg) => (),
             "--require-match" => require_match = true,
+            "--fresh" => query.fresh = true,
+            "--timeout" => {
+                let value = args
+                    .next_if(|s| !s.starts_with('-') || s.parse::<f64>().is_ok())
+                    .and_then(|s| s.parse().ok())
+                    .and_then(|s| Duration::try_from_secs_f64(s).ok())
+                    .filter(|d| {
+                        !d.is_zero() && std::time::Instant::now().checked_add(*d).is_some()
+                    });
+                if let Some(value) = value {
+                    if timeout.replace(value).is_some() {
+                        errors.push(Error::input("Use --timeout only once."));
+                    }
+                    query.timeout = value;
+                } else {
+                    errors.push(Error::input(
+                        "--timeout needs a positive number of seconds.",
+                    ));
+                }
+            }
             "--by-user" => by_user = true,
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))
@@ -90,10 +115,10 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     }
     let display = |status: &Status| report(&options, status, require_match, by_user);
     let result = if watch.enabled {
-        watch.run(aliases, options.json, display)
+        watch.run(aliases, query, options.json, display)
     } else {
         Client::start()
-            .and_then(|mut c| c.status(&aliases))
+            .and_then(|mut c| c.status_with(&aliases, query))
             .map(|status| display(&status))
     };
     match result {
@@ -118,10 +143,10 @@ fn report(options: &Options, status: &Status, require_match: bool, by_user: bool
         if let Some(message) = &row.error {
             errors.push(Error {
                 vendor: None,
-                code: if row.state == State::Connecting {
-                    "timeout"
-                } else {
+                code: if row.state == State::Unreachable {
                     "unreachable"
+                } else {
+                    "timeout"
                 },
                 alias: Some(row.alias.clone()),
                 message: format!("{}: {message}", row.alias),
@@ -206,6 +231,8 @@ fn render(options: &Options, status: &Status) {
             let state = match s.state {
                 State::Online => "Online",
                 State::Connecting => "Connecting",
+                State::NeverSampled => "Never sampled",
+                State::Stale => "Stale",
                 State::Unreachable if s.retries_exhausted => "Retries exhausted",
                 State::Unreachable => "Unreachable",
             };

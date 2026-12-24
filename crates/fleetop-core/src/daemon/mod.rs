@@ -8,7 +8,7 @@ mod local;
 mod local;
 
 mod live;
-pub use live::{Device, Server, State, Status};
+pub use live::{Device, Server, State, Status, StatusOptions};
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -60,8 +60,9 @@ enum Request {
     Status {
         aliases: Vec<String>,
         after: Option<u64>,
+        options: StatusOptions,
+        wait: bool,
     },
-    Refresh(Vec<String>),
     Shutdown,
 }
 
@@ -164,11 +165,22 @@ impl Client {
         self.subscribe(aliases.to_owned()).next_status()
     }
 
+    pub fn status_with(
+        &mut self,
+        aliases: &[String],
+        options: StatusOptions,
+    ) -> io::Result<Status> {
+        self.subscribe(aliases.to_owned())
+            .with_options(options)
+            .next_status()
+    }
+
     pub fn subscribe(&mut self, aliases: Vec<String>) -> Subscription<'_> {
         Subscription {
             client: self,
             aliases,
             after: None,
+            options: StatusOptions::default(),
         }
     }
 
@@ -195,23 +207,34 @@ pub struct Subscription<'a> {
     client: &'a mut Client,
     aliases: Vec<String>,
     after: Option<u64>,
+    options: StatusOptions,
 }
 
 impl Subscription<'_> {
+    pub fn with_options(mut self, options: StatusOptions) -> Self {
+        self.options = options;
+        self
+    }
+
     pub fn next_status(&mut self) -> io::Result<Status> {
-        self.read(Request::Status {
-            aliases: self.aliases.clone(),
-            after: self.after,
-        })
+        self.read(true)
     }
 
     /// Read the latest frame without waiting for another observation.
     pub fn refresh(&mut self) -> io::Result<Status> {
-        self.read(Request::Refresh(self.aliases.clone()))
+        self.read(false)
     }
 
-    fn read(&mut self, request: Request) -> io::Result<Status> {
-        send(&mut self.client.0, request)?;
+    fn read(&mut self, wait: bool) -> io::Result<Status> {
+        send(
+            &mut self.client.0,
+            Request::Status {
+                aliases: self.aliases.clone(),
+                after: self.after,
+                options: self.options,
+                wait,
+            },
+        )?;
         let (revision, status) = receive(&mut self.client.0)?;
         self.after = Some(revision);
         Ok(status)
@@ -244,16 +267,30 @@ fn serve() -> io::Result<()> {
             clients.fetch_add(1, Ordering::Relaxed);
             thread::spawn(move || {
                 let mut conn = BufReader::new(stream);
+                // A watch must not reuse a pre-request sample after its initial timeout.
+                let mut requested = None;
                 while let Ok(request) = receive(&mut conn) {
                     let result = match request {
                         Request::Info => {
                             send(&mut conn, live.info(clients.load(Ordering::Relaxed)))
                         }
                         Request::Inventory => send(&mut conn, live.inventory()),
-                        Request::Status { aliases, after } => {
-                            send(&mut conn, live.status(&aliases, after))
+                        Request::Status {
+                            aliases,
+                            after,
+                            options,
+                            wait,
+                        } => {
+                            if after.is_none() {
+                                requested = options.fresh.then(time::OffsetDateTime::now_utc);
+                            }
+                            let frame = if wait {
+                                live.status(&aliases, after, requested, options.timeout)
+                            } else {
+                                live.refresh(&aliases, requested)
+                            };
+                            send(&mut conn, frame)
                         }
-                        Request::Refresh(aliases) => send(&mut conn, live.refresh(&aliases)),
                         Request::Shutdown => {
                             let _ = stop.send_blocking(Ok(conn));
                             break;

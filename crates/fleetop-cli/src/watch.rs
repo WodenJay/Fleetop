@@ -1,5 +1,5 @@
 use crate::output::Error;
-use fleetop_core::daemon::{Client, Status};
+use fleetop_core::daemon::{Client, Status, StatusOptions};
 use std::{
     io::{self, IsTerminal},
     iter::Peekable,
@@ -101,12 +101,13 @@ impl Watch {
     pub fn run(
         &self,
         aliases: Vec<String>,
+        query: StatusOptions,
         json: bool,
         display: impl Fn(&Status) -> ExitCode,
     ) -> io::Result<ExitCode> {
         handle_interrupt()?;
         let mut client = Client::start()?;
-        let mut subscription = client.subscribe(aliases);
+        let mut subscription = client.subscribe(aliases).with_options(query);
         let mut frame = subscription.next_status()?;
         let interactive = !json && io::stdout().is_terminal();
         let interval = self.interval.unwrap_or(Duration::from_secs(1));

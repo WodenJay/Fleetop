@@ -11,6 +11,30 @@ fn sample(frame: &[u8]) -> Snapshot {
 }
 
 #[test]
+fn stale_or_disconnected_samples_cannot_prove_availability() {
+    let mut host = sample(b"@fleetop:gpu\n0,H100,0,0,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\n@fleetop:end\n");
+    let seen = host.last_seen.unwrap();
+    let boundary = seen + time::Duration::seconds(3);
+    assert!(host.live_at(boundary));
+    assert!(!host.live_at(boundary + time::Duration::NANOSECOND));
+    let mut alert = fleetop_core::model::Confirmation::default();
+    assert!(!alert.observe(Some(&host)));
+    host.last_seen = Some(seen - time::Duration::seconds(4));
+    assert_eq!(host.free_gpus(), 0);
+    assert!(totals([&host].into_iter()).vendors.is_empty());
+    assert!(available_gpus([&host]).is_none());
+    assert!(!alert.observe(Some(&host)));
+    host.last_seen = Some(seen + time::Duration::NANOSECOND);
+    assert!(!alert.observe_at(Some(&host), boundary));
+    let later = seen + time::Duration::seconds(5);
+    host.last_seen = Some(later);
+    assert!(!alert.observe_at(Some(&host), later));
+    host.fail("disconnected".into());
+    assert!(!host.live_at(later));
+    assert!(available_gpus([&host]).is_none());
+}
+
+#[test]
 fn rules_change_personal_counts_and_share_only_for_exact_arguments_and_user() {
     let mut host = sample(
         b"@fleetop:gpu
@@ -181,5 +205,5 @@ gpu 0
     assert!(!alert.observe(Some(&host)));
     let mut next = host;
     next.last_seen = next.last_seen.map(|at| at + time::Duration::SECOND);
-    assert!(alert.observe(Some(&next)));
+    assert!(alert.observe_at(Some(&next), next.last_seen.unwrap()));
 }

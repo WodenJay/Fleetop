@@ -17,6 +17,12 @@ pub struct Totals {
 
 impl Totals {
     pub fn observe_devices(&mut self, host: &Snapshot) {
+        if host.live() {
+            self.count_devices(host);
+        }
+    }
+
+    fn count_devices(&mut self, host: &Snapshot) {
         for gpu in &host.gpus {
             let group = self.vendors.entry(gpu.id.vendor).or_default();
             group.devices += 1;
@@ -38,11 +44,18 @@ impl Totals {
 }
 
 pub fn totals<'a>(hosts: impl Iterator<Item = &'a Snapshot>) -> Totals {
+    totals_at(hosts, time::OffsetDateTime::now_utc())
+}
+
+pub(crate) fn totals_at<'a>(
+    hosts: impl Iterator<Item = &'a Snapshot>,
+    now: time::OffsetDateTime,
+) -> Totals {
     let mut counts = Totals::default();
     for host in hosts {
-        if host.live() {
+        if host.live_at(now) {
             counts.online += 1;
-            counts.observe_devices(host);
+            counts.count_devices(host);
         } else if host.failure.is_some() {
             counts.unreachable += 1;
         }
