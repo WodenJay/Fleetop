@@ -120,9 +120,11 @@ ps 2 lee 1 1
         let mut sections = layout.regroup(test_support::section().hosts);
         assert!(!all.shows(&sections, &layout, "titan"));
         assert!(jobs.shows(&sections, &layout, "titan"));
-        sections[1].hosts[0].processes = None;
+        let lab = sections.iter_mut().find(|s| s.name == "Lab").unwrap();
+        assert!(lab.collapsed);
+        assert_eq!(lab.hosts[0].alias, "titan");
+        lab.hosts[0].processes = None;
         assert!(!jobs.shows(&sections, &layout, "titan"));
-        assert!(sections[1].collapsed);
     }
 
     #[test]
