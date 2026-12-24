@@ -2,7 +2,7 @@ use super::{DeviceId, Snapshot};
 
 use time::{Duration, OffsetDateTime};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Sample {
     pub at: OffsetDateTime,
     pub value: Option<f32>,
@@ -13,6 +13,7 @@ impl Sample {
 }
 
 // Retain trends through a missing device or driver error, without counting stale GPUs.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct AbsentChart {
     id: DeviceId,
     utilization: Vec<Sample>,

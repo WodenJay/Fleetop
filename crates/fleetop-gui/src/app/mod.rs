@@ -5,13 +5,12 @@ pub mod window;
 use sessions::Sessions;
 
 use gpui_kit::{
-    AppContext, Context, Entity, Subscription, Task, Window,
+    AppContext, Context, Entity, Subscription, Window,
     component::input::{InputEvent, InputState},
 };
 
 use crate::{
     settings::{Layout, Mode, window::fit_size},
-    ssh,
     ui::settings::SettingsPanel,
 };
 
@@ -22,7 +21,7 @@ pub struct Fleetop {
     pub main: window::MainWindow,
     /// When the app last went to the background, or started.
     pub last_shown: std::time::Instant,
-    pub sessions: Sessions<Task<()>>,
+    pub sessions: Sessions,
     pub search: Entity<InputState>,
     pub updates: Entity<crate::ui::updates::Updates>,
     pub settings: Option<SettingsPanel>,
@@ -37,7 +36,7 @@ pub struct Fleetop {
 
 impl Fleetop {
     pub fn new(
-        layout: Layout,
+        mut layout: Layout,
         resume: crate::update::Resume,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -68,16 +67,9 @@ impl Fleetop {
             std::future::ready(())
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            let aliases = cx.background_spawn(async { ssh::discover() }).await;
-            let _ = this.update(cx, |app, cx| {
-                app.aliases = aliases;
-                app.sync_visibility(cx);
-                app.sessions.resume_alerts(resume.alerts);
-                cx.notify();
-            });
-        })
-        .detach();
+        if layout.attach() {
+            Self::subscribe(resume.alerts, cx);
+        }
         crate::ui::theme::restyle(&layout, window, cx);
         Self {
             sessions: Sessions::default(),
@@ -131,26 +123,6 @@ impl Fleetop {
         );
     }
 
-    fn sync_visibility(&mut self, cx: &mut Context<Self>) {
-        self.motion.retain_visible(&self.layout);
-        self.selection.retain_visible(&self.layout);
-        self.sessions
-            .sync(&self.aliases, &mut self.layout, |alias| {
-                Self::start(alias, cx)
-            });
-    }
-
-    pub fn retry(&mut self, alias: &str, cx: &mut Context<Self>) {
-        if self.sessions.retry(alias, |alias| Self::start(alias, cx)) {
-            cx.notify();
-        }
-    }
-
-    pub fn retry_all(&mut self, cx: &mut Context<Self>) {
-        self.sessions.retry_all(|alias| Self::start(alias, cx));
-        cx.notify();
-    }
-
     /// Preferences, notes and display names don't change session membership or grouping.
     pub fn edit_preferences(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
         self.layout.commit(edit);
@@ -176,7 +148,9 @@ impl Fleetop {
     pub fn edit_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {
         self.layout.commit(edit);
         if self.layout.error.is_none() {
-            self.sync_visibility(cx);
+            self.motion.retain_visible(&self.layout);
+            self.selection.retain_visible(&self.layout);
+            self.sessions.regroup(&mut self.layout);
         }
         cx.notify();
     }

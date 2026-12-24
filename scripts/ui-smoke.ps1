@@ -9,10 +9,16 @@ $repo = Split-Path $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
 if ($LASTEXITCODE) { throw 'Fleetop build failed' }
+if ($Scenario -eq 'select') {
+    & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
+    if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
+}
 
 $root = "$repo\target\ui-smoke\$Mode-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff'))"
 New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
 Write-Output $root
+& rustc "$repo\crates\fleetop-cli\tests\support\ssh.rs" --out-dir $root
+if ($LASTEXITCODE) { throw 'Cannot build isolated SSH fixture' }
 $aliases = 1..12 | ForEach-Object { 'lab-{0:00}' -f $_ }
 $aliases | ForEach-Object { "Host $_" } | Set-Content "$root\.ssh\config" -Encoding ASCII
 
@@ -467,6 +473,16 @@ $start.UseShellExecute = $false
 $start.RedirectStandardInput = $usesTray
 $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
+$start.EnvironmentVariables['FLEETOP_HOME'] = $root
+$start.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
+if ($Scenario -eq 'select') {
+    $cli = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", 'status lab-01 --json')
+    $cli.UseShellExecute = $false
+    $cli.CreateNoWindow = $true
+    $cli.RedirectStandardOutput = $true
+    $cli.EnvironmentVariables['FLEETOP_HOME'] = $root
+    $cli.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
+}
 $start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
 $start.EnvironmentVariables.Remove('FLEETOP_RESUME')
 if ($Scenario -eq 'background') { $start.EnvironmentVariables['FLEETOP_RESUME'] = '{"background":true}' }
@@ -486,6 +502,12 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
         } | ConvertTo-Json -Depth 5 | Set-Content "$root\Fleetop\layout.json" -Encoding ASCII
         $p = [Diagnostics.Process]::Start($start)
         try {
+            if ($Scenario -eq 'select') {
+                $query = [Diagnostics.Process]::Start($cli)
+                $status = $query.StandardOutput.ReadToEnd() | ConvertFrom-Json
+                if (!$query.WaitForExit(5000) -or $query.ExitCode -or $status.data.servers[0].devices.Count -ne 8) { throw 'Shared status missing' }
+                $query.Dispose()
+            }
             if ($Scenario -in 'background','autostart') {
                 Start-Sleep -Seconds 4
                 if ($Scenario -eq 'autostart') {
@@ -518,6 +540,13 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                 Remove-Item "HKCU:\Software\Fleetop-Smoke-$($p.Id)" -Recurse -ErrorAction Ignore
             }
             $p.Dispose()
+            $argsBeforeStop = $start.Arguments
+            $start.Arguments = '--ui-smoke --stop'
+            $stop = [Diagnostics.Process]::Start($start)
+            if (!$stop.WaitForExit(5000) -or $stop.ExitCode) { throw 'Cannot stop fixture daemon' }
+            $stop.Dispose()
+            $start.Arguments = $argsBeforeStop
+            if ($Scenario -eq 'select' -and @(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Duplicate monitoring session' }
         }
     }
 }

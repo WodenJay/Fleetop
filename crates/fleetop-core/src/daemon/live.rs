@@ -2,12 +2,14 @@ use super::Info;
 use crate::{
     model::{Diagnostic, Measurement, Memory, Occupancy, Snapshot, Vendor},
     monitor,
-    settings::Organization,
+    settings::{Organization, SettingsFile},
     summary::{self, Totals},
 };
 use async_executor::LocalExecutor;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
+    io,
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
@@ -151,73 +153,223 @@ impl Server {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct Dashboard {
+    pub hosts: Vec<Snapshot>,
+    pub aliases: Vec<String>,
+    pub settings: Settings,
+    pub settings_revision: u64,
+}
+
+type Fields = serde_json::Map<String, serde_json::Value>;
+
+#[derive(Serialize)]
+pub(super) struct Document {
+    #[serde(flatten)]
+    pub settings: Settings,
+    #[serde(flatten)]
+    pub preferences: Fields,
+}
+
+impl Document {
+    fn save(
+        &mut self,
+        file: &mut SettingsFile,
+        settings: &Settings,
+        preferences: Fields,
+    ) -> io::Result<()> {
+        let shared = serde_json::to_value(settings)?;
+        let mut merged = self.preferences.clone();
+        merged.extend(
+            preferences
+                .into_iter()
+                .filter(|(key, _)| shared.get(key).is_none()),
+        );
+        let next = Self {
+            settings: settings.clone(),
+            preferences: merged,
+        };
+        file.save(&next)?;
+        *self = next;
+        Ok(())
+    }
+
+    pub fn open(mut preferences: Fields) -> io::Result<Self> {
+        let settings: Settings =
+            serde_json::from_value(serde_json::Value::Object(preferences.clone()))?;
+        let shared = serde_json::to_value(&settings)?;
+        preferences.retain(|key, _| shared.get(key).is_none());
+        Ok(Self {
+            settings,
+            preferences,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum Change {
+    Commit {
+        revision: u64,
+        settings: Box<Settings>,
+        preferences: Fields,
+    },
+    Preferences(Fields),
+    Reconnect(Vec<String>),
+}
+
+type Pending = (Change, async_channel::Sender<Result<u64, String>>);
+
 struct Readings {
+    settings: Settings,
+    settings_revision: u64,
     hosts: Vec<Snapshot>,
     revision: u64,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
-pub(super) struct Settings {
+pub struct Settings {
     #[serde(flatten)]
-    organization: Organization,
-    ignored: std::collections::HashMap<String, Vec<crate::model::IgnoreRule>>,
+    pub organization: Organization,
+    pub ignored: std::collections::HashMap<String, Vec<crate::model::IgnoreRule>>,
 }
 
 pub(super) struct Live {
     started: Instant,
     aliases: Vec<String>,
-    settings: Settings,
     readings: Mutex<Readings>,
     changed: Condvar,
 }
 
 impl Live {
-    pub fn start(
-        executor: &LocalExecutor<'_>,
-        aliases: Vec<String>,
-        settings: Settings,
-    ) -> Arc<Self> {
-        let hosts: Vec<_> = aliases
+    pub fn start(aliases: Vec<String>, mut settings: Settings) -> Arc<Self> {
+        settings
+            .organization
+            .register(aliases.iter().map(String::as_str));
+        let hosts = aliases
             .iter()
             .filter(|alias| !settings.organization.hidden.contains(*alias))
-            .cloned()
             .map(|alias| Snapshot {
-                alias,
+                alias: alias.clone(),
                 ..Default::default()
             })
             .collect();
-        let live = Arc::new(Self {
+        Arc::new(Self {
             started: Instant::now(),
             aliases,
-            settings,
-            readings: Mutex::new(Readings { hosts, revision: 0 }),
+            readings: Mutex::new(Readings {
+                settings,
+                settings_revision: 0,
+                hosts,
+                revision: 0,
+            }),
             changed: Condvar::new(),
-        });
-        for (index, host) in live.readings.lock().unwrap().hosts.iter().enumerate() {
-            executor
-                .spawn(live.clone().collect(index, host.alias.clone()))
-                .detach();
-        }
-        live
+        })
     }
 
-    async fn collect(self: Arc<Self>, index: usize, alias: String) {
+    pub async fn manage(
+        self: Arc<Self>,
+        executor: &LocalExecutor<'_>,
+        pending: async_channel::Receiver<Pending>,
+        mut file: SettingsFile,
+        mut document: Document,
+    ) {
+        let mut tasks = HashMap::new();
+        let mut restart = Vec::new();
+        loop {
+            {
+                let readings = self.readings.lock().unwrap();
+                tasks.retain(|alias, _| {
+                    !restart.contains(alias) && readings.hosts.iter().any(|h| &h.alias == alias)
+                });
+                for host in &readings.hosts {
+                    tasks.entry(host.alias.clone()).or_insert_with(|| {
+                        executor.spawn(self.clone().collect(host.alias.clone()))
+                    });
+                }
+            }
+            let Ok((change, reply)) = pending.recv().await else {
+                return;
+            };
+            restart.clear();
+            let result = self.change(change, &mut file, &mut document, &mut restart);
+            let _ = reply.try_send(result.map_err(|e| e.to_string()));
+        }
+    }
+
+    fn change(
+        &self,
+        change: Change,
+        file: &mut SettingsFile,
+        document: &mut Document,
+        restart: &mut Vec<String>,
+    ) -> io::Result<u64> {
+        let mut r = self.readings.lock().unwrap();
+        match change {
+            Change::Preferences(preferences) => {
+                document.save(file, &r.settings, preferences)?;
+                return Ok(r.settings_revision);
+            }
+            Change::Commit {
+                revision,
+                settings,
+                preferences,
+            } => {
+                if revision != r.settings_revision {
+                    return Err(io::Error::other("Settings changed. Try your edit again."));
+                }
+                document.save(file, &settings, preferences)?;
+                r.hosts
+                    .retain(|h| !settings.organization.hidden.contains(&h.alias));
+                for alias in &self.aliases {
+                    if settings.organization.hidden.contains(alias) {
+                        continue;
+                    }
+                    if let Some(host) = r.hosts.iter_mut().find(|h| h.alias == *alias) {
+                        host.apply_rules(settings.ignored.get(alias).map_or(&[], Vec::as_slice));
+                    } else {
+                        r.hosts.push(Snapshot {
+                            alias: alias.clone(),
+                            ..Default::default()
+                        });
+                    }
+                }
+                r.settings = *settings;
+                r.settings_revision += 1;
+            }
+            Change::Reconnect(aliases) => {
+                for host in &mut r.hosts {
+                    if (aliases.is_empty() || aliases.contains(&host.alias))
+                        && host.failure.as_mut().is_some_and(|f| f.retry_now())
+                    {
+                        restart.push(host.alias.clone());
+                    }
+                }
+            }
+        }
+        r.revision += 1;
+        self.changed.notify_all();
+        Ok(r.settings_revision)
+    }
+
+    async fn collect(self: Arc<Self>, alias: String) {
         loop {
             let (send, recv) = async_channel::bounded(1);
             let (result, _) = futures_lite::future::zip(monitor::run(alias.clone(), send), async {
                 while let Ok(mut sample) = recv.recv().await {
-                    if let Some(rules) = self.settings.ignored.get(&alias) {
-                        sample.apply_rules(rules);
-                    }
-                    self.update(index, |host| host.observe(sample));
+                    self.update(&alias, |host, settings| {
+                        if let Some(rules) = settings.ignored.get(&alias) {
+                            sample.apply_rules(rules);
+                        }
+                        host.observe(sample);
+                    });
                 }
             })
             .await;
             let Err(error) = result else {
                 return;
             };
-            let Some(retry) = self.update(index, |host| {
+            let Some(retry) = self.update(&alias, |host, _| {
                 host.fail(monitor::failure_message(&error).into())
             }) else {
                 return;
@@ -233,16 +385,47 @@ impl Live {
         }
     }
 
-    fn update<T>(&self, index: usize, change: impl FnOnce(&mut Snapshot) -> T) -> T {
+    fn update<T: Default>(
+        &self,
+        alias: &str,
+        change: impl FnOnce(&mut Snapshot, &Settings) -> T,
+    ) -> T {
         let mut readings = self.readings.lock().unwrap();
-        let result = change(&mut readings.hosts[index]);
+        let Readings {
+            hosts, settings, ..
+        } = &mut *readings;
+        let Some(host) = hosts.iter_mut().find(|h| h.alias == alias) else {
+            return T::default();
+        };
+        let result = change(host, settings);
         readings.revision += 1;
         self.changed.notify_all();
         result
     }
 
-    pub fn inventory(&self) -> (&[String], &Organization) {
-        (&self.aliases, &self.settings.organization)
+    pub fn inventory(&self) -> (&[String], Organization) {
+        (
+            &self.aliases,
+            self.readings.lock().unwrap().settings.organization.clone(),
+        )
+    }
+
+    pub fn dashboard(&self, after: Option<u64>) -> (u64, Dashboard) {
+        let (readings, _) = self
+            .changed
+            .wait_timeout_while(self.readings.lock().unwrap(), Duration::from_secs(1), |r| {
+                Some(r.revision) == after
+            })
+            .unwrap();
+        (
+            readings.revision,
+            Dashboard {
+                hosts: readings.hosts.clone(),
+                aliases: self.aliases.clone(),
+                settings: readings.settings.clone(),
+                settings_revision: readings.settings_revision,
+            },
+        )
     }
 
     pub fn info(&self, clients: usize) -> Info {

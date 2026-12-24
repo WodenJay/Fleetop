@@ -37,8 +37,12 @@ impl Confirmation {
 
 const MAX_RETRIES: u8 = 2;
 
+mod deadline;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Failure {
     pub error: String,
+    #[serde(with = "deadline")]
     pub retry_at: Option<Instant>,
     retries_left: u8,
 }
@@ -97,7 +101,9 @@ pub enum Vendor {
     Tpu,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct DeviceId {
     pub vendor: Vendor,
     pub physical: String,
@@ -118,7 +124,7 @@ impl Vendor {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     pub last_seen: Option<OffsetDateTime>,
     pub failure: Option<Failure>,
@@ -140,7 +146,7 @@ pub struct Snapshot {
     pub ignored_processes: Vec<Process>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Process {
     pub pid: u32,
     pub start_ticks: Option<u64>,
@@ -151,12 +157,14 @@ pub struct Process {
     pub devices: Vec<DeviceUsage>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ProcessCommand {
     pub text: String,
     pub program: Option<String>,
     pub(crate) hash: [u8; 32],
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct DeviceUsage {
     pub id: DeviceId,
     pub index: String,
@@ -189,7 +197,7 @@ pub enum Occupancy {
     Unknown,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Gpu {
     pub id: DeviceId,
     /// Current local identifier, e.g. card:chip. Not a history key.
@@ -213,7 +221,7 @@ pub struct Gpu {
     pub allocations: Vec<Allocation>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Allocation {
     pub user: String,
     /// Sum of reported job memory, absent for missing or contradictory evidence.

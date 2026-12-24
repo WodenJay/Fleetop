@@ -35,6 +35,41 @@ fn overlapping_fresh_queries_share_the_next_frame_and_disconnect_invalidates_it(
 }
 
 #[test]
+fn dashboard_reopens_on_the_same_live_readings_and_trends() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    let status = fleet.json(&["status"], 0);
+    let connect = || {
+        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+            .unwrap()
+            .unwrap()
+    };
+    {
+        let mut client = connect();
+        let frame = client.dashboard().next_frame().unwrap();
+        let host = &frame.hosts[0];
+        assert_eq!(
+            status["data"]["servers"][0]["memory"]["total_mib"],
+            host.ram.total_mib.unwrap()
+        );
+        assert_eq!(host.processes.as_ref().unwrap()[0].pid, 1);
+        assert_eq!(host.gpus_used_by_login(), 1);
+    }
+    fleet.sample("train", 2048);
+    fleet.wait_for("train-2048");
+    let mut client = connect();
+    let mut feed = client.dashboard();
+    let mut frame = feed.next_frame().unwrap();
+    if frame.hosts[0].ram.total_mib != Some(2048) {
+        frame = feed.next_frame().unwrap();
+    }
+    assert_eq!(frame.hosts[0].ram.total_mib, Some(2048));
+    assert_eq!(frame.hosts[0].gpus[0].memory_history.len(), 2);
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
 fn timeout_keeps_successful_peers_and_reports_missing_evidence() {
     let fleet = Fleet::new();
     fleet.configure("Host train slow", "{}");
@@ -73,6 +108,93 @@ fn timeout_keeps_successful_peers_and_reports_missing_evidence() {
     assert_eq!(result["errors"][0]["code"], "timeout");
     let bad = fleet.json(&["status", "--timeout", "0", "--wrong"], 2);
     assert_eq!(bad["errors"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn shared_edits_wake_the_dashboard_and_survive_stale_preferences() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train eval", r#"{"hidden":["eval"],"theme":"dark"}"#);
+    fleet.sample("train", 1024);
+    fleet.sample("eval", 2048);
+    fleet.json(&["status"], 0);
+    let connect = || {
+        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+            .unwrap()
+            .unwrap()
+    };
+    let mut viewer = connect();
+    let mut feed = viewer.dashboard();
+    let initial = feed.next_frame().unwrap();
+    let mut editor = connect();
+    let mut settings = initial.settings.clone();
+    settings.organization.rename("train", "Training");
+    settings.organization.hidden.remove("eval");
+    editor.commit(initial.settings_revision, settings).unwrap();
+    let changed = feed.next_frame().unwrap();
+    assert_eq!(
+        changed.settings.organization.display_name("train"),
+        "Training"
+    );
+    assert_eq!(changed.hosts.len(), 2);
+    assert!(
+        editor
+            .commit(initial.settings_revision, initial.settings)
+            .is_err()
+    );
+    editor
+        .save_preferences(&serde_json::json!({"theme":"light","names":{},"hidden":["train"]}))
+        .unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fleet.0.path().join("Fleetop/layout.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["theme"], "light");
+    assert_eq!(saved["names"]["train"], "Training");
+    assert_eq!(saved["hidden"], serde_json::json!([]));
+    fleet.wait_for("eval-2048");
+    assert_eq!(fleet.sessions("train"), 1);
+    assert_eq!(fleet.sessions("eval"), 1);
+}
+
+#[test]
+fn dashboard_rules_reclassify_cached_jobs_without_losing_diagnostics() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.frame("train", "@fleetop:gpu\n0,H100,0,80,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\njob 0 42 80\nps 42 lee 1 120\nargs 42 1 586f7267003a3000\n@fleetop:conditions\nquery-failed\n@fleetop:end");
+    fleet.json(&["status"], 0);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut initial = client.dashboard().next_frame().unwrap();
+    let host = &initial.hosts[0];
+    assert!(!host.diagnostics.is_empty());
+    let job = &host.processes.as_ref().unwrap()[0];
+    assert_eq!(job.command_text(), Some("Xorg :0"));
+    let rule = fleetop_core::model::IgnoreRule::from_process(job).unwrap();
+    initial.settings.ignored.insert("train".into(), vec![rule]);
+    client
+        .commit(initial.settings_revision, initial.settings)
+        .unwrap();
+    let mut frame = client.dashboard().next_frame().unwrap();
+    assert_eq!(frame.hosts[0].free_gpus(), 1);
+    assert_eq!(frame.hosts[0].ignored_processes.len(), 1);
+    assert_eq!(frame.hosts[0].last_seen, host.last_seen);
+    assert_eq!(frame.hosts[0].gpus[0].memory.used_mib, Some(80));
+    assert_eq!(
+        fleet.json(&["status"], 0)["data"]["summary"]["vendors"]["nvidia"]["free"],
+        1
+    );
+    std::fs::write(fleet.0.path().join("Fleetop/layout.json"), "broken").unwrap();
+    frame.settings.ignored.clear();
+    assert!(
+        client
+            .commit(frame.settings_revision, frame.settings)
+            .is_err()
+    );
+    assert_eq!(
+        client.dashboard().next_frame().unwrap().hosts[0].free_gpus(),
+        1
+    );
+    assert_eq!(fleet.sessions("train"), 1);
 }
 
 #[test]
