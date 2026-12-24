@@ -134,6 +134,22 @@ pub struct Organization {
     pub hidden: HashSet<String>,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct GroupScope {
+    pub groups: Vec<String>,
+    pub pinned: bool,
+}
+
+impl GroupScope {
+    pub fn matches(&self, organization: &Organization, alias: &str) -> bool {
+        (!self.pinned || organization.pinned(alias))
+            && (self.groups.is_empty() || {
+                let original = organization.original_group(alias);
+                self.groups.iter().any(|group| group == original)
+            })
+    }
+}
+
 impl Organization {
     pub fn original_group(&self, alias: &str) -> &str {
         self.groups

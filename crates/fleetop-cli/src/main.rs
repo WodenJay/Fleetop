@@ -1,6 +1,7 @@
 mod daemon;
 mod devices;
 mod hosts;
+mod organize;
 mod output;
 mod ps;
 mod query;
@@ -24,6 +25,9 @@ Commands:
   hosts      List configured SSH aliases, including hidden servers
   hide       Exclude SSH aliases from ordinary monitoring
   unhide     Restore SSH aliases to ordinary monitoring
+  rename     Set or clear a display name
+  pin        Pin servers to the top of the dashboard
+  unpin      Restore servers to their original positions
   help       Show this guide
 
 Global options:
@@ -65,11 +69,7 @@ impl Options {
         if !self.help && (!aliases.is_empty() || !groups.is_empty()) {
             match fleetop_core::daemon::Client::inventory() {
                 Ok((inventory, settings)) => {
-                    for name in groups {
-                        if name != "Hosts" && !settings.groups().any(|g| g == name) {
-                            errors.push(Error::input(format!("Unknown group: {name}")));
-                        }
-                    }
+                    hosts::validate_groups(groups, &settings, errors);
                     for alias in aliases {
                         if !inventory.contains(alias)
                             || (command == "reconnect" && settings.hidden.contains(alias))
@@ -133,6 +133,9 @@ fn main() -> ExitCode {
                             | "hide"
                             | "unhide"
                             | "reconnect"
+                            | "rename"
+                            | "pin"
+                            | "unpin"
                     )
                 ) =>
             {
@@ -157,6 +160,7 @@ fn main() -> ExitCode {
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "hide" | "unhide" => return visibility::run(command, options, args, errors),
+        "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),
         "" | "help" => (),
         _ => errors.push(Error::input(format!("Unknown command: {command}"))),
     }

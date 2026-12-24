@@ -16,6 +16,15 @@ pub struct Totals {
 }
 
 impl Totals {
+    pub(crate) fn observe_at(&mut self, host: &Snapshot, now: time::OffsetDateTime) {
+        if host.live_at(now) {
+            self.online += 1;
+            self.count_devices(host);
+        } else if host.failure.is_some() {
+            self.unreachable += 1;
+        }
+    }
+
     pub fn observe_devices(&mut self, host: &Snapshot) {
         if host.live() {
             self.count_devices(host);
@@ -53,12 +62,7 @@ pub(crate) fn totals_at<'a>(
 ) -> Totals {
     let mut counts = Totals::default();
     for host in hosts {
-        if host.live_at(now) {
-            counts.online += 1;
-            counts.count_devices(host);
-        } else if host.failure.is_some() {
-            counts.unreachable += 1;
-        }
+        counts.observe_at(host, now);
     }
     counts
 }
