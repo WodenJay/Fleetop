@@ -149,11 +149,21 @@ fn stop_path(isolated: Option<&Path>) -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("No settings directory"))
 }
 
-fn stop_token(isolated: Option<&Path>) -> io::Result<Vec<u8>> {
-    match std::fs::read(stop_path(isolated)?) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        result => result,
+fn stop_token(isolated: Option<&Path>) -> io::Result<u128> {
+    match std::fs::read_to_string(stop_path(isolated)?) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        result => result?.parse().map_err(io::Error::other),
     }
+}
+
+fn check_generation(expected: u128, current: u128) -> io::Result<()> {
+    if current != expected {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "Fleetop was intentionally stopped.",
+        ));
+    }
+    Ok(())
 }
 
 fn mark_stopped() -> io::Result<()> {
@@ -173,7 +183,7 @@ fn mark_stopped() -> io::Result<()> {
 pub struct Client {
     conn: Connection,
     isolated: Option<PathBuf>,
-    stop_token: Vec<u8>,
+    stop_token: u128,
 }
 
 impl Client {
@@ -230,19 +240,29 @@ impl Client {
     }
 
     pub fn start() -> io::Result<Self> {
+        Self::start_generation(stop_token(None)?)
+    }
+
+    fn start_generation(generation: u128) -> io::Result<Self> {
         let endpoint = endpoint(home().as_deref())?;
-        if let Some(client) = Self::attach(&endpoint, None)? {
+        let attach = || {
+            let client = Self::attach(&endpoint, None)?;
+            check_generation(generation, stop_token(None)?)?;
+            Ok::<_, io::Error>(client)
+        };
+        if let Some(client) = attach()? {
             return Ok(client);
         }
         crate::inventory::current::<live::Settings>()?;
         #[cfg(windows)]
-        local::launch()?;
+        local::launch(generation)?;
         #[cfg(unix)]
         {
             use std::{os::unix::process::CommandExt, process::Stdio};
             let mut command = launch_command(env::current_exe()?)?;
             command
                 .arg(ENTRY)
+                .arg(generation.to_string())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
@@ -262,7 +282,7 @@ impl Client {
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Some(client) = Self::attach(&endpoint, None)? {
+            if let Some(client) = attach()? {
                 return Ok(client);
             }
             if Instant::now() >= deadline {
@@ -423,17 +443,18 @@ impl Client {
     }
 
     pub fn restart() -> io::Result<Self> {
+        let generation = stop_token(None)?;
         crate::inventory::current::<live::Settings>()?;
         if let Some(client) = Self::connect()? {
             client.finish(Request::Restart)?;
         }
-        Self::recover()
+        Self::recover(generation)
     }
 
-    fn recover() -> io::Result<Self> {
+    fn recover(generation: u128) -> io::Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let mut client = Self::start()?;
+            let mut client = Self::start_generation(generation)?;
             match client.info() {
                 Ok(_) => return Ok(client),
                 Err(error) if Instant::now() >= deadline => return Err(error),
@@ -461,28 +482,35 @@ impl Client {
             Ok(frame) => frame,
             Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
             Err(_) => {
-                if stop_token(self.isolated.as_deref())? != self.stop_token {
-                    return Err(io::Error::new(
-                        io::ErrorKind::ConnectionAborted,
-                        "Fleetop was intentionally stopped.",
-                    ));
-                }
+                self.check_stop()?;
                 let mut recover = || {
-                    *self = match &self.isolated {
+                    let client = match &self.isolated {
                         Some(home) => {
                             Self::connect_isolated(home)?.ok_or(io::ErrorKind::NotConnected)?
                         }
-                        None => Self::recover()?,
+                        None => Self::recover(self.stop_token)?,
                     };
+                    check_generation(self.stop_token, client.stop_token)?;
+                    *self = client;
                     read(&mut self.conn, None)
                 };
-                recover().map_err(|e| {
-                    io::Error::other(format!("Cannot reconnect to the Fleetop daemon: {e}"))
-                })?
+                match recover() {
+                    Ok(frame) => frame,
+                    Err(e) => {
+                        self.check_stop()?;
+                        return Err(io::Error::other(format!(
+                            "Cannot reconnect to the Fleetop daemon: {e}"
+                        )));
+                    }
+                }
             }
         };
         *after = Some(revision);
         Ok(frame)
+    }
+
+    fn check_stop(&self) -> io::Result<()> {
+        check_generation(self.stop_token, stop_token(self.isolated.as_deref())?)
     }
 
     pub fn shutdown(self) -> io::Result<()> {
@@ -544,6 +572,16 @@ impl Subscription<'_> {
         self.read(true)
     }
 
+    /// Long output intervals must not keep a stopped watch alive.
+    pub fn refresh_after(&mut self, delay: Duration) -> io::Result<Status> {
+        let start = Instant::now();
+        while let Some(remaining) = delay.checked_sub(start.elapsed()) {
+            thread::sleep(remaining.min(Duration::from_millis(250)));
+            self.client.check_stop()?;
+        }
+        self.refresh()
+    }
+
     /// Read the latest frame without waiting for another observation.
     pub fn refresh(&mut self) -> io::Result<Status> {
         self.read(false)
@@ -591,6 +629,13 @@ fn startup_lock() -> io::Result<std::fs::File> {
 
 fn serve() -> io::Result<Connection> {
     let guard = startup_lock()?;
+    // A delayed recovery process can win the singleton after a deliberate stop.
+    if let Some(expected) = env::args().nth(2) {
+        check_generation(
+            expected.parse().map_err(io::Error::other)?,
+            stop_token(None)?,
+        )?;
+    }
     let listener = endpoint(home().as_deref())?.listen()?;
     drop(guard);
     tray::run(move || monitor(listener))
@@ -705,7 +750,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                         }
                         Request::Restart | Request::Shutdown => {
                             if matches!(request, Request::Shutdown)
-                                && let Err(e) = mark_stopped()
+                                && let Err(e) = startup_lock().and_then(|_guard| mark_stopped())
                             {
                                 let _ = writeln!(conn.get_mut(), "Cannot stop Fleetop: {e}");
                                 break;

@@ -11,6 +11,7 @@ Usage: fleetop daemon [OPTIONS] <COMMAND>
 
 Commands:
   start   Start monitoring all unhidden servers or reuse the running daemon
+  stop    Stop monitoring and close all dashboards and watches
   restart Replace the daemon and reconnect open dashboards and watches
   status  Check whether monitoring is running without starting it
 
@@ -33,6 +34,18 @@ Options:
 
 Examples:
   fleetop daemon start";
+
+const STOP: &str = "Stop background monitoring and close all dashboards and watches.
+Settings and alerts are kept for the next run.
+
+Usage: fleetop daemon stop [OPTIONS]
+
+Options:
+  --json      Print results as JSON
+  -h, --help  Show this guide
+
+Examples:
+  fleetop daemon stop";
 
 const RESTART: &str = "Restart background monitoring or start it if stopped.
 Open dashboards and watches reconnect. Sample history and retries start over.
@@ -70,6 +83,10 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                 command = "daemon start";
                 help = START;
             }
+            ("daemon", "stop") => {
+                command = "daemon stop";
+                help = STOP;
+            }
             ("daemon", "restart") => {
                 command = "daemon restart";
                 help = RESTART;
@@ -91,6 +108,10 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     let result = match command {
         "daemon start" => Client::start().map(Some),
         "daemon restart" => Client::restart().map(Some),
+        "daemon stop" => Client::connect().and_then(|client| {
+            client.map(Client::shutdown).transpose()?;
+            Ok(None)
+        }),
         _ => Client::connect(),
     };
     let info = match result.and_then(|client| client.map(|mut c| c.info()).transpose()) {
