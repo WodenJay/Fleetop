@@ -29,6 +29,7 @@ impl Attempt {
     pub fn prepare(self) -> Staged {
         let resume = Resume {
             background: self.request == Restart::Background,
+            previous_version: Some(env!("CARGO_PKG_VERSION").into()),
             alerts: self.alerts.clone(),
             error: None,
         };

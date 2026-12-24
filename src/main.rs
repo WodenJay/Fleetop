@@ -76,7 +76,7 @@ fn main() {
     } else {
         Startup::Foreground
     };
-    let handoff = update::restart_dir();
+    let handoff = resume.handoff();
     let dir = UI_SMOKE.get().cloned().unwrap_or_else(instance::directory);
     let Some(_instance) =
         instance::acquire(&dir, handoff.is_some()).expect("lock Fleetop instance")
@@ -145,8 +145,8 @@ fn main() {
                         return Err(err);
                     }
                 };
-                if let Some(work) = handoff {
-                    update::window_opened(work);
+                if let Some(handoff) = handoff {
+                    handoff.window_opened(&update::history::path());
                 }
                 if UI_SMOKE.get().is_none()
                     || std::env::args_os()
