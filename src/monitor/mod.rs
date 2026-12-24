@@ -3,6 +3,8 @@ mod amd_tests;
 mod gpu;
 mod process;
 mod system;
+#[cfg(all(test, target_os = "linux"))]
+mod tpu_tests;
 
 use crate::{
     model::{Snapshot, Vendor},
@@ -57,7 +59,9 @@ pub fn failure_message(error: &io::Error) -> &'static str {
 }
 
 fn collector() -> String {
-    include_str!("sample.sh").replace("# amd source", include_str!("amd.sh"))
+    include_str!("sample.sh")
+        .replace("# amd source", include_str!("amd.sh"))
+        .replace("# tpu source", include_str!("tpu.sh"))
 }
 
 pub async fn run(alias: String, updates: Sender<Snapshot>) -> io::Result<()> {
