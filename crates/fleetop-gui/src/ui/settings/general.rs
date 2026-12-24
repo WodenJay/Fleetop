@@ -1,7 +1,6 @@
-use super::choice;
 use crate::{
     app::Fleetop,
-    settings::{CloseAction, ShortcutMode},
+    settings::ShortcutMode,
     ui::{dp, palette, row},
 };
 use gpui_kit::{
@@ -21,7 +20,6 @@ const HOLD: &str = "hold";
 pub(super) fn page(
     view: WeakEntity<Fleetop>,
     panel: &super::SettingsPanel,
-    hiding: bool,
     shortcut: Option<&str>,
 ) -> SettingPage {
     let switch = view.clone();
@@ -37,18 +35,6 @@ pub(super) fn page(
             });
         },
     );
-    let close = choice(
-        view.clone(),
-        "close",
-        &[
-            (CloseAction::Hide, None, "Hide to tray"),
-            (CloseAction::Quit, None, "Quit"),
-        ],
-        |app| app.layout.close,
-        |app, close, _, cx| {
-            app.edit_preferences(|layout| layout.close = close, cx);
-        },
-    );
     SettingPage::new("General")
         .icon(IconName::SlidersHorizontal)
         .resettable(false)
@@ -58,19 +44,16 @@ pub(super) fn page(
                     SettingItem::new("Start automatically", autostart)
                         .description("Start monitoring in the background when you sign in."),
                 )
-                .item(SettingItem::new("When closing the window", close))
                 .item(
                     SettingItem::new(
                         "Show or hide Fleetop",
-                        hotkey(view.clone(), panel.recorder.clone(), hiding),
+                        hotkey(view.clone(), panel.recorder.clone()),
                     )
-                    .description("A global shortcut. Works only with Hide to tray.")
-                    .disabled(!hiding),
+                    .description("A global shortcut. Closing the window keeps monitoring active."),
                 )
                 .item(
                     SettingItem::new("Shortcut mode", shortcut_mode(view))
-                        .description(crate::hotkey::peek_hint(shortcut))
-                        .disabled(!hiding),
+                        .description(crate::hotkey::peek_hint(shortcut)),
                 ),
         )
 }
@@ -105,11 +88,7 @@ fn shortcut_mode(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
     )
 }
 
-fn hotkey(
-    view: WeakEntity<Fleetop>,
-    recorder: FocusHandle,
-    enabled: bool,
-) -> SettingField<SharedString> {
+fn hotkey(view: WeakEntity<Fleetop>, recorder: FocusHandle) -> SettingField<SharedString> {
     SettingField::render(move |_, _, cx| {
         let Some(app) = view.upgrade() else {
             return div();
@@ -156,7 +135,6 @@ fn hotkey(
                                 .small()
                                 .label(label)
                                 .when(panel.recording, |button| button.bg(rgb(p.highlight)))
-                                .disabled(!enabled)
                                 .on_click(on(Fleetop::start_recording)),
                         ),
                     )
@@ -165,7 +143,7 @@ fn hotkey(
                             .ghost()
                             .small()
                             .label("Clear")
-                            .disabled(!enabled || saved.is_none())
+                            .disabled(saved.is_none())
                             .on_click(on(|app, _, cx| app.save_hotkey(None, cx))),
                     )
                     .child(
@@ -173,13 +151,13 @@ fn hotkey(
                             .ghost()
                             .small()
                             .label("Reset")
-                            .disabled(!enabled || saved.as_deref() == Some(crate::hotkey::DEFAULT))
+                            .disabled(saved.as_deref() == Some(crate::hotkey::DEFAULT))
                             .on_click(on(|app, _, cx| {
                                 app.save_hotkey(Some(crate::hotkey::DEFAULT.into()), cx)
                             })),
                     ),
             )
-            .children(error.filter(|_| enabled).map(|error| {
+            .children(error.map(|error| {
                 div()
                     .text_size(dp(12.))
                     .text_color(rgb(p.error))

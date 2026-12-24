@@ -167,7 +167,6 @@ impl Fleetop {
                             .page(general::page(
                                 view.clone(),
                                 panel,
-                                self.layout.close == crate::settings::CloseAction::Hide,
                                 self.layout.window_hotkey.as_deref(),
                             ))
                             .page(appearance::page(view.clone()))

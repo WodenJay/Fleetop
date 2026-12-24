@@ -98,7 +98,7 @@ impl Peek {
             let view = cx.entity();
             cx.defer(move |cx| {
                 let _ = main.update(cx, |_, window, cx| {
-                    view.update(cx, |app, cx| app.hide(window, cx));
+                    view.update(cx, |app, cx| app.handoff_to_peek(window, cx));
                 });
             });
         }
@@ -129,7 +129,6 @@ impl Fleetop {
     /// Whether the shortcut peeks instead of toggling the main window.
     pub fn peeks(&self) -> bool {
         self.layout.shortcut_mode == ShortcutMode::Hold
-            && self.layout.close == crate::settings::CloseAction::Hide
             && self.layout.window_hotkey.is_some()
             && self.hotkey.available()
             && self.peek.send.is_some()
