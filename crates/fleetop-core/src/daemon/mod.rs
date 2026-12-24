@@ -11,6 +11,7 @@ mod alerts;
 mod autostart;
 mod tray;
 pub use alerts::{Alert, AlertDevice, Condition, Trigger};
+pub use tray::show as open_gui;
 mod devices;
 pub use devices::{DeviceDetails, DeviceUser};
 mod inspect;

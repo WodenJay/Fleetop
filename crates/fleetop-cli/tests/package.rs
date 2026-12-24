@@ -35,7 +35,7 @@ fn standalone_cli_monitors_without_a_display_or_desktop() {
     fleet.configure("Host train eval", "{}");
     fleet.sample("train", 1024);
     fleet.frame("eval", "failure:Permission denied (publickey).");
-    let help = fleet.cli(&["--help"]).output().unwrap();
+    let help = fleet.cli(&[]).output().unwrap();
     assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("Usage:"));
     let version = fleet.cli(&["--version"]).output().unwrap();
     assert!(version.status.success());
@@ -56,12 +56,9 @@ fn standalone_cli_monitors_without_a_display_or_desktop() {
         }
     });
     let pid = resident()["pid"].as_u64().unwrap();
-    let error = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap()
-        .show_gui()
-        .unwrap_err();
-    assert!(error.to_string().contains("not installed"), "{error}");
+    let error = fleet.cli(&["gui"]).output().unwrap();
+    assert_eq!(error.status.code(), Some(1), "{error:?}");
+    assert!(String::from_utf8_lossy(&error.stderr).contains("not installed"));
     fleet.sample("train", 2048);
     fleet.wait_for("train-2048");
     fleet.sample("eval", 4096);

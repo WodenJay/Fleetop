@@ -121,7 +121,7 @@ pub(super) fn run(
     }
 }
 
-pub(super) fn show() -> io::Result<()> {
+pub fn show() -> io::Result<()> {
     let exe = super::gui_executable()?;
     if !exe.is_file() {
         return Err(io::Error::new(
