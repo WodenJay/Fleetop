@@ -6,8 +6,8 @@ use std::{
 
 pub(crate) fn current<T: Default + serde::de::DeserializeOwned>()
 -> std::io::Result<(Vec<String>, T)> {
-    let (aliases, _, settings) = open()?;
-    Ok((aliases.aliases, settings))
+    let (sources, _, settings) = open()?;
+    Ok((sources.aliases, settings))
 }
 
 pub(crate) fn open<T: Default + serde::de::DeserializeOwned>()
@@ -42,7 +42,14 @@ pub fn aliases(home: Option<&Path>, system: Option<&Path>) -> Vec<String> {
 #[derive(Default, PartialEq)]
 pub(crate) struct Sources {
     pub aliases: Vec<String>,
-    files: Vec<(PathBuf, String)>,
+    files: Vec<(PathBuf, [u8; 32])>,
+}
+
+pub(crate) fn fingerprint(config: &[u8]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, config)
+        .as_ref()
+        .try_into()
+        .unwrap()
 }
 
 fn sources(home: Option<&Path>, system: Option<&Path>) -> Sources {
@@ -125,7 +132,9 @@ impl Inventory<'_> {
                 }
             }
         }
-        self.sources.files.push((path, config));
+        self.sources
+            .files
+            .push((path, fingerprint(config.as_bytes())));
     }
 }
 

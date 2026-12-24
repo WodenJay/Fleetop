@@ -476,10 +476,10 @@ fn serve() -> io::Result<Connection> {
     let guard = startup_lock()?;
     let mut listener = endpoint(home().as_deref())?.listen()?;
     drop(guard);
-    let (aliases, file, fields) = crate::inventory::open()?;
+    let (sources, file, fields) = crate::inventory::open()?;
     let document = live::Document::open(fields)?;
     let executor = async_executor::LocalExecutor::new();
-    let live = live::Live::start(aliases, document.settings.clone());
+    let live = live::Live::start(sources, document.settings.clone());
     let (changes, pending) = async_channel::unbounded();
     let resident = live.clone();
     let clients = Arc::new(AtomicUsize::new(0));

@@ -182,10 +182,7 @@ pub(crate) async fn resolve(alias: &str) -> io::Result<Resolved> {
     }
     // Compare all effective options without retaining credentials or proxy commands.
     Ok(Resolved {
-        fingerprint: ring::digest::digest(&ring::digest::SHA256, &config.stdout)
-            .as_ref()
-            .try_into()
-            .unwrap(),
+        fingerprint: crate::inventory::fingerprint(&config.stdout),
         user: login(&config.stdout)?,
         #[cfg(windows)]
         executable,

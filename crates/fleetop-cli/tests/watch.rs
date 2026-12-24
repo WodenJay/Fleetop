@@ -12,7 +12,10 @@ use support::Fleet;
 fn nested_includes_update_inventory_and_live_scopes() {
     use std::fs;
     let fleet = Fleet::new();
-    fleet.configure("Host train", r#"{"hidden":["private"]}"#);
+    fleet.configure(
+        "Host train",
+        r#"{"groups":[{"name":"Lab","aliases":["eval","private"]}],"hidden":["private"]}"#,
+    );
     let system = fleet.0.path().join("system");
     fs::create_dir(&system).unwrap();
     fs::write(system.join("ssh_config"), "Include nested").unwrap();
@@ -26,6 +29,13 @@ fn nested_includes_update_inventory_and_live_scopes() {
         .unwrap();
     let mut watch = client.subscribe(vec![]);
     assert_eq!(watch.next_status().unwrap().servers.len(), 1);
+    let mut second = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut options = fleetop_core::daemon::StatusOptions::default();
+    options.scope.groups.push("Lab".into());
+    let mut lab = second.subscribe(vec![]).with_options(options);
+    assert!(lab.next_status().unwrap().servers.is_empty());
     fs::write(&included, "Host eval private").unwrap();
     fleet.wait_for("eval-2048");
     assert_eq!(
@@ -36,12 +46,16 @@ fn nested_includes_update_inventory_and_live_scopes() {
     assert_eq!(frame.servers.len(), 2);
     assert_eq!(frame.servers[1].alias, "eval");
     assert_eq!(fleet.sessions("private"), 0);
+    let group = lab.refresh().unwrap();
+    assert_eq!(group.servers.len(), 1);
+    assert_eq!(group.servers[0].alias, "eval");
     fs::remove_file(included).unwrap();
     assert_eq!(
         fleet.json(&["hosts"], 0)["data"].as_array().unwrap().len(),
         1
     );
     assert_eq!(watch.refresh().unwrap().servers.len(), 1);
+    assert!(lab.refresh().unwrap().servers.is_empty());
     assert_eq!(fleet.sessions("train"), 1);
     assert_eq!(fleet.sessions("eval"), 1);
 }
@@ -79,9 +93,13 @@ fn retarget_drops_history_without_restarting_neighbors() {
     let first = train();
     assert_eq!(first.ram.total_mib, Some(1024));
     fleet.sample("train", 2048);
-    fleet.wait_for("train-2048");
     let mut confirmation = fleetop_core::model::Confirmation::default();
-    let before = train();
+    let mut before = train();
+    let start = Instant::now();
+    while before.ram.total_mib != Some(2048) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        before = train();
+    }
     assert_eq!(before.cpu_history.len(), 2);
     assert!(!confirmation.observe(Some(&before)));
     std::thread::sleep(Duration::from_millis(1100));
@@ -116,6 +134,7 @@ fn retarget_drops_history_without_restarting_neighbors() {
     fs::write(&config, "Host train\nhostname new\nuser bob\n# comment").unwrap();
     config_row();
     assert_eq!(fleet.sessions("train"), 3);
+    assert!(!fleet.0.path().join("train.overlap").exists());
     assert_eq!(fleet.sessions("stable"), 1);
     assert_eq!(fleet.sessions("offline"), 3);
 }
