@@ -1,7 +1,11 @@
 use super::*;
-use fleetop_core::sounds::{self, AlertSound};
+use fleetop_core::{
+    daemon::AlertTarget,
+    sounds::{self, AlertSound},
+};
 use gpui_kit::component::{
     WindowExt,
+    menu::{DropdownMenu, PopupMenuItem},
     notification::Notification,
     setting::{SettingGroup, SettingItem, SettingPage},
 };
@@ -73,6 +77,32 @@ fn list(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
             return div();
         };
         let alerts = &app.read(cx).sessions.alerts;
+        let owner = view.clone();
+        let create = Button::new("dynamic-alert")
+            .small()
+            .label("Watch group or all visible hosts…")
+            .dropdown_menu(move |mut menu, _, cx| {
+                let Some(app) = owner.upgrade() else {
+                    return menu;
+                };
+                let groups = app
+                    .read(cx)
+                    .layout
+                    .groups()
+                    .map(|name| AlertTarget::Group(name.to_owned()));
+                menu = menu.scrollable(true);
+                for target in std::iter::once(AlertTarget::AllVisible).chain(groups) {
+                    let view = owner.clone();
+                    menu = menu.item(PopupMenuItem::new(target.label()).on_click(
+                        move |_, window, cx| {
+                            let _ = view.update(cx, |_, cx| {
+                                crate::ui::organize::custom_alert(target.clone(), window, cx)
+                            });
+                        },
+                    ));
+                }
+                menu
+            });
         let p = palette(cx);
         div()
             .flex()
@@ -120,5 +150,6 @@ fn list(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
                     }))
                     .child(div().text_size(dp(12.)).child(format!("ID {}", alert.id)))
             }))
+            .child(row().child(create))
     })
 }
