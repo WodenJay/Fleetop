@@ -19,8 +19,8 @@ fn create() -> Result<TrayIcon, Box<dyn std::error::Error>> {
             activate();
         } else {
             thread::spawn(|| {
-                if let Ok(Some(client)) = Client::connect() {
-                    let _ = client.shutdown();
+                if let Err(error) = Client::stop() {
+                    super::alerts::notify(error.to_string());
                 }
             });
         }
@@ -51,9 +51,14 @@ fn activate() {
     }
 }
 
+// A cold GUI can reach its first subscription after this process has exited.
+static GENERATION: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+
 pub(super) fn run(
+    generation: u128,
     monitor: impl FnOnce() -> io::Result<Connection> + Send + 'static,
 ) -> io::Result<Connection> {
+    GENERATION.set(generation).unwrap();
     if super::home().is_some() {
         super::shortcut::worker();
         return monitor();
@@ -161,6 +166,10 @@ pub(super) fn launch(shortcut: bool) -> io::Result<()> {
         command.arg("--shortcut");
     }
     let mut child = command
+        .env(
+            super::LAUNCH_GENERATION,
+            GENERATION.get().unwrap().to_string(),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

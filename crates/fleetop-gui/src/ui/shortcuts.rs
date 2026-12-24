@@ -126,7 +126,7 @@ impl Fleetop {
                     Shortcut::Pass | Shortcut::Capture(_) => return,
                     Shortcut::CancelNote => {
                         app.overlays.take_editor();
-                        app.layout.pending_note = None;
+                        app.layout.discard_draft();
                         cx.notify();
                     }
                     Shortcut::ClearSelection => {

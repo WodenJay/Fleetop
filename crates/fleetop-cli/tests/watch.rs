@@ -211,7 +211,15 @@ fn intentional_shutdown_ends_existing_clients_without_relaunching() {
     for cli in [true, false] {
         let mut watches = ["0.2", "6"].map(|interval| {
             let mut watch = fleet
-                .cli(&["status", "--watch", "--json", "--interval", interval])
+                .cli(&[
+                    "status",
+                    "--watch",
+                    "--json",
+                    "--interval",
+                    interval,
+                    "--count",
+                    "15",
+                ])
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -290,6 +298,12 @@ fn recovery_spawned_before_stop_cannot_claim_the_vacant_endpoint() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    let delayed = fleet
+        .cli(&["status"])
+        .env("FLEETOP_LAUNCH_GENERATION", "0")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&delayed.stderr).contains("intentionally stopped"));
     assert_eq!(fleet.sessions("train"), 1);
     assert_eq!(fleet.json(&["daemon", "start"], 0)["data"]["running"], true);
 }

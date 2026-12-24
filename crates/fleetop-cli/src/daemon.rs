@@ -108,10 +108,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     let result = match command {
         "daemon start" => Client::start().map(Some),
         "daemon restart" => Client::restart().map(Some),
-        "daemon stop" => Client::connect().and_then(|client| {
-            client.map(Client::shutdown).transpose()?;
-            Ok(None)
-        }),
+        "daemon stop" => Client::stop().map(|()| None),
         _ => Client::connect(),
     };
     let info = match result.and_then(|client| client.map(|mut c| c.info()).transpose()) {

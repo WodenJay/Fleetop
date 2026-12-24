@@ -37,6 +37,7 @@ use std::{
 };
 
 const ENTRY: &str = "--fleetop-resident";
+const LAUNCH_GENERATION: &str = "FLEETOP_LAUNCH_GENERATION";
 
 fn gui_executable() -> io::Result<PathBuf> {
     let name = format!("fleetop-gui{}", env::consts::EXE_SUFFIX);
@@ -249,7 +250,11 @@ impl Client {
     }
 
     pub fn start() -> io::Result<Self> {
-        Self::start_generation(stop_token(None)?)
+        let generation = match env::var(LAUNCH_GENERATION) {
+            Ok(value) => value.parse().map_err(io::Error::other)?,
+            Err(_) => stop_token(None)?,
+        };
+        Self::start_generation(generation)
     }
 
     fn start_generation(generation: u128) -> io::Result<Self> {
@@ -373,6 +378,17 @@ impl Client {
         let preferences = serde_json::from_value(serde_json::to_value(layout)?)?;
         self.change(live::Change::Preferences(preferences))
             .map(drop)
+    }
+
+    pub fn save_final_preferences(layout: &impl Serialize) -> io::Result<()> {
+        let _guard = startup_lock()?;
+        if let Some(mut client) = Self::connect()? {
+            return client.save_preferences(layout);
+        }
+        let (_, mut file, fields) = crate::inventory::open()?;
+        let mut document = live::Document::open(fields)?;
+        document.merge_preferences(serde_json::from_value(serde_json::to_value(layout)?)?)?;
+        file.save(&document)
     }
 
     pub fn alerts() -> io::Result<Vec<Alert>> {
@@ -505,9 +521,11 @@ impl Client {
         };
         let (revision, frame) = match read(&mut self.conn, *after) {
             Ok(frame) => frame,
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
-            Err(_) => {
+            Err(error) => {
                 self.check_stop()?;
+                if error.kind() == io::ErrorKind::InvalidData {
+                    return Err(error);
+                }
                 let mut recover = || {
                     let client = match &self.isolated {
                         Some(home) => {
@@ -538,8 +556,22 @@ impl Client {
         check_generation(self.stop_token, stop_token(self.isolated.as_deref())?)
     }
 
+    pub fn stop() -> io::Result<()> {
+        if let Some(client) = Self::connect()? {
+            client.shutdown()?;
+        }
+        Ok(())
+    }
+
     pub fn shutdown(self) -> io::Result<()> {
-        self.finish(Request::Shutdown)
+        let generation = self.stop_token;
+        let isolated = self.isolated.clone();
+        self.finish(Request::Shutdown)?;
+        // EOF alone could be a crash before the request reached the resident.
+        if stop_token(isolated.as_deref())? == generation {
+            return Err(io::Error::other("Fleetop did not confirm the stop."));
+        }
+        Ok(())
     }
 
     fn finish(mut self, request: Request) -> io::Result<()> {
@@ -655,15 +687,13 @@ fn startup_lock() -> io::Result<std::fs::File> {
 fn serve() -> io::Result<Connection> {
     let guard = startup_lock()?;
     // A delayed recovery process can win the singleton after a deliberate stop.
+    let generation = stop_token(None)?;
     if let Some(expected) = env::args().nth(2) {
-        check_generation(
-            expected.parse().map_err(io::Error::other)?,
-            stop_token(None)?,
-        )?;
+        check_generation(expected.parse().map_err(io::Error::other)?, generation)?;
     }
     let listener = endpoint(home().as_deref())?.listen()?;
     drop(guard);
-    tray::run(move || monitor(listener))
+    tray::run(generation, move || monitor(listener))
 }
 
 fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
