@@ -1,5 +1,8 @@
 use super::*;
-use crate::model::{Process, Snapshot};
+use crate::{
+    model::{Process, Snapshot},
+    settings::IgnoreRule,
+};
 use std::collections::{BTreeSet, HashSet};
 
 type Identity = (u32, Option<u64>);
@@ -47,6 +50,7 @@ pub(super) struct Table {
     column: Column,
     descending: bool,
     expanded: HashSet<Identity>,
+    pub(super) ignored: bool,
 }
 
 impl Table {
@@ -86,7 +90,7 @@ impl Table {
                     .partial_cmp(&b.cpu_percent)
                     .unwrap_or(std::cmp::Ordering::Equal),
                 Column::Runtime => a.runtime_secs.cmp(&b.runtime_secs),
-                Column::Command => a.command.cmp(&b.command),
+                Column::Command => a.command_text().cmp(&b.command_text()),
             };
             let directed = if self.descending {
                 order.reverse()
@@ -146,6 +150,7 @@ impl Table {
     pub(super) fn render(
         &self,
         host: &Snapshot,
+        rules: &[IgnoreRule],
         users: &metrics::UserColors,
         width: f32,
         cx: &Context<Fleetop>,
@@ -153,6 +158,20 @@ impl Table {
         let colors = palette(cx);
         let qualified = host.vendor_labels();
         let mut title = heading("Processes", colors);
+        if !rules.is_empty() {
+            let running = host
+                .processes
+                .as_ref()
+                .map_or_else(|| "Running".into(), |jobs| process_count(host, jobs.len()));
+            title = title.child(ignored::tabs(running, rules.len(), self.ignored, cx));
+            if self.ignored {
+                return div()
+                    .child(
+                        title.child("Rules apply to the same user and exact command on this host"),
+                    )
+                    .child(ignored::render(host, rules, users, width, cx));
+            }
+        }
         let Some(jobs) = host.processes.as_deref() else {
             return div()
                 .child(title)
@@ -166,19 +185,21 @@ impl Table {
                         }),
                 );
         };
-        title = title.child(process_count(host, jobs.len()));
+        if rules.is_empty() {
+            title = title.child(process_count(host, jobs.len()));
+        }
         if jobs.is_empty() {
             return div()
                 .child(title)
-                .child(
-                    panel(colors)
-                        .text_color(rgb(colors.muted))
-                        .child(if qualified {
-                            "No device processes on this host."
-                        } else {
-                            "No GPU processes on this host."
-                        }),
-                );
+                .child(panel(colors).text_color(rgb(colors.muted)).child(
+                    if !host.ignored_processes.is_empty() {
+                        "All visible processes are ignored."
+                    } else if qualified {
+                        "No device processes on this host."
+                    } else {
+                        "No GPU processes on this host."
+                    },
+                ));
         }
         let header = row()
             .h(dp(34.))
@@ -244,7 +265,7 @@ fn process(
 ) -> impl IntoElement {
     let colors = palette(cx);
     let id = p.identity();
-    let command = p.command.clone().unwrap_or_else(|| "—".into());
+    let command = p.command_text().unwrap_or("—").to_owned();
     let qualified = host.vendor_labels();
     let devices = p
         .device_labels(host, false)
@@ -300,7 +321,11 @@ fn process(
                             .gap(dp(12.))
                             .flex_wrap()
                             .text_color(rgb(colors.secondary))
-                            .children(p.device_labels(host, true)),
+                            .children(p.device_labels(host, true))
+                            .child(div().flex_1())
+                            .when_some(IgnoreRule::from_process(p), |r, rule| {
+                                r.child(ignored::action(p.pid as usize, rule, true, cx))
+                            }),
                     ),
             )
         })
@@ -315,6 +340,36 @@ fn process(
 #[cfg(test)]
 mod tests {
     use super::{Column, Process, Table};
+
+    #[test]
+    fn ignored_command_is_only_shown_while_running() {
+        let mut host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0,A100,0,8,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 0 8 8
+ps 8 root 0 100
+args 8 42 586f7267003a3000
+@fleetop:end
+",
+        );
+        let job = host.processes.as_mut().unwrap().pop().unwrap();
+        let rule = crate::settings::IgnoreRule::from_process(&job).unwrap();
+        host.ignored_processes.push(job);
+        assert_eq!(super::ignored::status(&host, &rule), ("Running", "Xorg :0"));
+        host.ignored_processes.clear();
+        assert_eq!(super::ignored::status(&host, &rule), ("Not running", "—"));
+        let job = host.processes.as_mut().unwrap();
+        job.push(Process {
+            user: Some("root".into()),
+            ..Default::default()
+        });
+        assert_eq!(super::ignored::status(&host, &rule), ("Unknown", "—"));
+        host.processes = None;
+        assert_eq!(super::ignored::status(&host, &rule), ("Unknown", "—"));
+    }
 
     #[test]
     fn shared_job_lists_each_vendor_and_only_reported_memory() {

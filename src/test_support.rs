@@ -27,12 +27,12 @@ pub fn section() -> Section {
 @fleetop:process
 job 0 57 100
 ps 57 ehansen 1 15
+args 57 1 747261696e002d2d6f7574707574002f686f6d652f6568616e73656e00
 gpu 0
 @fleetop:end
 ",
     );
     titan.alias = "titan".into();
-    titan.processes.as_mut().unwrap()[0].command = Some("train --output /home/ehansen".into());
     Section {
         name: "Lab".into(),
         collapsed: false,

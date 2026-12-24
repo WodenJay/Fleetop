@@ -152,6 +152,10 @@ impl Motion {
         })
     }
 
+    pub(super) fn invalidate(&mut self, alias: &str) {
+        self.hosts.remove(alias);
+    }
+
     pub(crate) fn retain_visible(&mut self, layout: &crate::settings::Layout) {
         self.hosts.retain(|alias, _| !layout.hidden.contains(alias));
     }

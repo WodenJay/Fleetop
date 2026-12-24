@@ -1,4 +1,5 @@
 mod gpu_chart;
+mod ignored;
 mod process_table;
 mod summary;
 
@@ -143,14 +144,21 @@ impl Fleetop {
                             content_width,
                             p,
                         ))
-                        .child(gpu_chart::devices(host, &self.motion, content_width, p))
-                        .child(
-                            detail
-                                .table
-                                .render(host, &self.motion.users, content_width, cx),
-                        ),
+                        .child(gpu_chart::devices(host, &self.motion, content_width, p)),
                 )
-            });
+            })
+            .when(
+                host.last_seen.is_some() || !self.layout.ignored(&host.alias).is_empty(),
+                |body| {
+                    body.child(detail.table.render(
+                        host,
+                        self.layout.ignored(&host.alias),
+                        &self.motion.users,
+                        content_width,
+                        cx,
+                    ))
+                },
+            );
         let mut layer = div()
             .absolute()
             .inset_0()

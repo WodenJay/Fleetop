@@ -1,6 +1,7 @@
 mod history;
 pub use history::Sample;
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 
@@ -84,6 +85,7 @@ pub struct Snapshot {
     pub gpus: Vec<Gpu>,
     /// None means the process list is unavailable, not empty.
     pub processes: Option<Vec<Process>>,
+    pub ignored_processes: Vec<Process>,
 }
 
 #[derive(Default)]
@@ -93,8 +95,14 @@ pub struct Process {
     pub user: Option<String>,
     pub cpu_percent: Option<f32>,
     pub runtime_secs: Option<u64>,
-    pub command: Option<String>,
+    pub command: Option<ProcessCommand>,
     pub devices: Vec<DeviceUsage>,
+}
+
+pub struct ProcessCommand {
+    pub text: String,
+    pub program: Option<String>,
+    pub hash: [u8; 32],
 }
 
 pub struct DeviceUsage {
@@ -104,6 +112,10 @@ pub struct DeviceUsage {
 }
 
 impl Process {
+    pub fn command_text(&self) -> Option<&str> {
+        self.command.as_ref().map(|command| command.text.as_str())
+    }
+
     pub fn memory_mib(&self) -> Option<u64> {
         self.devices
             .iter()
@@ -171,6 +183,29 @@ impl Snapshot {
 
     pub fn live(&self) -> bool {
         self.last_seen.is_some() && self.failure.is_none()
+    }
+
+    pub fn refresh_allocations(&mut self) {
+        let Some(jobs) = &self.processes else { return };
+        for gpu in &mut self.gpus {
+            let mut users = BTreeMap::<String, Option<u64>>::new();
+            gpu.has_jobs = false;
+            for job in jobs {
+                for device in job.devices.iter().filter(|d| d.id == gpu.id) {
+                    gpu.has_jobs = true;
+                    if let Some(user) = &job.user {
+                        let known = users.entry(user.clone()).or_default();
+                        if let Some(mib) = device.mib {
+                            *known = Some(known.unwrap_or_default().saturating_add(mib));
+                        }
+                    }
+                }
+            }
+            gpu.allocations = users
+                .into_iter()
+                .map(|(user, mib)| Allocation { user, mib })
+                .collect();
+        }
     }
 
     pub fn free_gpus(&self) -> usize {

@@ -2,7 +2,7 @@ use super::Fleetop;
 use crate::{
     model::Snapshot,
     monitor,
-    settings::{Layout, Section},
+    settings::{IgnoreRule, Layout, Section},
 };
 use gpui_kit::{AppContext, Context, Task};
 use std::{
@@ -34,7 +34,36 @@ impl<T> Default for Sessions<T> {
     }
 }
 
+fn apply_rules(host: &mut Snapshot, rules: &[IgnoreRule]) {
+    if rules.is_empty() && host.ignored_processes.is_empty() {
+        return;
+    }
+    let Some(jobs) = &mut host.processes else {
+        return;
+    };
+    jobs.append(&mut host.ignored_processes);
+    host.ignored_processes
+        .extend(jobs.extract_if(.., |job| rules.iter().any(|rule| rule.matches(job))));
+    host.refresh_allocations();
+}
+
 impl<T> Sessions<T> {
+    pub(crate) fn set_ignored(
+        &mut self,
+        layout: &mut Layout,
+        alias: &str,
+        rule: &IgnoreRule,
+        ignored: bool,
+    ) {
+        layout.set_ignored(alias, rule, ignored);
+        if let Some(host) = self.host_mut(alias) {
+            apply_rules(host, layout.ignored(alias));
+        }
+        if let Some(previous_free) = self.alerts.get_mut(alias) {
+            *previous_free = false;
+        }
+    }
+
     pub(crate) fn sections(&self) -> &[Section] {
         &self.sections
     }
@@ -150,8 +179,11 @@ impl<T> Sessions<T> {
         &mut self,
         layout: &mut Layout,
         alias: &str,
-        update: Result<Snapshot, String>,
+        mut update: Result<Snapshot, String>,
     ) -> Outcome {
+        if let Ok(reading) = &mut update {
+            apply_rules(reading, layout.ignored(alias));
+        }
         let alert_fired = self.take_ready_alert(alias, update.as_ref().ok());
         let Some(host) = self.host_mut(alias) else {
             return Outcome::default();

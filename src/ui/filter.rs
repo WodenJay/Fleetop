@@ -22,7 +22,7 @@ impl Filter {
             || contains(layout.display_name(&host.alias))
             || host.processes.iter().flatten().any(|job| {
                 job.user.as_deref().is_some_and(contains)
-                    || job.command.as_deref().is_some_and(contains)
+                    || job.command_text().is_some_and(contains)
             })
             || host.gpus.iter().any(|gpu| {
                 contains(&gpu.model)

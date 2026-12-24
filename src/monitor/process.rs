@@ -1,4 +1,4 @@
-use crate::model::{Allocation, DeviceId, DeviceUsage, Gpu, Process, Snapshot, Vendor};
+use crate::model::{DeviceId, DeviceUsage, Gpu, Process, ProcessCommand, Snapshot, Vendor};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -80,42 +80,46 @@ impl Rows {
             }
         }
         for gpu in &mut host.gpus {
-            let mut users = BTreeMap::<String, Option<u64>>::new();
             gpu.processes_complete = self.complete.contains(&gpu.id);
-            for job in self.jobs.values() {
-                for device in job.devices.iter().filter(|d| d.id == gpu.id) {
-                    gpu.has_jobs = true;
-                    if let Some(user) = &job.user {
-                        let known = users.entry(user.clone()).or_default();
-                        if let Some(mib) = device.mib {
-                            *known = Some(known.unwrap_or_default().saturating_add(mib));
-                        }
-                    }
-                }
-            }
-            gpu.allocations = users
-                .into_iter()
-                .map(|(user, mib)| Allocation { user, mib })
-                .collect();
         }
         if !self.jobs.is_empty()
             || (!host.gpus.is_empty() && host.gpus.iter().all(|g| g.processes_complete))
         {
             host.processes = Some(std::mem::take(&mut self.jobs).into_values().collect());
+            host.refresh_allocations();
         }
     }
 }
 
-fn command(hex: &str) -> Option<String> {
+fn command(hex: &str) -> Option<ProcessCommand> {
     let (pairs, []) = hex.as_bytes().as_chunks::<2>() else {
         return None;
     };
     let mut bytes = Vec::with_capacity(pairs.len());
     for pair in pairs {
         let byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-        bytes.push(if byte.is_ascii_control() { b' ' } else { byte });
+        bytes.push(byte);
+    }
+    // Hash argv before display formatting loses argument boundaries and invalid UTF-8.
+    let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    // Only argv[0] can supply a persistent label, never a later argument.
+    let argv0 = bytes.split(|b| *b == 0).next()?;
+    let program = String::from_utf8_lossy(argv0)
+        .rsplit('/')
+        .next()?
+        .split_whitespace()
+        .next()
+        .map(str::to_owned);
+    for byte in &mut bytes {
+        if byte.is_ascii_control() {
+            *byte = b' ';
+        }
     }
     let text = String::from_utf8_lossy(&bytes);
     let text = text.trim_end();
-    (!text.is_empty()).then(|| text.to_owned())
+    (!text.is_empty()).then(|| ProcessCommand {
+        text: text.to_owned(),
+        program,
+        hash: hash.as_ref().try_into().unwrap(),
+    })
 }

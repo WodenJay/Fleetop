@@ -1,3 +1,5 @@
+mod ignored;
+pub use ignored::IgnoreRule;
 pub(crate) mod window;
 
 use crate::model::Snapshot;
@@ -152,6 +154,7 @@ pub struct Layout {
     notes: HashMap<String, Note>,
     collapsed: HashSet<String>,
     pub hidden: HashSet<String>,
+    ignored: HashMap<String, Vec<IgnoreRule>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -364,6 +367,57 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::model::Snapshot;
+
+    #[test]
+    fn an_empty_program_never_exposes_the_first_argument_as_its_name() {
+        let host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0,A100,0,12,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 0 42 12
+ps 42 root 0 5
+args 42 1 0073656372657400
+@fleetop:end
+",
+        );
+        assert!(IgnoreRule::from_process(&host.processes.unwrap()[0]).is_none());
+    }
+
+    #[test]
+    fn ignored_commands_survive_reload_without_saving_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        let mut layout = Layout::open(Some(path.clone()));
+        let mut host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0,A100,0,12,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 0 42 12
+ps 42 root 0 5
+args 42 1 2f62696e2f586f72670073656372657400
+@fleetop:end
+",
+        );
+        let job = &mut host.processes.as_mut().unwrap()[0];
+        let rule = IgnoreRule::from_process(job).unwrap();
+        layout.set_ignored("lab", &rule, true);
+        layout.save();
+        assert!(!fs::read_to_string(&path).unwrap().contains("secret"));
+        let mut layout = Layout::open(Some(path));
+        assert!(layout.ignored("other").is_empty());
+        let saved = &layout.ignored("lab")[0];
+        assert_eq!(saved.program, "Xorg");
+        job.pid = 101;
+        assert!(saved.matches(job));
+        job.user = Some("alice".into());
+        assert!(!saved.matches(job));
+        layout.set_ignored("lab", &rule, false);
+        assert!(layout.ignored("lab").is_empty());
+    }
 
     #[test]
     fn blank_text_clears_a_note() {

@@ -30,6 +30,60 @@ fn alerts_resume_only_on_servers_that_remain() {
     assert_eq!(new.armed_alerts(), ["b"]);
 }
 
+fn desktop() -> Snapshot {
+    let mut host = crate::monitor::sample_frame(
+        b"@fleetop:gpu
+0,A100,0,80,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 0 42 48
+job 0 43 32
+ps 42 root 0 180
+ps 43 root 0 90
+args 42 1 586f7267003a3000
+args 43 2 586f7267003a3000
+@fleetop:end
+",
+    );
+    host.alias = "lab".into();
+    host
+}
+
+#[test]
+fn ignoring_an_exact_command_updates_all_matches_and_alerts() {
+    let mut sessions = Sessions::<()>::default();
+    let mut layout = Layout::default();
+    sessions.sync(&["lab".into()], &mut layout, |_| ());
+    let host = desktop();
+    let rule =
+        crate::settings::IgnoreRule::from_process(&host.processes.as_ref().unwrap()[0]).unwrap();
+    sessions.update(&mut layout, "lab", Ok(host));
+    sessions.set_alert("lab", true);
+    sessions.set_ignored(&mut layout, "lab", &rule, true);
+    let host = sessions.hosts().next().unwrap();
+    assert_eq!(host.free_gpus(), 1);
+    assert_eq!(host.gpus[0].memory.used_mib, Some(80));
+    assert!(host.gpus[0].allocations.is_empty());
+    assert!(host.processes.as_ref().unwrap().is_empty());
+    assert_eq!(host.ignored_processes.len(), 2);
+    assert!(
+        !sessions
+            .update(&mut layout, "lab", Ok(desktop()))
+            .alert_fired
+    );
+    assert!(
+        sessions
+            .update(&mut layout, "lab", Ok(desktop()))
+            .alert_fired
+    );
+    sessions.set_ignored(&mut layout, "lab", &rule, false);
+    let host = sessions.hosts().next().unwrap();
+    assert_eq!(host.free_gpus(), 0);
+    assert_eq!(host.gpus[0].allocations[0].mib, Some(80));
+    assert_eq!(host.processes.as_ref().unwrap().len(), 2);
+}
+
 #[test]
 fn server_alert_requires_two_live_free_samples_even_across_vendors() {
     let mut sessions = Sessions::<()>::default();

@@ -148,7 +148,7 @@ cores 8
         let jobs = host.processes.unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].user.as_deref(), Some("lee"));
-        assert_eq!(jobs[0].command.as_deref(), Some("train"));
+        assert_eq!(jobs[0].command_text(), Some("train"));
     }
 
     #[test]
@@ -357,7 +357,7 @@ cores 8
         assert_eq!(jobs.len(), 2);
         let job = jobs.iter().find(|p| p.pid == 42).unwrap();
         assert_eq!(job.user.as_deref(), Some("lee"));
-        assert_eq!(job.command.as_deref(), Some("python train.py"));
+        assert_eq!(job.command_text(), Some("python train.py"));
         assert_eq!(job.start_ticks, Some(987));
         assert_eq!(job.cpu_percent, Some(129.4));
         assert_eq!(job.runtime_secs, Some(900));
@@ -417,7 +417,7 @@ args 42 19 610a40666c6565746f703a656e640aff00
         assert_eq!(host.gpus[4].occupancy(), Unknown);
         let jobs = host.processes.unwrap();
         assert_eq!(jobs[0].memory_mib(), None);
-        assert_eq!(jobs[0].command.as_deref(), Some("a @fleetop:end �"));
+        assert_eq!(jobs[0].command_text(), Some("a @fleetop:end �"));
         assert_eq!(jobs[1].user, None);
         let next = rx.try_recv().unwrap();
         assert!(next.processes.is_none());

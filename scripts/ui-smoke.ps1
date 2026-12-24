@@ -53,6 +53,8 @@ job 0 42 -
 job 0 43 8192
 ps 42 lee 50 120
 ps 43 sam 10 240
+args 42 121 2f7573722f62696e2f707974686f6e00747261696e2e707900
+args 43 456 2f7573722f62696e2f586f7267003a3000
 @fleetop:source ascend
 0:0,910B,83,32768,65536
 0:1,910B,0,-,65536
@@ -217,6 +219,18 @@ function Test-Interaction($process) {
             $point = ([int](($before[1]+400*$dpi)) -shl 16) + [int]($before[0]+500*$dpi)
             Send-Input $window 0x20a (-1200 -shl 16) $point
             Capture processes
+            Click 500 637
+            Capture expanded
+            Click 990 697
+            Capture filtered
+            $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
+            if ($layout.ignored.'lab-01'[0].program -ne 'Xorg') { throw 'Ignore rule missing' }
+            Click 390 590
+            Capture ignored
+            Click 1010 672
+            Capture unignored
+            $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
+            if ($layout.ignored.'lab-01') { throw 'Unignore did not remove the rule' }
             Send-Input $window 0x100 27 1
             Send-Input $window 0x101 27 1
             Save-Window $process 440 "$shots\narrow.png"
