@@ -5,6 +5,7 @@ pub(super) struct Decoder<'a> {
     alias: &'a str,
     user: &'a str,
     current: Option<Frame>,
+    starts_sequence: bool,
     previous: Option<system::Ticks>,
 }
 
@@ -30,6 +31,7 @@ impl<'a> Decoder<'a> {
             alias,
             user,
             current: None,
+            starts_sequence: true,
             previous: None,
         }
     }
@@ -39,6 +41,7 @@ impl<'a> Decoder<'a> {
             "@fleetop:gpu" => {
                 self.current = Some(Frame {
                     host: Snapshot {
+                        starts_sequence: self.starts_sequence || self.current.is_some(),
                         alias: self.alias.into(),
                         ssh_user: self.user.into(),
                         ..Default::default()
@@ -52,6 +55,7 @@ impl<'a> Decoder<'a> {
             }
             "@fleetop:end" => {
                 let mut frame = self.current.take()?;
+                self.starts_sequence = false;
                 frame.processes.apply(&mut frame.host);
                 frame.system.finish(&mut frame.host, &mut self.previous);
                 frame.host.last_seen = Some(time::OffsetDateTime::now_utc());

@@ -12,7 +12,6 @@ pub enum Restart {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Stay,
-    Retry,
     Restart,
 }
 
@@ -20,7 +19,6 @@ pub struct Attempt {
     tag: String,
     package: Verified,
     request: Restart,
-    alerts: Vec<String>,
 }
 
 pub struct Staged(Attempt, Result<Prepared>);
@@ -30,7 +28,6 @@ impl Attempt {
         let resume = Resume {
             background: self.request == Restart::Background,
             previous_version: Some(env!("CARGO_PKG_VERSION").into()),
-            alerts: self.alerts.clone(),
             error: None,
         };
         let prepared = update::prepare(&self.package, &resume);
@@ -47,7 +44,6 @@ impl Updates {
         &mut self,
         request: Restart,
         settled: bool,
-        alerts: impl FnOnce() -> Vec<String>,
         cx: &mut Context<Self>,
     ) -> Option<Attempt> {
         if self.busy.is_some() || !self.eligible(request, settled) {
@@ -57,7 +53,6 @@ impl Updates {
             tag: self.release.as_ref()?.tag_name.clone(),
             package: self.package.take()?,
             request,
-            alerts: alerts(),
         };
         self.error = None;
         self.failure = None;
@@ -70,15 +65,10 @@ impl Updates {
         &self,
         request: Restart,
         settled: bool,
-        alerts_changed: bool,
         record: impl FnOnce() -> Result<()>,
     ) -> Result<Outcome> {
         if !self.eligible(request, settled) {
             return Ok(Outcome::Stay);
-        }
-        // The waiting helper has the old alerts. Only a fresh helper can carry the new ones.
-        if alerts_changed {
-            return Ok(Outcome::Retry);
         }
         // Without a record, a broken version could install itself over and over.
         let recorded = record();
@@ -92,21 +82,18 @@ impl Updates {
         &mut self,
         Staged(attempt, prepared): Staged,
         settled: bool,
-        alerts: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Outcome {
         let record = || update::remember_attempt(&attempt.tag);
         let result = match prepared {
-            Ok(prepared) => {
-                match self.decide(attempt.request, settled, alerts != attempt.alerts, record) {
-                    Ok(Outcome::Restart) => prepared.commit().map(|()| Outcome::Restart),
-                    other => {
-                        cx.background_spawn(async move { prepared.cancel() })
-                            .detach();
-                        other
-                    }
+            Ok(prepared) => match self.decide(attempt.request, settled, record) {
+                Ok(Outcome::Restart) => prepared.commit().map(|()| Outcome::Restart),
+                other => {
+                    cx.background_spawn(async move { prepared.cancel() })
+                        .detach();
+                    other
                 }
-            }
+            },
             Err(error) => {
                 let _ = record();
                 Err(error)
@@ -134,12 +121,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn returning_takes_priority_over_retrying_with_new_alerts() {
+    fn returning_cancels_a_background_restart() {
         let updates = Updates::default();
-        let decide =
-            |settled| updates.decide(Restart::Background, settled, true, || unreachable!());
-        assert_eq!(decide(false).unwrap(), Outcome::Stay);
-        assert_eq!(decide(true).unwrap(), Outcome::Retry);
+        assert_eq!(
+            updates
+                .decide(Restart::Background, false, || unreachable!())
+                .unwrap(),
+            Outcome::Stay
+        );
     }
 
     #[test]
@@ -150,14 +139,12 @@ mod tests {
         };
         assert_eq!(
             updates
-                .decide(Restart::Background, true, false, || unreachable!())
+                .decide(Restart::Background, true, || unreachable!())
                 .unwrap(),
             Outcome::Stay
         );
         assert_eq!(
-            updates
-                .decide(Restart::Manual, false, false, || Ok(()))
-                .unwrap(),
+            updates.decide(Restart::Manual, false, || Ok(())).unwrap(),
             Outcome::Restart
         );
     }
@@ -166,15 +153,9 @@ mod tests {
     fn only_manual_restarts_can_proceed_without_an_attempt_record() {
         let updates = Updates::default();
         let record = || anyhow::bail!("cache is read-only");
-        assert!(
-            updates
-                .decide(Restart::Background, true, false, record)
-                .is_err()
-        );
+        assert!(updates.decide(Restart::Background, true, record).is_err());
         assert_eq!(
-            updates
-                .decide(Restart::Manual, false, false, record)
-                .unwrap(),
+            updates.decide(Restart::Manual, false, record).unwrap(),
             Outcome::Restart
         );
     }

@@ -69,7 +69,7 @@ impl Fleetop {
         })
         .detach();
         if layout.attach() {
-            Self::subscribe(resume.alerts, cx);
+            Self::subscribe(cx);
         }
         crate::ui::theme::restyle(&layout, window, cx);
         Self {

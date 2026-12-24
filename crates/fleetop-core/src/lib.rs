@@ -5,6 +5,7 @@ pub mod monitor;
 #[cfg(windows)]
 pub mod process;
 pub mod settings;
+pub mod sounds;
 pub mod summary;
 mod transport;
 pub mod users;

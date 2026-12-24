@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|background|autostart|peek|tile|drag|search|notes|draft|select|accelerators|users runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario tray|background|autostart|peek|tile|drag|search|notes|draft|select|alerts|accelerators|users runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','background','autostart','peek','tile','drag','search','notes','draft','select','accelerators','users')][string]$Scenario
+    [ValidateSet('tray','background','autostart','peek','tile','drag','search','notes','draft','select','alerts','accelerators','users')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
@@ -437,6 +437,20 @@ function Test-Interaction($process) {
             Capture cleared
             if ((Changes before expanded 520 8 260 35) -lt 60 -or (Changes before cleared 520 8 260 35) -gt 30) { throw 'Search did not expand and collapse' }
             if ((Changes before filtered 50 180 400 170) -lt 150 -or (Changes before cleared 50 180 400 170) -gt 50) { throw 'Search did not filter and restore hosts' }
+        }
+        'alerts' {
+            # lab-02 stays busy, so the reminder must remain armed until canceled.
+            if ($Mode -eq 'overview') { $x = 395; $y = 200 } else { $x = 110; $y = 425 }
+            foreach ($state in 'armed','canceled') {
+                $point = Move-Pointer $x $y
+                Send-Input $window 0x204 2 $point
+                Send-Input $window 0x205 0 $point
+                Capture "menu-$state"
+                Click ($x+60) ($y+73)
+                Capture $state
+                $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
+                if (($layout.alerts.targets -contains 'lab-02') -ne ($state -eq 'armed')) { throw "Alert was not $state" }
+            }
         }
         'notes' {
             if ($Mode -eq 'overview') { $x = 166; $y = 180 } else { $x = 995; $y = 201 }

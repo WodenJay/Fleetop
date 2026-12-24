@@ -21,8 +21,6 @@ pub struct Resume {
     pub background: bool,
     /// Missing when upgrading from a version that predates update history.
     pub previous_version: Option<String>,
-    /// Servers with an armed GPU alert.
-    pub alerts: Vec<String>,
     /// Why the update was rolled back.
     #[serde(skip)]
     pub error: Option<String>,

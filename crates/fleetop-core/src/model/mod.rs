@@ -165,6 +165,9 @@ impl Vendor {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
+    /// First complete frame of a new stream or after an abandoned frame.
+    #[serde(skip)]
+    pub starts_sequence: bool,
     pub last_seen: Option<OffsetDateTime>,
     pub failure: Option<Failure>,
     pub vendor_errors: Vec<Vendor>,
