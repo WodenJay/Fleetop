@@ -1,0 +1,31 @@
+#![windows_subsystem = "windows"]
+use std::{env, fs, io::{self, Read, Write}, path::PathBuf, thread, time::Duration};
+
+fn main() {
+    let root = PathBuf::from(env::var_os("FLEETOP_HOME").unwrap());
+    let args: Vec<_> = env::args().collect();
+    if args.iter().any(|arg| arg == "-G") {
+        println!("user lee");
+        return;
+    }
+    let alias = &args[args.iter().position(|arg| arg == "--").unwrap() + 1];
+    let mut script = String::new();
+    io::stdin().read_to_string(&mut script).unwrap();
+    assert!(script.contains("@fleetop:end"));
+    let mut log = fs::File::options().create(true).append(true).open(root.join(format!("{alias}.sessions"))).unwrap();
+    writeln!(log, "collector").unwrap();
+    if alias == "offline" { eprintln!("Connection refused"); return; }
+    let mut tick = 0;
+    let mut last = 0;
+    while root.exists() {
+        thread::sleep(Duration::from_millis(40));
+        let value = fs::read_to_string(root.join(format!("{alias}.sample"))).unwrap_or_default();
+        let Ok(mib) = value.parse::<u64>() else { continue; };
+        if last == mib { continue; }
+        last = mib;
+        tick += 1;
+        println!("@fleetop:gpu\n0,H100,0,0,81920\n1,H100,90,100,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\ngpu 1\njob 1 1 100\nps 1 lee 0 30\n@fleetop:system\ncpu {0} 0 0 {0} 0 0 0 0\nMemTotal: {1}\nMemAvailable: 1024\n@fleetop:end", tick, mib * 1024);
+        io::stdout().flush().unwrap();
+        fs::write(root.join(format!("{alias}-{mib}")), "").unwrap();
+    }
+}

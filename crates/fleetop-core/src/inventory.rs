@@ -4,6 +4,27 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) fn current<T: Default + serde::de::DeserializeOwned>()
+-> std::io::Result<(Vec<String>, T)> {
+    use crate::settings;
+    let (aliases, path) = if let Some(home) = std::env::var_os("FLEETOP_HOME") {
+        let home = PathBuf::from(home);
+        (
+            aliases(Some(&home), Some(&home.join("system"))),
+            home.join("Fleetop/layout.json"),
+        )
+    } else {
+        (
+            discover(),
+            settings::path().ok_or_else(|| std::io::Error::other("No settings directory"))?,
+        )
+    };
+    let settings = settings::load(&path).map_err(|e| {
+        std::io::Error::other(format!("Cannot load settings from {}: {e}", path.display()))
+    })?;
+    Ok((aliases, settings))
+}
+
 pub fn discover() -> Vec<String> {
     #[cfg(windows)]
     let system = std::env::var_os("ProgramData").map(|dir| PathBuf::from(dir).join("ssh"));

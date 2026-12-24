@@ -3,12 +3,9 @@ use crate::{
     output::{self, Error},
 };
 
-use fleetop_core::{
-    inventory,
-    settings::{self, Organization},
-};
+use fleetop_core::daemon::Client;
 use serde::Serialize;
-use std::{path::PathBuf, process::ExitCode};
+use std::process::ExitCode;
 
 const HELP: &str =
     "List current SSH aliases, including hidden servers, without connecting or starting monitoring.
@@ -42,24 +39,6 @@ struct Host<'a> {
     group: &'a str,
     pinned: bool,
     hidden: bool,
-}
-
-fn current() -> Result<(Vec<String>, Organization), String> {
-    let (aliases, path) = if let Some(home) = std::env::var_os("FLEETOP_HOME") {
-        let home = PathBuf::from(home);
-        (
-            inventory::aliases(Some(&home), Some(&home.join("system"))),
-            home.join("Fleetop/layout.json"),
-        )
-    } else {
-        (
-            inventory::discover(),
-            settings::path().ok_or("No settings directory")?,
-        )
-    };
-    let settings = settings::load(&path)
-        .map_err(|e| format!("Cannot load settings from {}: {e}", path.display()))?;
-    Ok((aliases, settings))
 }
 
 pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> ExitCode {
@@ -104,13 +83,13 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    let (aliases, settings) = match current() {
+    let (aliases, settings) = match Client::inventory() {
         Ok(current) => current,
         Err(message) => {
             let code = if errors.is_empty() { 1 } else { 2 };
             errors.push(Error {
                 code: "settings_read",
-                message,
+                message: message.to_string(),
                 alias: None,
             });
             return output::failure("hosts", options.json, code, &errors);

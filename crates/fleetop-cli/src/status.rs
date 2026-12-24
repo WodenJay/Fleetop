@@ -1,0 +1,196 @@
+use crate::{
+    Options,
+    output::{self, Error},
+};
+use fleetop_core::{
+    daemon::{Client, State, Status},
+    model::Occupancy,
+};
+use std::process::ExitCode;
+
+const HELP: &str = "Show connectivity, CPU, memory and accelerator usage.
+
+Usage: fleetop status [OPTIONS] [ALIAS...]
+
+Arguments:
+  ALIAS...          Unhidden SSH aliases (default: all unhidden servers)
+
+Options:
+  --require-match   Exit with code 5 instead of 0 when no servers match
+  --json            Print complete results as JSON
+  --wide            Show full table values without truncation
+  --no-color        Disable terminal color (also set NO_COLOR)
+  -h, --help        Show this guide
+
+Starts background monitoring for all unhidden servers, even when you select
+one alias. Waits up to 15 seconds for initial readings. Mine counts devices
+used by your SSH login on each server.
+
+Examples:
+  fleetop status
+  fleetop status train eval --json";
+
+pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> ExitCode {
+    let mut aliases = vec![];
+    let mut require_match = false;
+    for arg in args {
+        match arg.as_str() {
+            _ if options.flag(&arg) => (),
+            "--require-match" => require_match = true,
+            _ if arg.starts_with('-') => {
+                errors.push(Error::input(format!("Unknown option: {arg}")))
+            }
+            _ => aliases.push(arg),
+        }
+    }
+    if !options.help && !aliases.is_empty() {
+        match Client::inventory() {
+            Ok((inventory, settings)) => {
+                for alias in &aliases {
+                    if !inventory.contains(alias) || settings.hidden.contains(alias) {
+                        errors.push(Error {
+                            code: "unknown_alias",
+                            alias: Some(alias.clone()),
+                            message: format!("Unknown or hidden SSH alias: {alias}"),
+                        });
+                    }
+                }
+            }
+            Err(e) => {
+                let code = if errors.is_empty() { 1 } else { 2 };
+                errors.push(Error {
+                    code: "settings_read",
+                    message: e.to_string(),
+                    alias: None,
+                });
+                return output::failure("status", options.json, code, &errors);
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return output::failure("status", options.json, 2, &errors);
+    }
+    if options.help {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
+    let status = match Client::start().and_then(|mut c| c.status(&aliases)) {
+        Ok(data) => data,
+        Err(e) => {
+            return output::failure(
+                "status",
+                options.json,
+                1,
+                &[Error {
+                    code: "daemon_error",
+                    message: e.to_string(),
+                    alias: None,
+                }],
+            );
+        }
+    };
+    for row in &status.servers {
+        if let Some(message) = &row.error {
+            errors.push(Error {
+                code: if row.state == State::Connecting {
+                    "timeout"
+                } else {
+                    "unreachable"
+                },
+                alias: Some(row.alias.clone()),
+                message: format!("{}: {message}", row.alias),
+            });
+        }
+        for vendor in &row.vendor_errors {
+            errors.push(Error {
+                code: "vendor_error",
+                alias: Some(row.alias.clone()),
+                message: format!("{}: {} readings unavailable.", row.alias, vendor.label()),
+            });
+        }
+    }
+    let (outcome, code) = if errors.is_empty() {
+        (
+            "success",
+            if require_match && status.servers.is_empty() {
+                5
+            } else {
+                0
+            },
+        )
+    } else if status.summary.online == 0 {
+        ("error", 1)
+    } else {
+        ("partial", 3)
+    };
+    if options.json {
+        output::report("status", outcome, status, &errors);
+    } else {
+        render(&options, &status);
+        for error in errors {
+            eprintln!("{}", error.message);
+        }
+    }
+    ExitCode::from(code)
+}
+
+fn render(options: &Options, status: &Status) {
+    let mib = |n: Option<u64>| n.map_or_else(|| "—".into(), |n| n.to_string());
+    let rows: Vec<_> = status
+        .servers
+        .iter()
+        .map(|s| {
+            let state = match s.state {
+                State::Online => "Online",
+                State::Connecting => "Connecting",
+                State::Unreachable => "Unreachable",
+            };
+            let devices = s
+                .devices
+                .iter()
+                .map(|d| {
+                    let occupancy = match d.occupancy {
+                        Occupancy::Free => "free",
+                        Occupancy::Taken => "taken",
+                        Occupancy::Unknown => "unknown",
+                    };
+                    format!("{} {} {occupancy}", d.vendor.device_label(&d.id), d.model)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            [
+                Some(s.alias.clone()),
+                Some(state.into()),
+                s.cpu_percent.map(|n| format!("{n}%")),
+                (s.memory.total_mib.is_some() || s.memory.used_mib.is_some())
+                    .then(|| format!("{}/{}", mib(s.memory.used_mib), mib(s.memory.total_mib))),
+                (!devices.is_empty()).then_some(devices),
+            ]
+        })
+        .collect();
+    output::table(
+        options,
+        [
+            "Alias",
+            "State",
+            "CPU",
+            "RAM used/total MiB",
+            "Accelerators",
+        ],
+        rows.iter().map(|r| r.each_ref().map(Option::as_deref)),
+    );
+    let summary = &status.summary;
+    println!(
+        "{} online, {} unreachable",
+        summary.online, summary.unreachable
+    );
+    for (vendor, counts) in &summary.vendors {
+        println!(
+            "{}: {} total, {} free, {} mine",
+            vendor.label(),
+            counts.devices,
+            counts.free,
+            counts.mine
+        );
+    }
+}

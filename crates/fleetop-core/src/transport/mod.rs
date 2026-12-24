@@ -11,7 +11,13 @@ use std::{io, pin::pin, time::Duration};
 use windows::{ChildStderr, ChildStdin, ChildStdout, config_output, spawn_monitor};
 
 fn command(alias: &str, resolve: bool) -> Command {
-    let mut cmd = std::process::Command::new("ssh");
+    // Never fall back to installed OpenSSH for an isolated inventory, even on
+    // Windows where system executables can be found outside the supplied PATH.
+    let program = std::env::var_os("FLEETOP_HOME").map_or_else(
+        || std::path::PathBuf::from("ssh"),
+        |dir| std::path::PathBuf::from(dir).join(format!("ssh{}", std::env::consts::EXE_SUFFIX)),
+    );
+    let mut cmd = std::process::Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

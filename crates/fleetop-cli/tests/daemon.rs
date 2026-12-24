@@ -1,0 +1,138 @@
+mod support;
+use support::Fleet;
+
+#[test]
+fn help_and_invalid_requests_never_start_monitoring() {
+    let fleet = Fleet::new();
+    for command in [
+        &["status"][..],
+        &["daemon"],
+        &["daemon", "status"],
+        &["daemon", "start"],
+    ] {
+        let short = fleet.cli(command).arg("-h").output().unwrap();
+        let long = fleet.cli(command).arg("--help").output().unwrap();
+        assert!(short.status.success() && long.status.success());
+        assert_eq!(short.stdout, long.stdout);
+        let help = String::from_utf8(short.stdout).unwrap();
+        assert!(help.contains("Usage:") && help.contains("Examples:"));
+    }
+    let bad = fleet.json(&["status", "unknown", "missing", "--wrong"], 2);
+    assert_eq!(bad["errors"].as_array().unwrap().len(), 3);
+    fleet.configure("Host secret", "{broken");
+    assert_eq!(fleet.json(&["daemon", "start"], 1)["status"], "error");
+    assert_eq!(fleet.json(&["status"], 1)["status"], "error");
+    assert_eq!(
+        fleet.json(&["daemon", "status"], 0)["data"]["running"],
+        false
+    );
+    assert_eq!(fleet.sessions("secret"), 0);
+}
+
+#[test]
+fn simultaneous_queries_share_collectors_even_after_every_client_exits() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train eval hidden", r#"{"hidden":["hidden"]}"#);
+    fleet.sample("train", 1024);
+    fleet.sample("eval", 2048);
+    let runs = std::thread::scope(|s| {
+        let clients: Vec<_> = (0..4)
+            .map(|_| s.spawn(|| fleet.json(&["status", "train"], 0)))
+            .collect();
+        clients
+            .into_iter()
+            .map(|c| c.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    for result in runs {
+        assert_eq!(result["data"]["servers"].as_array().unwrap().len(), 1);
+        let row = &result["data"]["servers"][0];
+        assert_eq!(row["alias"], "train");
+        assert_eq!(row["memory"]["total_mib"], 1024);
+        assert_eq!(row["devices"][0]["model"], "H100");
+        assert_eq!(row["state"], "online");
+    }
+    fleet.wait_for("eval-2048");
+    fleet.sample("train", 4096);
+    fleet.wait_for("train-4096");
+    let all = fleet.json(&["status"], 0);
+    let data = &all["data"];
+    assert_eq!(data["servers"][0]["memory"]["total_mib"], 4096);
+    assert_eq!(data["servers"][0]["cpu_percent"], 50);
+    assert_eq!(data["summary"]["online"], 2);
+    assert_eq!(data["summary"]["unreachable"], 0);
+    assert_eq!(
+        data["summary"]["vendors"]["nvidia"],
+        serde_json::json!({"total":4,"free":2,"mine":2})
+    );
+    let info = fleet.json(&["daemon", "status"], 0);
+    assert_eq!(info["data"]["monitored"], 2);
+    assert_eq!(info["data"]["connected"], 2);
+    assert_eq!(fleet.sessions("train"), 1);
+    assert_eq!(fleet.sessions("eval"), 1);
+    assert_eq!(fleet.sessions("hidden"), 0);
+}
+
+#[test]
+fn running_clients_share_committed_settings_and_keep_partial_results() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train offline hidden", r#"{"hidden":["hidden"]}"#);
+    fleet.sample("train", 1024);
+    let partial = fleet.json(&["status", "train", "offline"], 3);
+    assert_eq!(partial["status"], "partial");
+    assert_eq!(partial["errors"][0]["alias"], "offline");
+    assert_eq!(partial["data"]["summary"]["online"], 1);
+    assert_eq!(partial["data"]["summary"]["unreachable"], 1);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut subscription = client.subscribe(vec!["train".into()]);
+    assert_eq!(
+        subscription.next_status().unwrap().servers[0]
+            .memory
+            .total_mib,
+        Some(1024)
+    );
+    fleet.sample("train", 3072);
+    assert_eq!(
+        subscription.next_status().unwrap().servers[0]
+            .memory
+            .total_mib,
+        Some(3072)
+    );
+    let info = fleet.json(&["daemon", "status"], 0);
+    assert_eq!(info["data"]["clients"], 2);
+    assert_eq!(info["data"]["reconnecting"], 1);
+    std::fs::write(
+        fleet.0.path().join("Fleetop/layout.json"),
+        r#"{"hidden":["train"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        fleet.json(&["status", "train"], 0)["data"]["servers"][0]["memory"]["total_mib"],
+        3072
+    );
+    assert_eq!(fleet.json(&["hosts"], 0)["data"][2]["hidden"], true);
+    assert_eq!(fleet.sessions("train"), 1);
+    assert_eq!(fleet.sessions("hidden"), 0);
+}
+
+#[test]
+fn inspection_does_not_launch_and_repeated_starts_share_one_resident() {
+    let fleet = Fleet::new();
+    let inspect = || fleet.json(&["daemon", "status"], 0)["data"].clone();
+    assert_eq!(inspect()["running"], false);
+    assert_eq!(inspect()["running"], false);
+    let started = fleet.json(&["daemon", "start"], 0);
+    assert_eq!(started["data"]["running"], true);
+    let again = fleet.json(&["daemon", "start"], 0);
+    assert_eq!(again["data"]["pid"], started["data"]["pid"]);
+    let info = inspect();
+    assert_eq!(info["running"], true);
+    assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+    assert!(info["uptime_seconds"].is_number());
+    assert_eq!(info["monitored"], 0);
+    assert_eq!(info["connected"], 0);
+    assert_eq!(info["reconnecting"], 0);
+    assert_eq!(info["clients"], 1);
+}

@@ -1,13 +1,14 @@
 use crate::model::{Snapshot, Vendor};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Counts {
+    #[serde(rename = "total")]
     pub devices: usize,
     pub free: usize,
     pub mine: usize,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Totals {
     pub online: usize,
     pub vendors: std::collections::BTreeMap<Vendor, Counts>,

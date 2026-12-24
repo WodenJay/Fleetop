@@ -1,5 +1,7 @@
+mod daemon;
 mod hosts;
 mod output;
+mod status;
 
 use output::Error;
 use std::process::ExitCode;
@@ -9,6 +11,8 @@ const HELP: &str = "Fleetop terminal client
 Usage: fleetop [OPTIONS] [COMMAND]
 
 Commands:
+  daemon     Start or check background monitoring
+  status     Show live server and accelerator usage
   hosts      List configured SSH aliases, including hidden servers
   help       Show this guide
 
@@ -54,6 +58,7 @@ impl Options {
 }
 
 fn main() -> ExitCode {
+    fleetop_core::daemon::entry();
     let mut options = Options::default();
     let mut version = false;
     let mut command = None;
@@ -61,7 +66,9 @@ fn main() -> ExitCode {
     let mut args = vec![];
     for arg in std::env::args_os().skip(1) {
         match arg.into_string() {
-            Ok(arg) if command.as_deref() == Some("hosts") => args.push(arg),
+            Ok(arg) if matches!(command.as_deref(), Some("hosts" | "daemon" | "status")) => {
+                args.push(arg)
+            }
             Ok(arg) if options.flag(&arg) => (),
             Ok(arg) if matches!(arg.as_str(), "-V" | "--version") => version = true,
             Ok(arg) if command.is_none() && !arg.starts_with('-') => command = Some(arg),
@@ -76,6 +83,8 @@ fn main() -> ExitCode {
         errors.push(Error::input("Use --version alone."));
     }
     match command {
+        "status" => return status::run(options, args, errors),
+        "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "" | "help" => (),
         _ => errors.push(Error::input(format!("Unknown command: {command}"))),

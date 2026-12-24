@@ -42,6 +42,7 @@ enum Startup {
 }
 
 fn main() {
+    fleetop_core::daemon::entry();
     match std::env::args_os()
         .nth(1)
         .as_deref()
