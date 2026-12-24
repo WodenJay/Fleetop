@@ -79,6 +79,8 @@ jobs:
           ext=zip
           if [[ $TARGET == linux-* ]]; then ext=AppImage; fi
           export FLEETOP_TEST_PACKAGE="$GITHUB_WORKSPACE/dist/fleetop-$TAG-$TARGET.$ext"
+          archive=$(bash packaging/cli.sh "$TAG" "$TARGET")
+          export FLEETOP_TEST_CLI="$GITHUB_WORKSPACE/$archive"
           cargo +stable test --workspace --locked --release
       - name: Open AppImage and verify restart acknowledgment without FUSE
         if: runner.os == 'Linux'
