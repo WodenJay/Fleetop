@@ -120,6 +120,8 @@ pub struct Note {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Group {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     name: String,
     aliases: Vec<String>,
 }
@@ -128,6 +130,7 @@ struct Group {
 #[serde(default)]
 pub struct Organization {
     groups: Vec<Group>,
+    pub collapsed: HashSet<String>,
     pins: Vec<String>,
     names: HashMap<String, String>,
     notes: HashMap<String, Note>,
@@ -138,19 +141,43 @@ pub struct Organization {
 pub struct GroupScope {
     pub groups: Vec<String>,
     pub pinned: bool,
+    #[serde(default)]
+    ids: Vec<String>,
 }
 
 impl GroupScope {
+    pub(crate) fn bind(&mut self, organization: &Organization) {
+        self.ids = self
+            .groups
+            .iter()
+            .map(|name| organization.group_id(name).to_owned())
+            .collect();
+    }
+
     pub fn matches(&self, organization: &Organization, alias: &str) -> bool {
         (!self.pinned || organization.pinned(alias))
             && (self.groups.is_empty() || {
                 let original = organization.original_group(alias);
-                self.groups.iter().any(|group| group == original)
+                if self.ids.is_empty() {
+                    self.groups.iter().any(|group| group == original)
+                } else {
+                    let id = organization.group_id(original);
+                    self.ids.iter().any(|group| group == id)
+                }
             })
     }
 }
 
 impl Organization {
+    // Groups saved before IDs existed keep their original name as their identity.
+    fn group_id<'a>(&'a self, name: &'a str) -> &'a str {
+        self.groups
+            .iter()
+            .find(|g| g.name == name)
+            .and_then(|g| g.id.as_deref())
+            .unwrap_or(name)
+    }
+
     pub fn original_group(&self, alias: &str) -> &str {
         self.groups
             .iter()
@@ -171,9 +198,11 @@ impl Organization {
         if let Some(hosts) = self.groups.iter_mut().find(|g| g.name == "Hosts") {
             hosts.aliases.extend(new);
         } else {
+            // Don't shift existing sections when adding an empty default group.
             self.groups.insert(
-                0,
+                if new.is_empty() { self.groups.len() } else { 0 },
                 Group {
+                    id: None,
                     name: "Hosts".into(),
                     aliases: new,
                 },
@@ -236,13 +265,23 @@ impl Organization {
     }
 
     fn validate_name(&self, name: &str) -> Result<(), String> {
-        if name.is_empty() || name.trim() != name || name.starts_with('-') || name.contains(char::is_control) {
+        if name.is_empty()
+            || name.trim() != name
+            || name.starts_with('-')
+            || name.contains(char::is_control)
+        {
             return Err("Use a nonempty group name without outer spaces, a leading dash or control characters.".into());
         }
-        if ["Hosts", PINNED, UNREACHABLE].iter().any(|reserved| name.eq_ignore_ascii_case(reserved)) {
+        if ["Hosts", PINNED, UNREACHABLE]
+            .iter()
+            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        {
             return Err(format!("Reserved group: {name}"));
         }
-        if self.groups().any(|existing| existing.to_lowercase() == name.to_lowercase()) {
+        if self
+            .groups()
+            .any(|existing| existing.to_lowercase() == name.to_lowercase())
+        {
             return Err(format!("Group already exists: {name}"));
         }
         Ok(())
@@ -250,7 +289,56 @@ impl Organization {
 
     pub fn create_group(&mut self, name: &str) -> Result<(), String> {
         self.validate_name(name)?;
-        self.groups.push(Group { name: name.into(), aliases: vec![] });
+        // A recreated name must not pick up an old watch. Control characters
+        // cannot occur in a group name, including the IDs of legacy groups.
+        let id = u128::from_be_bytes(
+            ring::rand::generate(&ring::rand::SystemRandom::new())
+                .map_err(|_| "Cannot assign a group ID.")?
+                .expose(),
+        );
+        self.groups.push(Group {
+            id: Some(format!("\0{id}")),
+            name: name.into(),
+            aliases: vec![],
+        });
+        Ok(())
+    }
+
+    pub fn new_group_for(&mut self, alias: &str, name: &str) -> Result<(), String> {
+        self.create_group(name)?;
+        self.move_to_group(name, &[alias.into()])
+    }
+
+    fn editable_group(&self, name: &str) -> Result<usize, String> {
+        if matches!(name, "Hosts" | PINNED | UNREACHABLE) {
+            return Err(format!("Protected group: {name}"));
+        }
+        self.groups
+            .iter()
+            .position(|g| g.name == name)
+            .ok_or_else(|| format!("Unknown group: {name}"))
+    }
+
+    pub fn rename_group(&mut self, old: &str, new: &str) -> Result<(), Vec<String>> {
+        let index = self.editable_group(old);
+        let valid = self.validate_name(new);
+        let (Ok(index), Ok(())) = (&index, &valid) else {
+            return Err(index.err().into_iter().chain(valid.err()).collect());
+        };
+        let group = &mut self.groups[*index];
+        group.id.get_or_insert_with(|| old.into());
+        group.name = new.into();
+        if self.collapsed.remove(old) {
+            self.collapsed.insert(new.into());
+        }
+        Ok(())
+    }
+
+    pub fn remove_group(&mut self, name: &str) -> Result<(), String> {
+        let index = self.editable_group(name)?;
+        let removed = self.groups.remove(index);
+        self.collapsed.remove(name);
+        self.register(removed.aliases.iter().map(String::as_str));
         Ok(())
     }
 
@@ -279,6 +367,9 @@ impl Organization {
     /// Insert before the next visible card in the drag preview.
     // `place` takes a slot in the original order, including hidden/offline aliases.
     pub fn place_before(&mut self, alias: &str, group: &str, before: Option<&str>) {
+        if group != PINNED && !self.groups().any(|g| g == group) {
+            return;
+        }
         let order = if group == PINNED {
             Some(&self.pins)
         } else {
@@ -322,6 +413,7 @@ impl Organization {
                 .position(|g| g.name == group)
                 .unwrap_or_else(|| {
                     self.groups.push(Group {
+                        id: None,
                         name: group.into(),
                         aliases: Vec::new(),
                     });

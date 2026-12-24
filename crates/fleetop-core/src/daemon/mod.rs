@@ -454,6 +454,11 @@ impl Subscription<'_> {
     }
 
     fn read(&mut self, wait: bool) -> io::Result<Status> {
+        if self.after.is_none() && !self.options.scope.groups.is_empty() {
+            self.options
+                .scope
+                .bind(&self.client.settings()?.1.organization);
+        }
         self.client.frame(&mut self.after, |after| Request::Status {
             aliases: self.aliases.clone(),
             after,
