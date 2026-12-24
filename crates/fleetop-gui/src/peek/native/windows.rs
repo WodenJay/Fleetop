@@ -42,6 +42,19 @@ impl Native {
         }
     }
 
+    pub fn focused(&self) -> bool {
+        let (minimized, foreground) = if let Some(root) = crate::UI_SMOKE.get() {
+            let state = std::fs::read_to_string(root.join("foreground.txt")).unwrap_or_default();
+            (
+                state.trim() == "minimized",
+                state.trim() != "inactive" && !state.is_empty(),
+            )
+        } else {
+            unsafe { (IsIconic(self.0) != 0, GetForegroundWindow() == self.0) }
+        };
+        !minimized && foreground
+    }
+
     // GPUI's Windows backend sends a global Alt keystroke to get foreground
     // access. Request it directly so other apps never receive synthetic input.
     pub fn activate(&self) {
@@ -201,6 +214,9 @@ impl Native {
 
 /// Whether all of `modifiers` are down.
 pub fn holds(modifiers: Modifiers) -> bool {
+    if let Some(root) = crate::UI_SMOKE.get() {
+        return !root.join("modifier-up").exists();
+    }
     // SAFETY: plain Win32 call. The high bit is set while the key is down.
     let down = |key| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
     [

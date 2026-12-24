@@ -2,10 +2,12 @@ use crate::{
     app::{Fleetop, window},
     peek,
 };
+use fleetop_core::daemon::{Client, shortcut::Shortcut};
 use gpui_kit::{AsyncApp, Entity, QuitMode};
 
 enum Command {
     Show,
+    Shortcut(Shortcut),
     Peek(peek::Event),
 }
 
@@ -25,20 +27,6 @@ pub async fn run(
             }
         });
     }
-    let shortcut = send.clone();
-    global_hotkey::GlobalHotKeyEvent::set_event_handler(Some(
-        move |event: global_hotkey::GlobalHotKeyEvent| {
-            let event = match event.state {
-                global_hotkey::HotKeyState::Pressed => peek::Event::Press,
-                global_hotkey::HotKeyState::Released => {
-                    peek::Event::Release(peek::Release::MainKey)
-                }
-            };
-            let _ = shortcut.try_send(Command::Peek(event));
-        },
-    ));
-    // Register only now: an event before the handler is set would disable it for good.
-    cx.update(|cx| view.update(cx, |app, _| app.sync_hotkey()));
     let peeking = send.clone();
     peek::start(
         &view,
@@ -49,12 +37,13 @@ pub async fn run(
     );
     #[cfg(debug_assertions)]
     if crate::UI_SMOKE.get().is_some() {
+        let send = send.clone();
         std::thread::spawn(move || {
             for line in std::io::stdin().lines().map_while(Result::ok) {
                 let command = match line.as_str() {
                     "left-up" => Command::Show,
-                    "middle-down" => Command::Peek(peek::Event::Press),
-                    "middle-up" => Command::Peek(peek::Event::Release(peek::Release::MainKey)),
+                    "middle-down" => Command::Shortcut(Shortcut::Peek),
+                    "middle-up" => Command::Shortcut(Shortcut::Release),
                     _ => continue,
                 };
                 let _ = send.try_send(command);
@@ -63,32 +52,53 @@ pub async fn run(
     }
     cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
     while let Ok(command) = events.recv().await {
-        match command {
+        let event = match command {
             Command::Show => {
                 peek::dismiss(&view, cx).await;
                 window::show(&view, cx).await;
+                continue;
             }
-            Command::Peek(event) if crate::UI_SMOKE.get().is_some() => {
-                peek::handle(event, &view, cx).await;
+            Command::Shortcut(Shortcut::Toggle) => {
+                toggle(&view, cx).await;
+                continue;
             }
-            Command::Peek(event) => {
-                let (active, peeks) = cx.update(|cx| {
-                    let app = view.read(cx);
-                    (app.hotkey.active(), app.peeks())
+            Command::Shortcut(Shortcut::Peek) => peek::Event::Press,
+            Command::Shortcut(Shortcut::Release) => peek::Event::Release(peek::Release::MainKey),
+            Command::Shortcut(Shortcut::Interrupt) => {
+                peek::Event::Release(peek::Release::Interrupted)
+            }
+            Command::Peek(peek::Event::Connect) => {
+                // Only claim a pending cold Peek after its hidden window is ready.
+                peek::handle(peek::Event::Configure, &view, cx).await;
+                let send = send.clone();
+                std::thread::spawn(move || {
+                    if let Ok(Some(client)) = Client::connect() {
+                        let _ = client.shortcuts(|event| {
+                            let _ = send.try_send(Command::Shortcut(event));
+                        });
+                    }
+                    let _ = send.try_send(Command::Shortcut(Shortcut::Interrupt));
                 });
-                match event {
-                    peek::Event::Press if !active => {}
-                    peek::Event::Press if !peeks => toggle(&view, cx).await,
-                    event => peek::handle(event, &view, cx).await,
-                }
+                continue;
             }
-        }
+            Command::Peek(event) => event,
+        };
+        peek::handle(event, &view, cx).await;
     }
 }
 
 async fn toggle(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     let main = cx.update(|cx| view.read(cx).main.handle());
-    let active = main.update(cx, |_, window, _| window.is_window_active());
+    let active = main.update(cx, |_, window, _| {
+        #[cfg(windows)]
+        {
+            peek::native::Native::of(window).is_ok_and(|native| native.focused())
+        }
+        #[cfg(not(windows))]
+        {
+            window.is_window_active()
+        }
+    });
     if active.is_ok_and(|active| active) {
         let _ = main.update(cx, |_, window, cx| {
             view.update(cx, |app, cx| app.hide(window, cx))
