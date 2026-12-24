@@ -841,9 +841,10 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                         Request::Status {
                             aliases,
                             after,
-                            options,
+                            mut options,
                             wait,
                         } => {
+                            let started = Instant::now();
                             if after.is_none() {
                                 requested = options.fresh.then(time::OffsetDateTime::now_utc);
                                 if change(live::Change::Discover).is_none() {
@@ -853,6 +854,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                             if !lease(&aliases) {
                                 break;
                             }
+                            options.timeout = options.timeout.saturating_sub(started.elapsed());
                             let frame = if wait {
                                 // A blocked read cannot notice a killed client. Probe the pipe
                                 // while waiting so its explicit aliases are released promptly.

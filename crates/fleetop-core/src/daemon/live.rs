@@ -445,7 +445,10 @@ impl Retry {
 
 type Pending = (Change, async_channel::Sender<Result<u64, String>>);
 
+type Resolution = (String, io::Result<transport::Resolved>);
+
 struct Readings {
+    checking: HashMap<String, Snapshot>,
     updates: Arc<super::update::Updates>,
     document: Document,
     file: SettingsFile,
@@ -497,6 +500,7 @@ impl Live {
     pub fn start(sources: Sources, file: SettingsFile, document: Document) -> Arc<Self> {
         let run_id = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         let mut readings = Readings {
+            checking: HashMap::new(),
             updates: super::update::Updates::start(&document.preferences),
             document,
             file,
@@ -530,7 +534,15 @@ impl Live {
         executor: &LocalExecutor<'_>,
         pending: async_channel::Receiver<Pending>,
     ) {
+        use futures_lite::future::or;
+        enum Event {
+            Scan,
+            Resolved(Resolution),
+            Request(Result<Pending, async_channel::RecvError>),
+        }
         let mut tasks = HashMap::new();
+        let mut checks = Vec::new();
+        let mut results = async_channel::unbounded::<Resolution>();
         let mut resolved = HashMap::new();
         let mut tick = async_io::Timer::interval(Duration::from_secs(1));
         loop {
@@ -549,82 +561,75 @@ impl Live {
                     });
                 }
             }
-            let event = futures_lite::future::or(
+            let event = or(
                 async {
                     (&mut tick).await;
-                    None
+                    Event::Scan
                 },
-                async { Some(pending.recv().await) },
+                or(
+                    async { Event::Resolved(results.1.recv().await.unwrap()) },
+                    async { Event::Request(pending.recv().await) },
+                ),
             )
             .await;
             match event {
-                None => self.discover(executor, &mut resolved).await,
-                Some(Ok((Change::Discover, reply))) => {
-                    self.discover(executor, &mut resolved).await;
-                    let _ = reply.try_send(Ok(self.readings.lock().unwrap().settings_revision));
+                Event::Resolved((alias, config)) => {
+                    let mut r = self.readings.lock().unwrap();
+                    if r.checking.remove(&alias).is_some() {
+                        if r.replace_collector(&alias, &config) {
+                            resolved.insert(alias, config);
+                        }
+                        r.revision += 1;
+                        self.changed.notify_all();
+                    }
                 }
-                Some(Err(_)) => return,
-                Some(Ok((change, reply))) => {
+                Event::Scan | Event::Request(Ok((Change::Discover, _))) => {
+                    let sources = inventory::scan();
+                    let mut r = self.readings.lock().unwrap();
+                    if sources != r.sources {
+                        // Discard results from superseded edits. A slow ssh -G
+                        // must not hold up leases, queries or a healthy peer.
+                        checks.clear();
+                        results = async_channel::unbounded();
+                        r.checking = r
+                            .hosts
+                            .iter()
+                            .filter(|h| sources.aliases.contains(&h.alias))
+                            .map(|h| {
+                                let alias = h.alias.clone();
+                                let sender = results.0.clone();
+                                checks.push(executor.spawn(async move {
+                                    let result = transport::resolve(&alias).await;
+                                    let _ = sender.try_send((alias, result));
+                                }));
+                                (
+                                    h.alias.clone(),
+                                    Snapshot {
+                                        alias: h.alias.clone(),
+                                        ..Default::default()
+                                    },
+                                )
+                            })
+                            .collect();
+                        if sources.aliases != r.sources.aliases {
+                            r.settings_revision += 1;
+                        }
+                        r.sources = sources;
+                        r.reconcile();
+                        r.revision += 1;
+                        self.changed.notify_all();
+                    }
+                    if let Event::Request(Ok((_, reply))) = event {
+                        let _ = reply.try_send(Ok(r.settings_revision));
+                    }
+                }
+                Event::Request(Err(_)) => return,
+                Event::Request(Ok((change, reply))) => {
                     let result = self.change(change);
                     let _ = reply.try_send(result.map_err(|e| e.to_string()));
                 }
             }
         }
-    }
-
-    async fn discover(
-        &self,
-        executor: &LocalExecutor<'_>,
-        resolved: &mut HashMap<String, io::Result<transport::Resolved>>,
-    ) {
-        let sources = inventory::scan();
-        // Only run OpenSSH when the expanded file set or its contents changed.
-        let checks: Vec<_> = {
-            let r = self.readings.lock().unwrap();
-            if sources == r.sources {
-                return;
-            }
-            r.hosts
-                .iter()
-                .filter(|h| sources.aliases.contains(&h.alias))
-                .map(|h| {
-                    let alias = h.alias.clone();
-                    executor.spawn(async move {
-                        let result = transport::resolve(&alias).await;
-                        (alias, result)
-                    })
-                })
-                .collect()
-        };
-        for check in checks {
-            let (alias, result) = check.await;
-            resolved.insert(alias, result);
-        }
-        let mut r = self.readings.lock().unwrap();
-        resolved.retain(|alias, config| match config {
-            Ok(config) => r.retarget(alias, config.fingerprint),
-            Err(_) => {
-                // A failed lookup cannot vouch for the old collector. Keep an
-                // existing failure's retry budget, never its historical data.
-                r.confirmations.retain(|(_, target), _| target != alias);
-                let destination = r.revision + 1;
-                let host = r.hosts.iter_mut().find(|h| h.alias == *alias).unwrap();
-                *host = Snapshot {
-                    alias: alias.clone(),
-                    destination,
-                    failure: host.failure.take(),
-                    ..Default::default()
-                };
-                host.failure.is_none()
-            }
-        });
-        if sources.aliases != r.sources.aliases {
-            r.settings_revision += 1;
-        }
-        r.sources = sources;
-        r.reconcile();
-        r.revision += 1;
-        self.changed.notify_all();
     }
 
     fn change(&self, change: Change) -> io::Result<u64> {
@@ -904,6 +909,7 @@ impl Live {
             document,
             confirmations,
             retries,
+            checking,
             ..
         } = &mut *readings;
         let Some(host) = hosts.iter_mut().find(|h| h.alias == alias) else {
@@ -915,7 +921,9 @@ impl Live {
         }
         let mut completed = Vec::new();
         for (index, alert) in document.alerts.iter().enumerate() {
-            if alert.watches(alias, &document.settings.organization) {
+            if !checking.contains_key(alias)
+                && alert.watches(alias, &document.settings.organization)
+            {
                 let key = (alert.id.clone(), alias.to_owned());
                 if let Some(trigger) = alert.observe(host, confirmations.entry(key).or_default()) {
                     completed.push((index, trigger));
@@ -1104,6 +1112,22 @@ impl Readings {
         Ok(())
     }
 
+    fn replace_collector(&mut self, alias: &str, config: &io::Result<transport::Resolved>) -> bool {
+        if let Ok(config) = config {
+            return self.retarget(alias, config.fingerprint);
+        }
+        // Keep an existing failure's retry budget, never its historical data.
+        self.confirmations.retain(|(_, target), _| target != alias);
+        let host = self.hosts.iter_mut().find(|h| h.alias == alias).unwrap();
+        *host = Snapshot {
+            alias: alias.to_owned(),
+            destination: self.revision + 1,
+            failure: host.failure.take(),
+            ..Default::default()
+        };
+        host.failure.is_none()
+    }
+
     fn retarget(&mut self, alias: &str, fingerprint: [u8; 32]) -> bool {
         let previous = self.destinations.insert(alias.to_owned(), fingerprint);
         if previous == Some(fingerprint) {
@@ -1141,6 +1165,8 @@ impl Readings {
         };
         // Only the connection belongs to a lease. Reopening a hidden alias
         // must observe the same retry deadline and remaining attempts.
+        self.checking
+            .retain(|alias, _| aliases.contains(alias) && needed(alias));
         self.parked.retain(|alias, _| aliases.contains(alias));
         self.hosts.retain_mut(|h| {
             if !aliases.contains(&h.alias) {
@@ -1185,18 +1211,21 @@ impl Readings {
 
     fn scoped(&self, aliases: &[String]) -> impl Iterator<Item = &Snapshot> + Clone {
         let leased = self.leased();
-        self.hosts.iter().filter(move |h| {
-            if aliases.is_empty() {
-                !self
-                    .document
-                    .settings
-                    .organization
-                    .hidden
-                    .contains(&h.alias)
-            } else {
-                leased.contains(&h.alias)
-            }
-        })
+        self.hosts
+            .iter()
+            .filter(move |h| {
+                if aliases.is_empty() {
+                    !self
+                        .document
+                        .settings
+                        .organization
+                        .hidden
+                        .contains(&h.alias)
+                } else {
+                    leased.contains(&h.alias)
+                }
+            })
+            .map(|h| self.checking.get(&h.alias).unwrap_or(h))
     }
 
     fn selected(

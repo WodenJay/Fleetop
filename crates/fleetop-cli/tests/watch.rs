@@ -187,6 +187,28 @@ fn nested_includes_update_inventory_and_live_scopes() {
 }
 
 #[test]
+fn metric_deadline_includes_rediscovery_and_preserves_fast_peers() {
+    use std::fs;
+    let fleet = Fleet::new();
+    fleet.configure("Host stable slow", "{}");
+    fleet.sample("stable", 4096);
+    fleet.sample("slow", 1024);
+    fleet.json(&["status"], 0);
+    fs::write(fleet.0.path().join("slow.slow"), "").unwrap();
+    fs::write(
+        fleet.0.path().join(".ssh/config"),
+        "Host stable slow\n# edit",
+    )
+    .unwrap();
+    let start = Instant::now();
+    let report = fleet.json(&["status", "stable", "slow", "--timeout", "0.4"], 3);
+    assert!(start.elapsed() < Duration::from_millis(1500));
+    assert_eq!(report["errors"][0]["code"], "timeout");
+    assert_eq!(report["errors"][0]["alias"], "slow");
+    assert_eq!(report["data"]["summary"]["online"], 1);
+}
+
+#[test]
 fn unresolved_retarget_discards_evidence_and_retries_without_another_edit() {
     use std::fs;
     let fleet = Fleet::new();
