@@ -237,9 +237,27 @@ impl Motion {
             if let Some((a, b)) = prev.temperature_c.zip(gpu.temperature_c) {
                 frame.temperature_c = Some(mix(a.into(), b.into()).round() as i32);
             }
-            frame.interpolate_memory(prev, gpu, mib);
+            interpolate_memory(frame, prev, gpu, mib);
         }
         true
+    }
+}
+
+// Interpolate segments rather than totals so rounding cannot create Unknown usage.
+// Changes in ownership or visibility take effect immediately.
+fn interpolate_memory(frame: &mut Gpu, from: &Gpu, to: &Gpu, mix: impl Fn(u64, u64) -> u64) {
+    let (before, after, owners) = (&from.allocations, &to.allocations, &mut frame.allocations);
+    if before
+        .iter()
+        .map(|a| (&a.user, a.mib.is_some()))
+        .eq(after.iter().map(|a| (&a.user, a.mib.is_some())))
+        && let Some((a, b)) = from.unattributed_mib().zip(to.unattributed_mib())
+        && (a == 0) == (b == 0)
+    {
+        for ((a, b), owner) in before.iter().zip(after).zip(owners.iter_mut()) {
+            owner.mib = a.mib.zip(b.mib).map(|(a, b)| mix(a, b));
+        }
+        frame.memory.used_mib = Some(owners.iter().filter_map(|a| a.mib).sum::<u64>() + mix(a, b));
     }
 }
 

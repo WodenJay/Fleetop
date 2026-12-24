@@ -1,7 +1,7 @@
 //! Give each long-lived monitor its own small hidden console. Sharing one
 //! would also share input, code pages and broadcasts from proxy commands.
 //! `CommandExt` cannot request STARTF_USECOUNTCHARS.
-use super::quote_arg;
+use crate::process::quote_arg;
 use async_process::{Child, Command};
 use std::{
     env,
@@ -30,7 +30,7 @@ pub(super) fn executable_path(child: &Child) -> Option<OsString> {
     .then(|| OsString::from_wide(&path[..len as usize]))
 }
 
-pub(in crate::ssh) struct Process(OwnedHandle);
+pub(in crate::transport) struct Process(OwnedHandle);
 
 impl Drop for Process {
     fn drop(&mut self) {

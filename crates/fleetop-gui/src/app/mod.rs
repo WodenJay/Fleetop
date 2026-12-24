@@ -15,56 +15,7 @@ use crate::{
     ui::settings::SettingsPanel,
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Counts {
-    pub devices: usize,
-    pub free: usize,
-    pub mine: usize,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Totals {
-    pub online: usize,
-    pub vendors: std::collections::BTreeMap<crate::model::Vendor, Counts>,
-    pub unreachable: usize,
-}
-
-impl Totals {
-    pub fn observe_devices(&mut self, host: &crate::model::Snapshot) {
-        for gpu in &host.gpus {
-            let group = self.vendors.entry(gpu.id.vendor).or_default();
-            group.devices += 1;
-            group.free += usize::from(gpu.idle());
-            group.mine += usize::from(gpu.used_by(&host.ssh_user));
-        }
-    }
-
-    pub fn nvidia_only(&self) -> bool {
-        self.vendors
-            .keys()
-            .all(|v| *v == crate::model::Vendor::Nvidia)
-    }
-
-    pub fn nvidia(&self) -> Counts {
-        self.vendors
-            .get(&crate::model::Vendor::Nvidia)
-            .copied()
-            .unwrap_or_default()
-    }
-}
-
-pub fn totals<'a>(hosts: impl Iterator<Item = &'a crate::model::Snapshot>) -> Totals {
-    let mut counts = Totals::default();
-    for host in hosts {
-        if host.live() {
-            counts.online += 1;
-            counts.observe_devices(host);
-        } else if host.failure.is_some() {
-            counts.unreachable += 1;
-        }
-    }
-    counts
-}
+pub use fleetop_core::summary::{Counts, Totals, totals};
 
 pub struct Fleetop {
     _shortcut: Subscription,

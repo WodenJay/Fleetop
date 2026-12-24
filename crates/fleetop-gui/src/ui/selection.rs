@@ -1,4 +1,5 @@
-use crate::{app::Fleetop, model::Snapshot, settings::Layout};
+use crate::{app::Fleetop, settings::Layout};
+use fleetop_core::summary::available_gpus;
 use gpui_kit::{
     component::{
         Icon, IconName, Sizable,
@@ -196,43 +197,6 @@ impl Fleetop {
                 .child(bar),
         )
     }
-}
-
-fn available_gpus<'a>(hosts: impl IntoIterator<Item = &'a Snapshot>) -> Option<String> {
-    let hosts: Vec<_> = hosts
-        .into_iter()
-        .filter(|h| h.live() && h.gpus.iter().any(|g| g.idle()))
-        .collect();
-    let qualified = hosts.iter().any(|h| h.vendor_labels());
-    let parts: Vec<_> = hosts
-        .into_iter()
-        .map(|host| {
-            let idle: Vec<_> = host
-                .gpus
-                .iter()
-                .filter(|gpu| gpu.idle())
-                .map(|gpu| {
-                    if qualified {
-                        gpu.id.vendor.device_label(&gpu.index)
-                    } else {
-                        gpu.index.clone()
-                    }
-                })
-                .collect();
-            if qualified {
-                format!("{}: {}", host.alias, idle.join(", "))
-            } else {
-                format!("{}: GPU{}", host.alias, idle.join(" "))
-            }
-        })
-        .collect();
-    (!parts.is_empty()).then(|| {
-        if qualified {
-            format!("Available accelerators: {}", parts.join("; "))
-        } else {
-            format!("Available GPU: {}", parts.join(", "))
-        }
-    })
 }
 
 #[cfg(test)]

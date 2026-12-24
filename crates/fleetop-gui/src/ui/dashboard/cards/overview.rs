@@ -67,7 +67,7 @@ fn reading(view: &GpuDisplay) -> String {
             "{} · {} · {users} · {} {usage} · {memory}",
             vendor.device_label(&gpu.index),
             gpu.model,
-            vendor.activity()
+            crate::ui::activity(vendor)
         )
     } else {
         format!("GPU {} · {users} · {usage} · {memory}", gpu.index)
@@ -77,20 +77,12 @@ fn reading(view: &GpuDisplay) -> String {
 /// Time since each owner's oldest process on this GPU started. Owners are only
 /// named when they share it, as the reading above already names a sole owner.
 fn runtime(view: &GpuDisplay) -> Option<String> {
-    let id = &view.frame.id;
+    let id = &view.observed.id;
     let times: Vec<_> = view
         .owners
         .iter()
         .filter_map(|owner| {
-            let secs = view
-                .host
-                .processes
-                .iter()
-                .flatten()
-                .filter(|job| job.user.as_ref() == Some(&owner.user))
-                .filter(|job| job.devices.iter().any(|d| &d.id == id))
-                .filter_map(|job| job.runtime_secs)
-                .max()?;
+            let secs = view.host.oldest_runtime_secs(id, &owner.user)?;
             Some(if view.owners.len() > 1 {
                 format!("{} {}", owner.user, duration(secs))
             } else {

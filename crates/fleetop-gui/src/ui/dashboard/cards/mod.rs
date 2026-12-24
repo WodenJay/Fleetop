@@ -209,7 +209,7 @@ fn groups(
         .gap(dp(if overview { 3. } else { 10. }))
         .children(totals.vendors.into_iter().map(|(vendor, c)| {
             let label = if host.live() {
-                c.summary(vendor)
+                crate::ui::summary(c, vendor)
             } else {
                 format!("{} ×{} · stale", vendor.label(), c.devices)
             };

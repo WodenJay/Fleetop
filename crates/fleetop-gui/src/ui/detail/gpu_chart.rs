@@ -122,7 +122,7 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
                     .text_color(rgb(p.secondary))
                     .text_size(dp(11.))
                     .child(div().flex_1().truncate().child(gpu.model.clone()))
-                    .child(vendor.activity()),
+                    .child(crate::ui::activity(vendor)),
             )
         })
         .child(title)

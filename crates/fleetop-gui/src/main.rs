@@ -4,11 +4,11 @@ mod app;
 mod autostart;
 mod hotkey;
 mod instance;
-mod model;
+use fleetop_core::model;
 mod monitor;
 mod peek;
 #[cfg(windows)]
-mod process;
+use fleetop_core::process;
 mod settings;
 mod sounds;
 mod ssh;

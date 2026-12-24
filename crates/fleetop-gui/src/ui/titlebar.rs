@@ -35,25 +35,23 @@ pub(super) static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
     ))
 });
 
-impl Totals {
-    pub(super) fn vendor_summary(&self, narrow: bool) -> Div {
-        let columns = if narrow {
-            self.vendors.len().min(2)
-        } else {
-            self.vendors.len()
-        };
-        div()
-            .grid()
-            .grid_cols(columns as u16)
-            .gap_x(dp(8.))
-            .text_size(dp(10.5))
-            .line_height(dp(12.))
-            .children(
-                self.vendors.iter().map(|(vendor, counts)| {
-                    div().whitespace_nowrap().child(counts.summary(*vendor))
-                }),
-            )
-    }
+pub(super) fn vendor_summary(totals: &Totals, narrow: bool) -> Div {
+    let columns = if narrow {
+        totals.vendors.len().min(2)
+    } else {
+        totals.vendors.len()
+    };
+    div()
+        .grid()
+        .grid_cols(columns as u16)
+        .gap_x(dp(8.))
+        .text_size(dp(10.5))
+        .line_height(dp(12.))
+        .children(totals.vendors.iter().map(|(vendor, counts)| {
+            div()
+                .whitespace_nowrap()
+                .child(super::summary(*counts, *vendor))
+        }))
 }
 
 impl Fleetop {
@@ -160,7 +158,7 @@ impl Fleetop {
                     let c = counts.nvidia();
                     row.child(format!("{}/{} free · {} yours", c.free, c.devices, c.mine))
                 } else {
-                    row.child(counts.vendor_summary(width < 650.))
+                    row.child(vendor_summary(&counts, width < 650.))
                 }
             })
             .child(div().flex_1())
@@ -419,7 +417,7 @@ impl Fleetop {
                         format!("{online} online · {unreachable} unreachable")
                     })
                 })
-                .child(totals.vendor_summary(width < 850.));
+                .child(vendor_summary(totals, width < 850.));
         }
         let Counts {
             devices,

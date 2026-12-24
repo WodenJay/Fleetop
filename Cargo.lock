@@ -1633,12 +1633,21 @@ dependencies = [
 name = "fleetop-core"
 version = "0.8.0"
 dependencies = [
+ "async-channel",
+ "async-io",
+ "async-process",
+ "blocking",
  "dirs 6.0.0",
+ "futures-lite",
  "glob",
+ "libc",
+ "ring",
  "serde",
  "serde_json",
  "shlex",
  "tempfile",
+ "time",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1649,7 +1658,6 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-process",
- "blocking",
  "dirs 6.0.0",
  "fleetop-core",
  "futures-lite",

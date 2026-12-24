@@ -17,22 +17,6 @@ pub(super) type ChildStdin = Unblock<io::PipeWriter>;
 pub(super) type ChildStdout = Unblock<io::PipeReader>;
 pub(super) type ChildStderr = Unblock<io::PipeReader>;
 
-pub(super) fn quote_arg(arg: &str) -> String {
-    // Double backslashes preceding a quote, including the closing delimiter.
-    let mut quoted = String::from("\"");
-    let mut slashes = 0;
-    for c in arg.chars() {
-        if c == '"' {
-            quoted.extend(std::iter::repeat_n('\\', slashes + 1));
-        }
-        quoted.push(c);
-        slashes = if c == '\\' { slashes + 1 } else { 0 };
-    }
-    quoted.extend(std::iter::repeat_n('\\', slashes));
-    quoted.push('"');
-    quoted
-}
-
 fn output_pipe(capacity: usize) -> io::Result<(Unblock<io::PipeReader>, io::PipeWriter)> {
     let (reader, writer) = io::pipe()?;
     Ok((Unblock::with_capacity(capacity, reader), writer))
@@ -105,7 +89,7 @@ pub(super) fn spawn_monitor(cmd: Command, mut executable: Option<OsString>) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ssh::connecting;
+    use crate::transport::connecting;
     use futures_lite::future::block_on;
 
     fn powershell(script: &str) -> Command {

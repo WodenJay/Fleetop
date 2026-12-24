@@ -168,7 +168,7 @@ pub(super) fn cell(view: GpuDisplay<'_>, p: Colors) -> Div {
             div()
                 .text_size(dp(10.))
                 .text_color(rgb(p.muted))
-                .child(view.frame.id.vendor.activity()),
+                .child(crate::ui::activity(view.frame.id.vendor)),
         )
     });
     readings(cell, &view, p, true)

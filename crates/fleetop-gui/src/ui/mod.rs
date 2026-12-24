@@ -119,37 +119,22 @@ fn status(host: &Snapshot, p: Colors) -> Option<Div> {
         .then(|| message.child("No accelerators detected"))
 }
 
-impl crate::app::Counts {
-    fn summary(self, vendor: crate::model::Vendor) -> String {
-        format!(
-            "{}  {}/{} free · {} yours",
-            vendor.label(),
-            self.free,
-            self.devices,
-            self.mine
-        )
-    }
+fn summary(counts: crate::app::Counts, vendor: crate::model::Vendor) -> String {
+    format!(
+        "{}  {}/{} free · {} yours",
+        vendor.label(),
+        counts.free,
+        counts.devices,
+        counts.mine
+    )
 }
 
-impl crate::model::Vendor {
-    fn device_label(self, index: &str) -> String {
-        format!("{} {index}", self.label())
-    }
-
-    fn activity(self) -> &'static str {
-        match self {
-            Self::Ascend => "AI Core",
-            Self::Tpu => "Duty cycle",
-            _ => "Utilization",
-        }
-    }
-}
-
-impl Snapshot {
-    fn vendor_labels(&self) -> bool {
-        use crate::model::Vendor;
-        self.gpus.iter().any(|gpu| gpu.id.vendor != Vendor::Nvidia)
-            || self.vendor_errors.iter().any(|v| *v != Vendor::Nvidia)
+fn activity(vendor: crate::model::Vendor) -> &'static str {
+    use crate::model::Vendor;
+    match vendor {
+        Vendor::Ascend => "AI Core",
+        Vendor::Tpu => "Duty cycle",
+        _ => "Utilization",
     }
 }
 

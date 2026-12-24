@@ -1,9 +1,28 @@
 mod history;
+pub mod ignored;
 pub use history::Sample;
+pub use ignored::IgnoreRule;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use time::OffsetDateTime;
+
+/// Consecutive availability evidence for one Server.
+#[derive(Default)]
+pub struct Confirmation {
+    previous_free: Option<OffsetDateTime>,
+}
+
+impl Confirmation {
+    pub fn observe(&mut self, reading: Option<&Snapshot>) -> bool {
+        let free = reading
+            .filter(|host| host.live() && host.free_gpus() > 0)
+            .and_then(|host| host.last_seen);
+        let confirmed = self.previous_free.zip(free).is_some_and(|(a, b)| b > a);
+        self.previous_free = free;
+        confirmed
+    }
+}
 
 const MAX_RETRIES: u8 = 2;
 
@@ -18,9 +37,13 @@ impl Failure {
         self.retry_at.is_none_or(|at| at > Instant::now())
     }
 
-    pub fn retry_now(&mut self) {
+    pub fn retry_now(&mut self) -> bool {
+        if !self.can_retry_now() {
+            return false;
+        }
         self.retry_at = Some(Instant::now());
         self.retries_left = MAX_RETRIES;
+        true
     }
 }
 
@@ -34,8 +57,9 @@ fn exhausted_host_stays_stopped_until_manual_retry() {
     let failure = host.failure.as_mut().unwrap();
     assert_eq!(failure.error, "still offline");
     assert!(failure.can_retry_now());
-    failure.retry_now();
+    assert!(failure.retry_now());
     assert!(!failure.can_retry_now());
+    assert!(!failure.retry_now());
     assert!(host.fail("offline".into()).is_some());
     assert!(host.fail("offline".into()).is_some());
     assert!(host.fail("offline".into()).is_none());
@@ -57,6 +81,10 @@ pub struct DeviceId {
 }
 
 impl Vendor {
+    pub fn device_label(self, index: &str) -> String {
+        format!("{} {index}", self.label())
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Nvidia => "NVIDIA",
@@ -102,7 +130,7 @@ pub struct Process {
 pub struct ProcessCommand {
     pub text: String,
     pub program: Option<String>,
-    pub hash: [u8; 32],
+    pub(crate) hash: [u8; 32],
 }
 
 pub struct DeviceUsage {
@@ -167,6 +195,13 @@ pub struct Allocation {
 }
 
 impl Snapshot {
+    pub fn vendor_labels(&self) -> bool {
+        self.gpus.iter().any(|gpu| gpu.id.vendor != Vendor::Nvidia)
+            || self.vendor_errors.iter().any(|v| *v != Vendor::Nvidia)
+    }
+}
+
+impl Snapshot {
     pub fn fail(&mut self, error: String) -> Option<Instant> {
         let remaining = self
             .failure
@@ -185,20 +220,7 @@ impl Snapshot {
         self.last_seen.is_some() && self.failure.is_none()
     }
 
-    pub fn filter_processes(&mut self, ignored: impl Fn(&Process) -> bool) {
-        let Some(jobs) = &mut self.processes else {
-            return;
-        };
-        let had_ignored = !self.ignored_processes.is_empty();
-        jobs.append(&mut self.ignored_processes);
-        self.ignored_processes
-            .extend(jobs.extract_if(.., |job| ignored(job)));
-        if had_ignored || !self.ignored_processes.is_empty() {
-            self.refresh_allocations();
-        }
-    }
-
-    pub fn refresh_allocations(&mut self) {
+    pub(crate) fn refresh_allocations(&mut self) {
         let Some(jobs) = &self.processes else { return };
         for gpu in &mut self.gpus {
             let mut users = BTreeMap::<String, Option<u64>>::new();
@@ -219,6 +241,40 @@ impl Snapshot {
                 .map(|(user, mib)| Allocation { user, mib })
                 .collect();
         }
+    }
+
+    pub fn oldest_runtime_secs(&self, id: &DeviceId, user: &str) -> Option<u64> {
+        self.processes
+            .as_ref()?
+            .iter()
+            .filter(|job| job.user.as_deref() == Some(user))
+            .filter(|job| job.devices.iter().any(|d| &d.id == id))
+            .filter_map(|job| job.runtime_secs)
+            .max()
+    }
+
+    pub fn device_memory(&self) -> (Memory, BTreeMap<Option<&str>, u64>) {
+        let mut users = BTreeMap::<Option<&str>, u64>::new();
+        if self.gpus.is_empty() {
+            return (Memory::default(), users);
+        }
+        let sum = Memory {
+            used_mib: self
+                .gpus
+                .iter()
+                .try_fold(0u64, |sum, gpu| sum.checked_add(gpu.memory.used_mib?)),
+            total_mib: self
+                .gpus
+                .iter()
+                .try_fold(0u64, |sum, gpu| sum.checked_add(gpu.memory.total_mib?)),
+        };
+        for gpu in &self.gpus {
+            for (name, mib) in gpu.memory_by_user() {
+                let used = users.entry(name).or_default();
+                *used = used.saturating_add(mib);
+            }
+        }
+        (sum, users)
     }
 
     pub fn free_gpus(&self) -> usize {
@@ -243,7 +299,7 @@ impl Snapshot {
 impl Gpu {
     /// Device and process queries run separately. If allocations exceed the
     /// measured usage, their attribution is unreliable for this frame.
-    fn unattributed_mib(&self) -> Option<u64> {
+    pub fn unattributed_mib(&self) -> Option<u64> {
         if self.allocations.is_empty() && (self.has_jobs || !self.processes_complete) {
             return None;
         }
@@ -266,25 +322,6 @@ impl Gpu {
             .filter_map(|a| Some((Some(a.user.as_str()), a.mib?)))
             .chain([(None, unknown)])
             .filter(|(_, mib)| *mib > 0)
-    }
-
-    // Interpolate segments rather than totals so rounding cannot create Unknown usage.
-    // Changes in ownership or visibility take effect immediately.
-    pub fn interpolate_memory(&mut self, from: &Gpu, to: &Gpu, mix: impl Fn(u64, u64) -> u64) {
-        let (before, after, owners) = (&from.allocations, &to.allocations, &mut self.allocations);
-        if before
-            .iter()
-            .map(|a| (&a.user, a.mib.is_some()))
-            .eq(after.iter().map(|a| (&a.user, a.mib.is_some())))
-            && let Some((a, b)) = from.unattributed_mib().zip(to.unattributed_mib())
-            && (a == 0) == (b == 0)
-        {
-            for ((a, b), owner) in before.iter().zip(after).zip(owners.iter_mut()) {
-                owner.mib = a.mib.zip(b.mib).map(|(a, b)| mix(a, b));
-            }
-            self.memory.used_mib =
-                Some(owners.iter().filter_map(|a| a.mib).sum::<u64>() + mix(a, b));
-        }
     }
 
     pub fn used_by(&self, user: &str) -> bool {
@@ -337,8 +374,13 @@ mod tests {
 
     #[test]
     fn conflicting_process_totals_do_not_overstate_used_memory() {
-        let mut host = crate::test_support::training();
-        let gpu = &mut host.gpus[0];
+        let mut gpu = Gpu {
+            allocations: vec![Allocation {
+                user: "lee".into(),
+                mib: Some(100),
+            }],
+            ..Default::default()
+        };
         gpu.memory.used_mib = Some(80);
         assert_eq!(gpu.memory_by_user().collect::<Vec<_>>(), [(None, 80)]);
         gpu.memory.used_mib = None;
