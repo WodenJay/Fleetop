@@ -42,7 +42,7 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
         process::Command,
     };
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::Home::new();
     for &(name, body) in tools {
         if let Some(body) = body {
             let path = dir.path().join(name);

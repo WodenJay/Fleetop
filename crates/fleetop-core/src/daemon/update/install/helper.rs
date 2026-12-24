@@ -136,6 +136,8 @@ pub(crate) fn run() -> Result<()> {
         set.name().file_name() == Some(set.name().as_os_str()),
         "Invalid destination"
     );
+    // Cover the entire gap between stopping the old resident and launching its replacement.
+    let _fixture = daemon::fixture_guard()?;
     let _lock = daemon::startup_lock()?;
     let client = daemon::Client::connect()?.context("No active resident")?;
     client.finish(daemon::Request::Install(work.canonicalize()?))?;

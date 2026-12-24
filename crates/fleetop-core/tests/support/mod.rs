@@ -47,7 +47,7 @@ impl Home {
         &self.root
     }
 
-    fn new() -> Self {
+    pub fn new() -> Self {
         let mut cmd = command(std::env::current_exe().unwrap());
         #[cfg(unix)]
         {
@@ -104,15 +104,6 @@ fn own_fixture() {
     // Detached children can still be exiting when the pipe reaches EOF.
     loop {
         let cleanup = || {
-            // The installer owns the startup lock across the gap between residents.
-            let lock = root.join("Fleetop/layout.startup.lock");
-            if root.join("test-install").exists() && lock.exists() {
-                fs::File::options()
-                    .write(true)
-                    .open(lock)?
-                    .try_lock()
-                    .map_err(std::io::Error::other)?;
-            }
             if fence.exists() {
                 let gate = fs::File::options().write(true).open(&fence)?;
                 gate.try_lock().map_err(std::io::Error::other)?;

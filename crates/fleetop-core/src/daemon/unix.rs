@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn isolated_restart_reclaims_only_the_stale_socket() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::support::Home::new();
         let home = root.path().join("x".repeat(110));
         fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
         let local = || endpoint(Some(&home)).unwrap();
@@ -148,7 +148,7 @@ mod tests {
 
     #[test]
     fn isolated_endpoint_rejects_redirects_and_preserves_unrelated_files() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::support::Home::new();
         let home = root.path().join("home");
         fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
         let ipc = home.join(".ipc");

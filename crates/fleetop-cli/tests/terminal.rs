@@ -1,18 +1,10 @@
-use std::process::{Command, Output};
+#[allow(dead_code)]
+mod support;
+use std::process::Output;
+use support::{Home, command};
 
 fn run(args: &[&str]) -> Output {
-    inventory(tempfile::tempdir().unwrap().path(), args)
-}
-
-fn command(program: &str) -> Command {
-    let mut command = Command::new(program);
-    command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    command
+    inventory(Home::new().path(), args)
 }
 
 fn inventory(root: &std::path::Path, args: &[&str]) -> Output {
@@ -27,7 +19,7 @@ fn inventory(root: &std::path::Path, args: &[&str]) -> Output {
 #[test]
 fn offline_edits_validate_the_whole_batch_and_preserve_original_slots() {
     use std::fs;
-    let root = tempfile::tempdir().unwrap();
+    let root = Home::new();
     let home = root.path();
     fs::create_dir(home.join(".ssh")).unwrap();
     fs::write(home.join(".ssh/config"), "Host a b c").unwrap();
@@ -83,7 +75,7 @@ fn offline_edits_validate_the_whole_batch_and_preserve_original_slots() {
 #[test]
 fn denied_replacement_leaves_the_previous_settings_intact() {
     use std::{fs, os::windows::fs::OpenOptionsExt};
-    let root = tempfile::tempdir().unwrap();
+    let root = Home::new();
     let home = root.path();
     fs::create_dir(home.join(".ssh")).unwrap();
     fs::write(home.join(".ssh/config"), "Host lab").unwrap();
@@ -104,7 +96,7 @@ fn denied_replacement_leaves_the_previous_settings_intact() {
 fn hosts_reads_current_configuration_without_ssh_or_a_display() {
     use serde_json::{Value, json};
     use std::fs;
-    let root = tempfile::tempdir().unwrap();
+    let root = Home::new();
     let home = root.path();
     let source = home.join("ssh.rs");
     fs::write(
@@ -172,7 +164,7 @@ fn hosts_reads_current_configuration_without_ssh_or_a_display() {
 
 #[test]
 fn corrupt_or_unreadable_settings_are_runtime_errors() {
-    let root = tempfile::tempdir().unwrap();
+    let root = Home::new();
     let path = root.path().join("Fleetop/layout.json");
     std::fs::create_dir_all(&path).unwrap();
     let output = inventory(root.path(), &["hosts"]);
@@ -215,7 +207,7 @@ fn hosts_help_scopes_and_validation() {
     ] {
         assert!(text.contains(option));
     }
-    let root = tempfile::tempdir().unwrap();
+    let root = Home::new();
     let home = root.path();
     std::fs::create_dir(home.join(".ssh")).unwrap();
     std::fs::write(home.join(".ssh/config"), "Host a b c").unwrap();
@@ -269,7 +261,7 @@ fn hosts_help_scopes_and_validation() {
 
 #[test]
 fn redirected_tables_are_plain_and_wide_preserves_long_values() {
-    let root = tempfile::tempdir().unwrap();
+    let root = Home::new();
     let home = root.path();
     let table = |args: &[&str]| {
         let out = inventory(home, args);

@@ -17,7 +17,8 @@ fn interrupted_test_runner_releases_its_resident_and_home() {
         std::process::exit(0);
     }
 
-    let run = tempfile::tempdir().unwrap();
+    let owner = support::Home::new();
+    let run = tempfile::tempdir_in(owner.path()).unwrap();
     let status = support::command(std::env::current_exe().unwrap())
         .args(["--exact", NAME])
         .env("FLEETOP_TEST_ABRUPT_EXIT", "1")
