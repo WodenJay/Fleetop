@@ -1,8 +1,9 @@
 mod daemon;
+mod devices;
 mod hosts;
 mod note;
 mod output;
-mod status;
+mod query;
 mod watch;
 
 use output::Error;
@@ -15,6 +16,7 @@ Usage: fleetop [OPTIONS] [COMMAND]
 Commands:
   daemon     Start or check background monitoring
   status     Show live server and accelerator usage
+  devices    List accelerators, users and hardware readings
   hosts      List configured SSH aliases, including hidden servers
   note       Read, set or clear a server note
   help       Show this guide
@@ -72,7 +74,7 @@ fn main() -> ExitCode {
             Ok(arg)
                 if matches!(
                     command.as_deref(),
-                    Some("hosts" | "daemon" | "status" | "note")
+                    Some("hosts" | "daemon" | "status" | "devices" | "note")
                 ) =>
             {
                 args.push(arg)
@@ -91,7 +93,7 @@ fn main() -> ExitCode {
         errors.push(Error::input("Use --version alone."));
     }
     match command {
-        "status" => return status::run(options, args, errors),
+        "status" | "devices" => return query::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "note" => return note::run(options, args, errors),

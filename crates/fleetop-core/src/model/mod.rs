@@ -204,6 +204,7 @@ pub struct Gpu {
     pub index: String,
     pub model: String,
     pub mig_enabled: bool,
+    pub mig_known: bool,
     pub utilization: Option<u8>,
     pub memory: Memory,
     pub utilization_history: Vec<Sample>,
