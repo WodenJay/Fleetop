@@ -63,6 +63,7 @@ nvidia-smi --query-gpu=index,temperature.gpu,power.draw,power.limit,fan.speed,cl
 NVIDIA
     fi
     # amd source
+    # ascend source
     # tpu source
     # Additional sources
 }

@@ -1,5 +1,7 @@
 #[cfg(all(test, target_os = "linux"))]
 mod amd_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod ascend_tests;
 mod gpu;
 mod process;
 mod system;
@@ -61,6 +63,7 @@ pub fn failure_message(error: &io::Error) -> &'static str {
 fn collector() -> String {
     include_str!("sample.sh")
         .replace("# amd source", include_str!("amd.sh"))
+        .replace("# ascend source", include_str!("ascend.sh"))
         .replace("# tpu source", include_str!("tpu.sh"))
 }
 
