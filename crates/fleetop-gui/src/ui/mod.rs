@@ -65,17 +65,21 @@ fn status_dot(host: &Snapshot, p: Colors) -> Div {
     dot(if host.live() { p.online } else { p.muted })
 }
 
+fn retry_label(seconds: Option<u64>) -> String {
+    match seconds {
+        None => "Retries exhausted".to_owned(),
+        Some(0) => "Retrying…".to_owned(),
+        Some(seconds) => format!("Retry in {seconds}s"),
+    }
+}
+
 fn status(host: &Snapshot, p: Colors) -> Option<Div> {
     let message = div()
         .text_size(dp(11.5))
         .text_color(rgb(p.secondary))
         .line_height(dp(17.));
     if let Some(failure) = &host.failure {
-        let label = match failure.retry_in_seconds() {
-            None => "Unreachable · Retries exhausted".to_owned(),
-            Some(0) => "Unreachable · Retrying…".to_owned(),
-            Some(seconds) => format!("Unreachable · Retry in {seconds}s"),
-        };
+        let label = format!("Unreachable · {}", retry_label(failure.retry_in_seconds()));
         return Some(
             message
                 .child(div().text_color(rgb(p.error)).child(label))

@@ -150,7 +150,15 @@ fn report(
                     "timeout"
                 },
                 alias: Some(row.alias.clone()),
-                message: format!("{}: {message}", row.alias),
+                message: if command == "devices" && row.state == State::Unreachable {
+                    format!(
+                        "{}: {message} {}",
+                        row.alias,
+                        retry_label(row.retry_in_seconds)
+                    )
+                } else {
+                    format!("{}: {message}", row.alias)
+                },
             });
         }
         let diagnostics = if command == "devices" {
@@ -234,6 +242,14 @@ fn render_users(options: &Options, status: &Status) {
     );
 }
 
+fn retry_label(seconds: Option<u64>) -> String {
+    match seconds {
+        Some(0) => "Retrying".into(),
+        Some(seconds) => format!("Retry in {seconds}s"),
+        None => "Retries exhausted".into(),
+    }
+}
+
 fn render(options: &Options, status: &Status) {
     let mib = |n: Option<u64>| n.map_or_else(|| "—".into(), |n| n.to_string());
     let rows: Vec<_> = status
@@ -245,11 +261,7 @@ fn render(options: &Options, status: &Status) {
                 State::Connecting => "Connecting".into(),
                 State::NeverSampled => "Never sampled".into(),
                 State::Stale => "Stale".into(),
-                State::Unreachable => match s.retry_in_seconds {
-                    Some(0) => "Retrying".into(),
-                    Some(seconds) => format!("Retry in {seconds}s"),
-                    None => "Retries exhausted".into(),
-                },
+                State::Unreachable => retry_label(s.retry_in_seconds),
             };
             let devices = s
                 .devices

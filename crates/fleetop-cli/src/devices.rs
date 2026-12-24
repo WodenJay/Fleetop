@@ -157,6 +157,7 @@ pub fn report(options: &Options, status: &Status, outcome: &str, errors: &[Error
         let servers: Vec<_> = status.servers.iter().map(|s| serde_json::json!({
             "alias":s.alias, "state":s.state, "stale":s.stale, "last_sample_at":s.last_sample_at,
             "age_seconds":s.age_seconds, "retries_exhausted":s.retries_exhausted,
+            "retry_in_seconds":s.retry_in_seconds,
             "diagnostics":status.device_diagnostics(&s.alias).iter().filter(|d| d.index.is_none()).collect::<Vec<_>>()
         })).collect();
         output::report(

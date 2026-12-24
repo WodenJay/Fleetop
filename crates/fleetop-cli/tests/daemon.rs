@@ -16,7 +16,8 @@ fn simultaneous_queries_spend_one_pending_transient_retry_only() {
                 .unwrap()
         )
     );
-    fleet.json(&["status", "--fresh"], 1);
+    let devices = fleet.json(&["devices", "--fresh"], 1);
+    assert!(devices["data"]["servers"][0]["retry_in_seconds"].is_number());
     assert_eq!(fleet.sessions("offline"), 1);
     std::thread::sleep(std::time::Duration::from_millis(1100));
     std::thread::scope(|s| {
@@ -32,6 +33,11 @@ fn simultaneous_queries_spend_one_pending_transient_retry_only() {
     assert_eq!(exhausted["data"]["servers"][0]["retries_exhausted"], true);
     fleet.json(&["status", "offline", "--fresh"], 1);
     assert_eq!(fleet.sessions("offline"), 3);
+    fleet.json(&["reconnect", "offline"], 1);
+    let resumed = fleet.json(&["status", "offline"], 1);
+    assert_eq!(resumed["data"]["servers"][0]["retries_exhausted"], false);
+    assert_eq!(fleet.sessions("offline"), 4);
+    assert_eq!(fleet.sessions("auth"), 1);
 }
 
 #[test]
