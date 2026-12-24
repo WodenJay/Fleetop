@@ -198,7 +198,6 @@ impl Fleetop {
     }
 }
 
-/// Qualify every device in a mixed list, including those on NVIDIA-only hosts.
 fn available_gpus<'a>(hosts: impl IntoIterator<Item = &'a Snapshot>) -> Option<String> {
     let hosts: Vec<_> = hosts
         .into_iter()

@@ -11,8 +11,12 @@ pub(super) fn memory(memory: &Memory) -> String {
     memory_units(memory, false)
 }
 
+pub(super) fn memory_unit(qualified: bool) -> &'static str {
+    if qualified { "GiB" } else { "GB" }
+}
+
 pub(super) fn memory_units(memory: &Memory, qualified: bool) -> String {
-    let unit = if qualified { "GiB" } else { "GB" };
+    let unit = memory_unit(qualified);
     let gb =
         |mib: Option<u64>| mib.map_or_else(|| "—".into(), |n| format!("{:.0}", n as f64 / 1024.));
     format!("{}/{} {unit}", gb(memory.used_mib), gb(memory.total_mib))

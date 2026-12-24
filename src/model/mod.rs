@@ -134,6 +134,7 @@ pub struct Gpu {
     pub fan_percent: Option<u8>,
     pub sm_clock_mhz: Option<u32>,
     pub memory_clock_mhz: Option<u32>,
+    pub processes_complete: bool,
     /// Known owners. Only Some(empty) confirms no processes.
     pub allocations: Option<Vec<Allocation>>,
 }

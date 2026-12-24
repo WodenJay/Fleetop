@@ -79,7 +79,8 @@ impl Rows {
         }
         for gpu in &mut host.gpus {
             let mut users = BTreeMap::<String, Option<u64>>::new();
-            let mut empty = self.complete.contains(&gpu.id);
+            gpu.processes_complete = self.complete.contains(&gpu.id);
+            let mut empty = gpu.processes_complete;
             for job in self.jobs.values() {
                 for device in job.devices.iter().filter(|d| d.id == gpu.id) {
                     empty = false;
@@ -101,7 +102,7 @@ impl Rows {
             }
         }
         if !self.jobs.is_empty()
-            || (!host.gpus.is_empty() && host.gpus.iter().all(|g| self.complete.contains(&g.id)))
+            || (!host.gpus.is_empty() && host.gpus.iter().all(|g| g.processes_complete))
         {
             host.processes = Some(std::mem::take(&mut self.jobs).into_values().collect());
         }

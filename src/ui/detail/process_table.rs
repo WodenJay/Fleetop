@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::{Process, Snapshot};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 type Identity = (u32, Option<u64>);
 impl Process {
@@ -109,8 +109,31 @@ const COLUMNS: [(Column, &str, f32); 7] = [
     (Column::Command, "COMMAND", 0.),
 ];
 
-fn cell(index: usize) -> Div {
-    let width = COLUMNS[index].2;
+fn process_count(host: &Snapshot, count: usize) -> String {
+    let partial: BTreeSet<_> = host
+        .gpus
+        .iter()
+        .filter(|g| !g.processes_complete)
+        .map(|g| g.id.vendor)
+        .collect();
+    if partial.is_empty() {
+        return format!("{count} running");
+    }
+    let names = partial
+        .into_iter()
+        .map(|v| v.label())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{count} visible · Partial: {names}")
+}
+
+fn cell(index: usize, qualified: bool) -> Div {
+    let (column, _, width) = COLUMNS[index];
+    let width = if qualified && column == Column::Gpu {
+        175.
+    } else {
+        width
+    };
     div()
         .min_w_0()
         .when(width == 0., |d| d.flex_1())
@@ -143,7 +166,7 @@ impl Table {
                         }),
                 );
         };
-        title = title.child(format!("{} running", jobs.len()));
+        title = title.child(process_count(host, jobs.len()));
         if jobs.is_empty() {
             return div()
                 .child(title)
@@ -178,8 +201,7 @@ impl Table {
                 } else {
                     " ▲"
                 };
-                cell(i)
-                    .when(qualified && by == Column::Gpu, |cell| cell.w(dp(175.)))
+                cell(i, qualified)
                     .id(("sort", i))
                     .cursor_pointer()
                     .text_color(rgb(if selected { colors.text } else { colors.muted }))
@@ -227,6 +249,7 @@ fn process(
     let devices = p
         .device_labels(host, false)
         .join(if qualified { ", " } else { "," });
+    let cell = |i| cell(i, qualified);
     let cells = row()
         .gap(dp(10.))
         .h(dp(36.))
@@ -241,11 +264,7 @@ fn process(
                 .text_color(rgb(colors.secondary))
                 .child(p.pid.to_string()),
         )
-        .child(
-            cell(2)
-                .when(qualified, |cell| cell.w(dp(175.)))
-                .child(devices),
-        )
+        .child(cell(2).child(devices))
         .child(cell(3).child(gb(p.memory_mib(), qualified)))
         .child(
             cell(4).child(
@@ -305,6 +324,7 @@ mod tests {
 @fleetop:gpu-status 0
 @fleetop:process
 job 0 10 1024
+gpu 0
 @fleetop:source amd
 0,MI300X,0,-,-
 @fleetop:gpu-status 0
@@ -313,6 +333,7 @@ job 0 10 -
 @fleetop:end
 ",
         );
+        assert_eq!(super::process_count(&host, 1), "1 visible · Partial: AMD");
         let job = &host.processes.as_ref().unwrap()[0];
         assert_eq!(job.device_labels(&host, false), ["NVIDIA 0", "AMD 0"]);
         assert_eq!(
@@ -340,6 +361,7 @@ ps 33 lee 90.0 300
 @fleetop:end
 ",
         );
+        assert_eq!(super::process_count(&host, 2), "2 running");
         let jobs = host.processes.unwrap();
         let mut table = Table::default();
         table.sort_by(Column::Memory);

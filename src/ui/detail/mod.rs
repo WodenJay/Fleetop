@@ -267,6 +267,6 @@ fn duration(secs: u64) -> String {
     }
 }
 fn gb(mib: Option<u64>, qualified: bool) -> String {
-    let unit = if qualified { "GiB" } else { "GB" };
+    let unit = metrics::memory_unit(qualified);
     mib.map_or_else(|| "—".into(), |n| format!("{:.1} {unit}", n as f64 / 1024.))
 }
