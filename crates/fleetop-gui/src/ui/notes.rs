@@ -162,7 +162,7 @@ impl Fleetop {
                             .small()
                             .label("Use latest")
                             .on_click(cx.listener(|app, _, _, cx| {
-                                app.layout.pending_note = None;
+                                app.layout.discard_draft();
                                 cx.notify();
                             })),
                     )
@@ -175,6 +175,9 @@ impl Fleetop {
                                 if let Some(mut draft) = app.layout.pending_note.take() {
                                     draft.original = latest.clone();
                                     app.save_note(draft, cx);
+                                    if app.layout.pending_note.is_none() {
+                                        app.layout.discard_draft();
+                                    }
                                 }
                             })),
                     ),

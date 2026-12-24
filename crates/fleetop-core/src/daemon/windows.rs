@@ -16,14 +16,14 @@ use windows_sys::Win32::{
 
 pub(super) type Stream = File;
 
-pub(super) fn launch() -> io::Result<()> {
+pub(super) fn launch(generation: u128) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     let exe: Vec<_> = std::env::current_exe()?
         .as_os_str()
         .encode_wide()
         .chain([0])
         .collect();
-    let mut args: Vec<_> = format!("fleetop {}", super::ENTRY)
+    let mut args: Vec<_> = format!("fleetop {} {generation}", super::ENTRY)
         .encode_utf16()
         .chain([0])
         .collect();
