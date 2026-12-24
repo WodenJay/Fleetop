@@ -12,10 +12,7 @@ use gpui_kit::{Bounds, Pixels, Point, Size};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::fs;
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-};
+use std::{collections::HashMap, path::PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -145,7 +142,6 @@ pub struct Layout {
     pub terminal: Terminal,
     #[serde(flatten)]
     organization: Organization,
-    collapsed: HashSet<String>,
     ignored: HashMap<String, Vec<IgnoreRule>>,
 }
 
@@ -640,6 +636,26 @@ args 42 1 {args}
         assert!(recovered[0].collapsed);
         assert_eq!(recovered[0].hosts[0].alias, "beta");
         assert_eq!(recovered[0].hosts[1].alias, "alpha");
+    }
+
+    #[test]
+    fn group_menu_edits_keep_pins_and_follow_collapsed_sections() {
+        let mut layout = Layout::default();
+        layout.regroup(hosts());
+        layout.place("alpha", PINNED, None);
+        layout.new_group_for("alpha", "Lab").unwrap();
+        assert!(layout.new_group_for("beta", "Lab").is_err());
+        assert_eq!(layout.original_group("beta"), "Hosts");
+        layout.toggle("Lab");
+        layout.rename_group("Lab", "Training").unwrap();
+        let sections = layout.regroup(hosts());
+        assert_eq!(sections[0].hosts[0].alias, "alpha");
+        assert_eq!(sections[2].name, "Training");
+        assert!(sections[2].collapsed);
+        layout.remove_group("Training").unwrap();
+        assert!(layout.pinned("alpha"));
+        assert_eq!(layout.original_group("alpha"), "Hosts");
+        assert!(!layout.collapsed.contains("Training"));
     }
 
     #[test]

@@ -6,44 +6,57 @@ use std::{
 
 pub(crate) fn current<T: Default + serde::de::DeserializeOwned>()
 -> std::io::Result<(Vec<String>, T)> {
-    let (aliases, _, settings) = open()?;
-    Ok((aliases, settings))
+    let (sources, _, settings) = open()?;
+    Ok((sources.aliases, settings))
 }
 
 pub(crate) fn open<T: Default + serde::de::DeserializeOwned>()
--> std::io::Result<(Vec<String>, crate::settings::SettingsFile, T)> {
+-> std::io::Result<(Sources, crate::settings::SettingsFile, T)> {
     use crate::settings;
-    let (aliases, path) = if let Some(home) = std::env::var_os("FLEETOP_HOME") {
-        let home = PathBuf::from(home);
-        (
-            aliases(Some(&home), Some(&home.join("system"))),
-            home.join("Fleetop/layout.json"),
-        )
-    } else {
-        (
-            discover(),
-            settings::path().ok_or_else(|| std::io::Error::other("No settings directory"))?,
-        )
-    };
+    let path = settings::path().ok_or_else(|| std::io::Error::other("No settings directory"))?;
     let (file, settings) = settings::SettingsFile::open(&path).map_err(|e| {
         std::io::Error::other(format!("Cannot load settings from {}: {e}", path.display()))
     })?;
-    Ok((aliases, file, settings))
+    Ok((scan(), file, settings))
 }
 
 pub fn discover() -> Vec<String> {
+    scan().aliases
+}
+
+pub(crate) fn scan() -> Sources {
+    if let Some(home) = std::env::var_os("FLEETOP_HOME").map(PathBuf::from) {
+        return sources(Some(&home), Some(&home.join("system")));
+    }
     #[cfg(windows)]
     let system = std::env::var_os("ProgramData").map(|dir| PathBuf::from(dir).join("ssh"));
     #[cfg(not(windows))]
     let system = Some(PathBuf::from("/etc/ssh"));
-    aliases(std::env::home_dir().as_deref(), system.as_deref())
+    sources(std::env::home_dir().as_deref(), system.as_deref())
 }
 
 pub fn aliases(home: Option<&Path>, system: Option<&Path>) -> Vec<String> {
+    sources(home, system).aliases
+}
+
+#[derive(Default, PartialEq)]
+pub(crate) struct Sources {
+    pub aliases: Vec<String>,
+    files: Vec<(PathBuf, [u8; 32])>,
+}
+
+pub(crate) fn fingerprint(config: &[u8]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, config)
+        .as_ref()
+        .try_into()
+        .unwrap()
+}
+
+fn sources(home: Option<&Path>, system: Option<&Path>) -> Sources {
     let mut inventory = Inventory {
         home,
         files: HashSet::new(),
-        aliases: Vec::new(),
+        sources: Sources::default(),
     };
     if let Some(home) = home {
         let base = home.join(".ssh");
@@ -53,13 +66,13 @@ pub fn aliases(home: Option<&Path>, system: Option<&Path>) -> Vec<String> {
         inventory.files.clear();
         inventory.read(&base.join("ssh_config"), base);
     }
-    inventory.aliases
+    inventory.sources
 }
 
 struct Inventory<'a> {
     home: Option<&'a Path>,
     files: HashSet<PathBuf>,
-    aliases: Vec<String>,
+    sources: Sources,
 }
 
 fn expand_env(mut pattern: &str) -> Option<String> {
@@ -82,7 +95,7 @@ impl Inventory<'_> {
         if !path.is_file() || !self.files.insert(path.clone()) {
             return;
         }
-        let Ok(config) = fs::read_to_string(path) else {
+        let Ok(config) = fs::read_to_string(&path) else {
             return;
         };
         for line in config.trim_start_matches('\u{feff}').lines().map(str::trim) {
@@ -95,9 +108,9 @@ impl Inventory<'_> {
                     if !alias.is_empty()
                         && !alias.starts_with(['!', '-'])
                         && !alias.contains(['*', '?'])
-                        && !self.aliases.contains(&alias)
+                        && !self.sources.aliases.contains(&alias)
                     {
-                        self.aliases.push(alias);
+                        self.sources.aliases.push(alias);
                     }
                 }
             } else if key.eq_ignore_ascii_case("Include") {
@@ -119,6 +132,9 @@ impl Inventory<'_> {
                 }
             }
         }
+        self.sources
+            .files
+            .push((path, fingerprint(config.as_bytes())));
     }
 }
 

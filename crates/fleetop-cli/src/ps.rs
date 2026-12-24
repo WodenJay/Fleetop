@@ -23,6 +23,7 @@ Arguments:
 
 Options:
 {watch_help}
+{filter_help}
   --group NAME      Select an original group; repeat for a union, no aliases
   --pinned          Restrict the selection to pinned servers
   --fresh           Wait for a sample completed after this request
@@ -31,7 +32,8 @@ Options:
   --all             Include and mark ignored jobs without changing counts
   --ignored         List rule IDs and current status instead of jobs;
                     incompatible with --all and --sort. Only running matches
-                    can show arguments with --full-command.
+                    can show arguments with --full-command. Vendor filters
+                    require a running match on that vendor.
   --sort FIELD      Ascending: user, pid, device (default), command
                     Descending: memory, cpu, runtime
   --full-command    Reveal available arguments, which may contain secrets
@@ -106,11 +108,10 @@ impl Flags {
 
     pub fn report(&self, options: &Options, status: &Status, require_match: bool) -> ExitCode {
         let mut jobs = vec![];
-        let mut errors = vec![];
+        let mut errors = Error::removed(status);
         let mut servers = vec![];
-        let mut usable = status.servers.is_empty();
+        let mut usable = status.servers.is_empty() && errors.is_empty();
         for server in &status.servers {
-            let before = errors.len();
             errors.extend(crate::query::connection_error(server));
             for diagnostic in server
                 .diagnostics
@@ -125,20 +126,13 @@ impl Flags {
                 });
             }
             usable |= server.jobs.is_some();
-            let processes = if server.jobs.is_none() {
-                "unavailable"
-            } else if errors.len() != before {
-                "partial"
-            } else {
-                "complete"
-            };
             if options.json {
                 servers.push(serde_json::json!({
                     "alias": server.alias, "state": server.state,
                     "last_sample_at": server.last_sample_at, "stale": server.stale,
                     "retries_exhausted": server.retries_exhausted,
                     "retry_in_seconds": server.retry_in_seconds,
-                    "processes": processes, "diagnostics": server.diagnostics,
+                    "processes": server.process_visibility(), "diagnostics": server.diagnostics,
                 }));
             }
             for job in server.jobs.iter().flatten() {
@@ -212,6 +206,24 @@ impl Flags {
             }
         }
         ExitCode::from(code)
+    }
+
+    pub(super) fn render_server(options: &Options, server: &fleetop_core::daemon::Server) {
+        let mut rows: Vec<_> = server
+            .jobs
+            .iter()
+            .flatten()
+            .map(|job| Row {
+                alias: &server.alias,
+                job,
+            })
+            .collect();
+        let flags = Self {
+            full_command: rows.iter().any(|r| r.job.command.is_some()),
+            ..Default::default()
+        };
+        flags.sort(&mut rows);
+        flags.render(options, &rows);
     }
 
     fn sort(&self, jobs: &mut [Row<'_>]) {

@@ -15,9 +15,9 @@ impl Sample {
 // Retain trends through a missing device or driver error, without counting stale GPUs.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct AbsentChart {
-    id: DeviceId,
-    utilization: Vec<Sample>,
-    memory: Vec<Sample>,
+    pub(crate) id: DeviceId,
+    pub(crate) utilization: Vec<Sample>,
+    pub(crate) memory: Vec<Sample>,
 }
 
 impl Snapshot {
