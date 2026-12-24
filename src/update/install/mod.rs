@@ -6,7 +6,9 @@ use super::Verified;
 #[cfg(any(unix, test))]
 use anyhow::ensure;
 use anyhow::{Context, Result, bail};
-pub use handoff::{Resume, restart_dir, window_opened};
+pub use handoff::Resume;
+#[cfg(unix)]
+use handoff::restart_dir;
 pub use helper::Prepared;
 #[cfg(unix)]
 pub use helper::run_helper;

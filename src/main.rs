@@ -68,7 +68,7 @@ fn main() {
         _ => {}
     }
     let autostart = std::env::args_os().skip(1).any(|arg| arg == "--autostart");
-    let resume = update::Resume::take();
+    let (resume, handoff) = update::Resume::take();
     let startup = if autostart {
         Startup::Login
     } else if resume.background {
@@ -76,8 +76,7 @@ fn main() {
     } else {
         Startup::Foreground
     };
-    let handoff = update::restart_dir();
-    let dir = UI_SMOKE.get().cloned().unwrap_or_else(instance::directory);
+    let dir = instance::directory();
     let Some(_instance) =
         instance::acquire(&dir, handoff.is_some()).expect("lock Fleetop instance")
     else {
@@ -145,8 +144,11 @@ fn main() {
                         return Err(err);
                     }
                 };
-                if let Some(work) = handoff {
-                    update::window_opened(work);
+                if let Some(handoff) = handoff {
+                    cx.background_spawn(async move {
+                        handoff.window_opened(&update::history::path()).await;
+                    })
+                    .detach();
                 }
                 if UI_SMOKE.get().is_none()
                     || std::env::args_os()
