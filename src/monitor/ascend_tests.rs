@@ -1,33 +1,15 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 fn sample(report: &str) -> Snapshot {
     collect(report, 0, "")
 }
 
 fn collect(report: &str, status: i32, extra_source: &str) -> Snapshot {
-    let tools = tempfile::tempdir().unwrap();
-    let smi = tools.path().join("npu-smi");
-    fs::write(
-        &smi,
-        "#!/bin/sh\nprintf '%s\\n' \"$REPORT\"\nexit \"$STATUS\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(smi, fs::Permissions::from_mode(0o755)).unwrap();
+    let tool = format!("cat <<'REPORT'\n{report}\nREPORT\nexit {status}");
     let script = collector().replace("# Additional sources", extra_source);
-    let output = Command::new("sh")
-        .env("PATH", format!("{}:/usr/bin:/bin", tools.path().display()))
-        .env("REPORT", report)
-        .env("STATUS", status.to_string())
-        .args(["-c", &format!("sleep() {{ exit 0; }}\n{script}")])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    sample_frame(&output.stdout)
+    sample_tools(&script, &[("npu-smi", Some(&tool))], 1)
+        .pop()
+        .unwrap()
 }
 
 const SINGLE: &str = "| npu-smi 24.1.0 Version: 24.1.0 |

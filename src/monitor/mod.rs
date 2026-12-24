@@ -196,6 +196,42 @@ pub(crate) fn sample_frame(output: &[u8]) -> Snapshot {
     rx.try_recv().unwrap()
 }
 
+#[cfg(all(test, target_os = "linux"))]
+fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> Vec<Snapshot> {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    let dir = tempfile::tempdir().unwrap();
+    for &(name, body) in tools {
+        if let Some(body) = body {
+            let path = dir.path().join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let output = Command::new("sh")
+        .current_dir(dir.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+        .env("JOB_PID", std::process::id().to_string())
+        .args([
+            "-c",
+            &format!(
+                r#"export FRAME=1
+sleep() {{ [ "$FRAME" -lt {count} ] || exit 0; FRAME=$((FRAME+1)); }}
+{script}"#
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (tx, rx) = async_channel::unbounded();
+    future::block_on(stream("train", "lee", output.stdout.as_slice(), tx)).unwrap();
+    (0..count).map(|_| rx.try_recv().unwrap()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,16 +240,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_collector_joins_a_real_process_and_host_metrics_in_one_frame() {
-        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
-
-        // Exercise real ps and /proc with one simulated driver, a second
-        // source sharing its process, and a third that stalls after output.
-        let tools = tempfile::tempdir().unwrap();
-        let smi = tools.path().join("nvidia-smi");
-        fs::write(
-            &smi,
-            r#"#!/bin/sh
-case "$1" in
+        let nvidia = r#"case "$1" in
     --query-gpu=index,name,*) echo '0, T4, 0, 512, 16384, Disabled'
         echo '1, A100, N/A, 0, 40960, Enabled' ;;
     --query-gpu=index,temperature.gpu,*) echo '0, 71, 50, 70, N/A, 900, 3000' ;;
@@ -230,13 +257,9 @@ case "$1" in
 </processes>
 </gpu>"
         # A failed query can still return useful jobs, but cannot prove absence.
-        if [ -n "$RECOVERED" ]; then exit 1; fi ;;
+        if [ "$FRAME" = 2 ]; then exit 1; fi ;;
     *) exit 2 ;;
-esac
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(smi, fs::Permissions::from_mode(0o755)).unwrap();
+esac"#;
         let pid = std::process::id();
         let script = collector().replace(
             "    # Additional sources",
@@ -248,32 +271,15 @@ echo "job 0 $JOB_PID -"
 AMD
     collect ascend <<'ASCEND'
 echo '0:0, 910B, 0, -, -'
-if [ -z "$RECOVERED" ]; then sleep 10; fi
+if [ "$FRAME" = 1 ]; then sleep 10; fi
 echo '@fleetop:process'
 echo 'gpu 0:0'
 ASCEND
 "#,
         );
-        let output = Command::new("sh")
-            .env("PATH", format!("{}:/usr/bin:/bin", tools.path().display()))
-            .env("JOB_PID", pid.to_string())
-            .args([
-                "-c",
-                &format!(
-                    "sleep() {{ [ -z \"$RECOVERED\" ] || exit 0; export RECOVERED=yes; }}\n{script}"
-                ),
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let (tx, rx) = async_channel::unbounded();
-        block_on(stream("train", "lee", output.stdout.as_slice(), tx)).unwrap();
+        let mut frames = sample_tools(&script, &[("nvidia-smi", Some(nvidia))], 2).into_iter();
         let mut host = Snapshot::default();
-        host.observe(rx.try_recv().unwrap());
+        host.observe(frames.next().unwrap());
         assert!(host.ram.used_mib.is_some() && host.uptime_secs.is_some());
         assert_eq!(host.gpus[0].temperature_c, Some(71));
         let jobs = host.processes.as_ref().unwrap();
@@ -287,7 +293,7 @@ ASCEND
         assert_eq!(jobs[0].devices[0].mib, Some(500));
         assert_eq!(jobs[0].memory_mib(), None);
         assert!(jobs[0].user.is_some() && jobs[0].command.is_some());
-        host.observe(rx.try_recv().unwrap());
+        host.observe(frames.next().unwrap());
         assert_eq!(host.vendor_errors, [Vendor::Nvidia]);
         assert_eq!(host.gpus_in_use(), 2);
         assert!(!host.gpus[1].idle());

@@ -1,5 +1,4 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 fn amd_sample(amd: &str) -> Snapshot {
     sample_tools(Some(amd), None, None, 1).pop().unwrap()
@@ -11,39 +10,11 @@ fn sample_tools(
     nvidia: Option<&str>,
     count: usize,
 ) -> Vec<Snapshot> {
-    let tools = tempfile::tempdir().unwrap();
-    let install = |name: &str, body: &str| {
-        let path = tools.path().join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    };
-    for (name, body) in [("amd-smi", amd), ("rocm-smi", rocm), ("nvidia-smi", nvidia)] {
-        if let Some(body) = body {
-            install(name, body);
-        }
-    }
-    let output = Command::new("sh")
-        .env("PATH", format!("{}:/usr/bin:/bin", tools.path().display()))
-        .env("JOB_PID", std::process::id().to_string())
-        .args([
-            "-c",
-            &format!(
-                r#"export FRAME=1
-sleep() {{ [ "$FRAME" -lt {count} ] || exit 0; FRAME=$((FRAME+1)); }}
-{}"#,
-                collector()
-            ),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let (tx, rx) = async_channel::unbounded();
-    future::block_on(stream("train", "lee", output.stdout.as_slice(), tx)).unwrap();
-    (0..count).map(|_| rx.try_recv().unwrap()).collect()
+    super::sample_tools(
+        &collector(),
+        &[("amd-smi", amd), ("rocm-smi", rocm), ("nvidia-smi", nvidia)],
+        count,
+    )
 }
 
 const ROCM: &str = r#"case "$1" in

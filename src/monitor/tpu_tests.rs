@@ -1,31 +1,17 @@
 use super::*;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 fn sample(cli: &str, observations: &str) -> Snapshot {
-    let tools = tempfile::tempdir().unwrap();
-    let tool = tools.path().join("tpu-info");
-    if !cli.is_empty() {
-        fs::write(&tool, format!("#!/bin/sh\n{cli}\n")).unwrap();
-        fs::set_permissions(tool, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    fs::write(tools.path().join("pci"), "0020\t1ae0005e\t0\n").unwrap();
-    let script = collector()
+    let script = format!("printf '0020\\t1ae0005e\\t0\\n' > pci\n{}", collector())
         .replace("/proc/bus/pci/devices", "pci")
         .replace("/sys/bus/pci/devices/*/device", "missing")
         .replace("# TPU observations", observations);
-    let output = Command::new("sh")
-        .current_dir(tools.path())
-        .env("PATH", format!("{}:/usr/bin:/bin", tools.path().display()))
-        .env("JOB_PID", std::process::id().to_string())
-        .args(["-c", &format!("sleep() {{ exit 0; }}\n{script}")])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    sample_frame(&output.stdout)
+    sample_tools(
+        &script,
+        &[("tpu-info", (!cli.is_empty()).then_some(cli))],
+        1,
+    )
+    .pop()
+    .unwrap()
 }
 
 const PCI: &str = r#"
@@ -106,7 +92,7 @@ const DEV: &str = r#"
 devices = {}
 real_stat = os.stat
 def device_stat(path, *args, **kwargs):
-    if isinstance(path, Path) and path.parent.name == 'fd':
+    if kwargs.get('follow_symlinks', True) and isinstance(path, Path) and path.parent.name == 'fd':
         path = os.readlink(path)
     return real_stat(devices.get(path, path), *args, **kwargs)
 os.stat = device_stat
