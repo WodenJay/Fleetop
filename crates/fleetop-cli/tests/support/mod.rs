@@ -14,14 +14,42 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("FLEETOP_")
+        {
+            cmd.env_remove(key);
+        }
+    }
     cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     cmd
 }
 
 impl Drop for Fleet {
     fn drop(&mut self) {
-        if let Ok(Some(client)) = fleetop_core::daemon::Client::connect_isolated(self.0.path()) {
-            let _ = client.shutdown();
+        let root = self.0.path();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // Detached children can still be exiting when the pipe reaches EOF.
+        loop {
+            let cleanup = || {
+                if let Some(client) = fleetop_core::daemon::Client::connect_isolated(root)? {
+                    client.shutdown()?;
+                }
+                fs::remove_dir_all(root)
+            };
+            match cleanup() {
+                Ok(()) => return,
+                Err(_) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) if std::thread::panicking() => {
+                    eprintln!("cannot clean fixture {root:?}: {e}");
+                    return;
+                }
+                Err(e) => panic!("cannot clean fixture {root:?}: {e}"),
+            }
         }
     }
 }
@@ -29,7 +57,10 @@ impl Drop for Fleet {
 impl Fleet {
     pub fn new() -> Self {
         Self(
-            tempfile::tempdir().unwrap(),
+            tempfile::Builder::new()
+                .prefix("fleetop-test-")
+                .tempdir()
+                .unwrap(),
             env!("CARGO_BIN_EXE_fleetop").into(),
         )
     }

@@ -1,5 +1,8 @@
+#[path = "support/child.rs"]
+mod child;
 #[allow(dead_code)]
 mod support;
+use child::SpawnGuarded;
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader},
@@ -167,8 +170,7 @@ fn explicit_watch_keeps_hidden_alias_until_ssh_removal() {
             "18",
         ])
         .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .spawn_guarded();
     let mut frames = BufReader::new(watch.stdout.take().unwrap())
         .lines()
         .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
@@ -221,8 +223,7 @@ fn intentional_shutdown_ends_existing_clients_without_relaunching() {
                     "15",
                 ])
                 .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
+                .spawn_guarded();
             let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
             assert!(lines.next().unwrap().unwrap().contains("1024"));
             (watch, lines)
@@ -289,7 +290,7 @@ fn recovery_spawned_before_stop_cannot_claim_the_vacant_endpoint() {
     fleet.json(&["status"], 0);
     fleet.json(&["daemon", "stop"], 0);
     // Model a recovery child scheduled only after the old owner has exited.
-    let mut late = fleet.cli(&["--fleetop-resident", "0"]).spawn().unwrap();
+    let mut late = fleet.cli(&["--fleetop-resident", "0"]).spawn_guarded();
     let start = Instant::now();
     while late.try_wait().unwrap().is_none() {
         assert!(
@@ -308,8 +309,8 @@ fn recovery_spawned_before_stop_cannot_claim_the_vacant_endpoint() {
     assert_eq!(fleet.json(&["daemon", "start"], 0)["data"]["running"], true);
 }
 
-fn start_resident(fleet: &Fleet) -> (std::process::Child, fleetop_core::daemon::Client) {
-    let resident = fleet.cli(&["--fleetop-resident"]).spawn().unwrap();
+fn start_resident(fleet: &Fleet) -> (child::Guard, fleetop_core::daemon::Client) {
+    let resident = fleet.cli(&["--fleetop-resident"]).spawn_guarded();
     let started = Instant::now();
     let viewer = loop {
         if let Some(client) =
@@ -321,6 +322,41 @@ fn start_resident(fleet: &Fleet) -> (std::process::Child, fleetop_core::daemon::
         std::thread::sleep(Duration::from_millis(20));
     };
     (resident, viewer)
+}
+
+#[test]
+fn crash_cleanup_removes_the_fixture_even_without_a_replacement() {
+    let fleet = Fleet::new();
+    let root = fleet.0.path().to_owned();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    let (mut resident, mut viewer) = start_resident(&fleet);
+    viewer.dashboard().next_frame().unwrap();
+    resident.kill().unwrap();
+    resident.wait().unwrap();
+    drop(viewer);
+    // Windows can keep the image locked briefly after the parent exits.
+    #[cfg(windows)]
+    let releasing = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let image = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(root.join("ssh.exe"))
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(image);
+        })
+    };
+    drop(fleet);
+    #[cfg(windows)]
+    releasing.join().unwrap();
+    let leaked = root.exists();
+    if leaked {
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    assert!(!leaked, "fixture leaked: {root:?}");
 }
 
 #[test]
@@ -342,8 +378,7 @@ fn failed_recovery_explains_the_outage_without_another_collector() {
             "10",
         ])
         .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .spawn_guarded();
     let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
     assert!(lines.next().unwrap().unwrap().contains("1024"));
     std::fs::write(fleet.0.path().join("Fleetop/layout.json"), "broken").unwrap();
@@ -375,7 +410,7 @@ fn dashboard_and_watches_share_recovery_after_crash_and_restart() {
         if !alias.is_empty() {
             cmd.arg(alias).arg("--fresh");
         }
-        let mut child = cmd.stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = cmd.stdout(Stdio::piped()).spawn_guarded();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         (child, lines)
     });
@@ -466,8 +501,7 @@ fn independent_watches_repeat_complete_frames_and_share_collection() {
         .cli(&["status", "--watch", "--count", "2", "--json"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .spawn_guarded();
     let mut lines = BufReader::new(slow.stdout.take().unwrap()).lines();
     let mut read = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
     let first = read();
@@ -513,8 +547,7 @@ fn a_closed_reader_ends_only_its_watch_without_a_panic() {
             ])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .spawn_guarded();
         let first = BufReader::new(watch.stdout.take().unwrap())
             .lines()
             .next()
@@ -550,8 +583,7 @@ fn watch_follows_ssh_recovery_but_does_not_revive_exhausted_servers() {
         .env("FLEETOP_TEST_STREAM", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .spawn_guarded();
     let mut frames = BufReader::new(watch.stdout.take().unwrap())
         .lines()
         .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
@@ -576,16 +608,15 @@ fn watch_follows_ssh_recovery_but_does_not_revive_exhausted_servers() {
 fn interrupt(pid: u32) {
     use std::{os::windows::process::CommandExt, process::Command};
     // Only the helper attaches to the watch's private, windowless console.
-    assert!(
-        Command::new(std::env::current_exe().unwrap())
-            .creation_flags(0x08000000)
-            .args(["--exact", "send_interrupt", "--ignored"])
-            .env("WATCH_PID", pid.to_string())
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    use std::io::Write;
+    let mut helper = Command::new(std::env::current_exe().unwrap())
+        .creation_flags(0x08000000)
+        .args(["--exact", "send_interrupt", "--ignored"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn_guarded();
+    writeln!(helper.stdin.take().unwrap(), "{pid}").unwrap();
+    assert!(helper.wait().unwrap().success());
 }
 
 #[cfg(windows)]
@@ -593,14 +624,24 @@ fn interrupt(pid: u32) {
 #[test]
 fn send_interrupt() {
     use windows_sys::Win32::System::Console::*;
-    let pid = std::env::var("WATCH_PID").unwrap().parse().unwrap();
+    if !std::env::args()
+        .skip(1)
+        .eq(["--exact", "send_interrupt", "--ignored"])
+    {
+        return;
+    }
+    let mut request = String::new();
+    std::io::stdin().read_line(&mut request).unwrap();
+    let pid = request.trim().parse().unwrap();
     // SAFETY: this process has no shared console. Ignore its own broadcast.
     unsafe {
         FreeConsole();
         assert_ne!(AttachConsole(pid), 0);
         assert_ne!(SetConsoleCtrlHandler(None, 1), 0);
-        assert_ne!(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0), 0);
         let mut clients = [0; 4];
+        assert_eq!(GetConsoleProcessList(clients.as_mut_ptr(), 4), 2);
+        assert!(clients[..2].contains(&pid) && clients[..2].contains(&std::process::id()));
+        assert_ne!(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0), 0);
         let start = Instant::now();
         while GetConsoleProcessList(clients.as_mut_ptr(), 4) > 1
             && start.elapsed() < Duration::from_secs(2)
@@ -624,8 +665,7 @@ fn interrupt_only_ends_the_selected_watch() {
     let mut watch = fleet
         .cli(&["status", "--watch", "--json", "--count", "5"])
         .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .spawn_guarded();
     let mut first = String::new();
     BufReader::new(watch.stdout.as_mut().unwrap())
         .read_line(&mut first)

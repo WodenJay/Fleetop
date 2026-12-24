@@ -15,9 +15,26 @@ if ($usesCli) {
     if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
 }
 
-$root = "$repo\target\ui-smoke\$Mode-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff'))"
-New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
+$root = "$repo\target\ui-smoke\$Mode-$([Guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Path $root | Out-Null
 Write-Output $root
+try {
+New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
+# A private binary path identifies even detached fixture children after a failure.
+Copy-Item "$target\debug\fleetop-gui.exe" $root
+if ($usesCli) { Copy-Item "$target\debug\fleetop.exe" $root }
+function Get-FixtureGui {
+    $gui = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+    if ($gui.MainModule.FileName -ne "$root\fleetop-gui.exe") { throw 'Stale fixture PID' }
+    return $gui
+}
+function Set-FixtureEnvironment($info) {
+    foreach ($name in @($info.EnvironmentVariables.Keys)) {
+        if ($name -like 'FLEETOP_*') { $info.EnvironmentVariables.Remove($name) }
+    }
+    $info.EnvironmentVariables['FLEETOP_HOME'] = $root
+    $info.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
+}
 & rustc "$repo\crates\fleetop-cli\tests\support\ssh.rs" --out-dir $root
 if ($LASTEXITCODE) { throw 'Cannot build isolated SSH fixture' }
 $aliases = 1..12 | ForEach-Object { 'lab-{0:00}' -f $_ }
@@ -497,7 +514,7 @@ function Test-Interaction($process) {
             }
             Show-FromTray
             for ($i=0; $i -lt 50 -and (Get-Content "$root\gui.pid") -eq $process.Id; $i++) { Start-Sleep -Milliseconds 100 }
-            $restored = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+            $restored = Get-FixtureGui
             try {
                 for ($i=0; $i -lt 50 -and $restored.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $restored.Refresh() }
                 $window = $restored.MainWindowHandle
@@ -853,7 +870,7 @@ function Test-Interaction($process) {
     Write-Output "PASS: $Mode $Scenario"
 }
 
-$start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop-gui.exe", '--ui-smoke')
+$start = [Diagnostics.ProcessStartInfo]::new("$root\fleetop-gui.exe", '--ui-smoke')
 $usesTray = $Scenario -in 'stop','tray','background','autostart','toggle','coldpeek','peek','accelerators'
 if ($usesTray) { $start.Arguments += ' --tray' }
 if ($Scenario -in 'autostart','toggle','coldpeek') { $start.Arguments = '--autostart' }
@@ -861,19 +878,15 @@ $start.UseShellExecute = $false
 $start.RedirectStandardInput = $usesTray
 $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
-$start.EnvironmentVariables['FLEETOP_HOME'] = $root
-$start.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
+Set-FixtureEnvironment $start
 if ($usesCli) {
-    $cli = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", 'status lab-01 --json')
+    $cli = [Diagnostics.ProcessStartInfo]::new("$root\fleetop.exe", 'status lab-01 --json')
     if ($Scenario -eq 'users') { $cli.Arguments = 'status --by-user --json' }
     $cli.UseShellExecute = $false
     $cli.CreateNoWindow = $true
     $cli.RedirectStandardOutput = $true
-    $cli.EnvironmentVariables['FLEETOP_HOME'] = $root
-    $cli.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
+    Set-FixtureEnvironment $cli
 }
-$start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
-$start.EnvironmentVariables.Remove('FLEETOP_RESUME')
 if ($Scenario -eq 'background') { $start.EnvironmentVariables['FLEETOP_RESUME'] = '{"background":true}' }
 $notes = @{}
 if (!$Scenario -or $Scenario -in 'notes','stop') {
@@ -913,7 +926,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                     elseif ($Scenario -eq 'toggle') { Show-FromTray '--press' } else { Show-FromTray }
                     for ($i=0; $i -lt 50 -and !(Test-Path "$root\gui.pid"); $i++) { Start-Sleep -Milliseconds 100 }
                     $p.Dispose()
-                    $p = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+                    $p = Get-FixtureGui
                     if ($Scenario -eq 'coldpeek') {
                         Start-Sleep -Milliseconds 1200
                         if ((Test-Path "$root\peek.shown") -or [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Early release flashed Peek' }
@@ -923,7 +936,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                         Remove-Item "$root\gui.pid"
                         Show-FromTray '--press'
                         for ($i=0; $i -lt 50 -and !(Test-Path "$root\gui.pid"); $i++) { Start-Sleep -Milliseconds 100 }
-                        $p = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+                        $p = Get-FixtureGui
                         for ($i=0; $i -lt 50; $i++) {
                             $peek = [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero)
                             if ($peek -ne [IntPtr]::Zero) { break }
@@ -961,6 +974,26 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
             $stop.Dispose()
             $start.Arguments = $argsBeforeStop
             if ($Scenario -eq 'select' -and @(Get-Content "$root\lab-01.sessions").Count -ne 2) { throw 'Expected one monitoring session per run' }
+        }
+    }
+}
+} finally {
+    # Retain only requested screenshots. Never stop by process name alone.
+    for ($attempt = 0; ; $attempt++) {
+        foreach ($child in Get-Process fleetop,fleetop-gui,ssh -ErrorAction SilentlyContinue) {
+            try {
+                if ($child.Path -in "$root\fleetop.exe","$root\fleetop-gui.exe","$root\ssh.exe") {
+                    $child.Kill()
+                    $null = $child.WaitForExit(5000)
+                }
+            } catch [InvalidOperationException] { } finally { $child.Dispose() }
+        }
+        try {
+            Get-ChildItem -LiteralPath $root -Force | Where-Object Name -ne screenshots | Remove-Item -Recurse -Force
+            break
+        } catch {
+            if ($attempt -ge 20) { throw }
+            Start-Sleep -Milliseconds 100
         }
     }
 }
