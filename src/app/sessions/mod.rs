@@ -74,7 +74,7 @@ impl<T> Sessions<T> {
         let Some(previous_free) = self.alerts.get_mut(alias) else {
             return false;
         };
-        let free = reading.is_some_and(|host| host.free_gpus() > 0);
+        let free = reading.is_some_and(|host| host.live() && host.free_gpus() > 0);
         if free && *previous_free {
             self.alerts.remove(alias);
             return true;

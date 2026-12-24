@@ -31,45 +31,48 @@ fn alerts_resume_only_on_servers_that_remain() {
 }
 
 #[test]
-fn gpu_alert_requires_two_consecutive_free_samples_and_fires_once() {
+fn server_alert_requires_two_live_free_samples_even_across_vendors() {
     let mut sessions = Sessions::<()>::default();
     let mut layout = Layout::default();
-    sessions.sync(&["a".into()], &mut layout, |_| ());
-    let sample = |index: u32, utilization, allocations| {
-        Ok(Snapshot {
-            alias: "a".into(),
-            gpus: vec![crate::model::Gpu {
-                index: index.to_string(),
-                utilization,
-                allocations,
-                ..Default::default()
-            }],
-            ..Default::default()
-        })
+    sessions.sync(&["train".into()], &mut layout, |_| ());
+    let sample = |vendor: &str, utilization: &str, processes: &str| {
+        crate::monitor::sample_frame(format!(
+            "@fleetop:gpu\n@fleetop:source {vendor}\n0,model,{utilization},-,-\n@fleetop:gpu-status 0\n@fleetop:process\n{processes}\n@fleetop:end\n"
+        ).as_bytes())
     };
-    let free = || sample(0, None, Some(vec![]));
-    assert!(!sessions.update(&mut layout, "a", free()).alert_fired);
-    sessions.set_alert("a", true);
-    let unknown = sample(0, Some(0), None);
-    let busy = sample(0, Some(1), Some(vec![]));
-    for reading in [
-        free(),
-        unknown,
-        free(),
-        busy,
-        free(),
+    let free = || sample("tpu", "-", "gpu 0");
+    let mut stale = free();
+    stale.fail("offline".into());
+    sessions.set_alert("train", true);
+    for interruption in [
+        Ok(sample("tpu", "0", "")),
+        Ok(sample("tpu", "-", "job 0 42 -")),
+        Ok(sample("nvidia", "1", "gpu 0")),
+        Ok(stale),
         Err("offline".into()),
-        free(),
     ] {
-        assert!(!sessions.update(&mut layout, "a", reading).alert_fired);
-        assert!(sessions.alert_armed("a"));
+        for reading in [Ok(free()), interruption] {
+            assert!(!sessions.update(&mut layout, "train", reading).alert_fired);
+            assert!(sessions.alert_armed("train"));
+        }
     }
-    let other_free = sample(1, Some(0), Some(vec![]));
-    assert!(sessions.update(&mut layout, "a", other_free).alert_fired);
-    assert!(!sessions.alert_armed("a"));
-    sessions.set_alert("a", false);
-    assert!(!sessions.alert_armed("a"));
-    assert!(!sessions.update(&mut layout, "a", free()).alert_fired);
+    let nvidia = sample("nvidia", "0", "gpu 0");
+    assert!(
+        !sessions
+            .update(&mut layout, "train", Ok(nvidia))
+            .alert_fired
+    );
+    assert!(
+        sessions
+            .update(&mut layout, "train", Ok(free()))
+            .alert_fired
+    );
+    assert!(!sessions.alert_armed("train"));
+    assert!(
+        !sessions
+            .update(&mut layout, "train", Ok(free()))
+            .alert_fired
+    );
 }
 
 #[test]
