@@ -2,10 +2,11 @@ use crate::output::Error;
 use fleetop_core::daemon::{Client, Status};
 use std::{
     io::{self, IsTerminal},
+    iter::Peekable,
     process::ExitCode,
-    time::Instant,
+    time::{Duration, Instant},
+    vec::IntoIter,
 };
-use std::{iter::Peekable, time::Duration, vec::IntoIter};
 
 pub const HELP: &str =
     "  --watch           Refresh in place, append frames when redirected, or print

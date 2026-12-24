@@ -218,7 +218,6 @@ impl Live {
     }
 
     pub fn status(&self, aliases: &[String], after: Option<u64>) -> (u64, Status) {
-        let selected = |h: &&Snapshot| aliases.is_empty() || aliases.contains(&h.alias);
         let (readings, _) = self
             .changed
             .wait_timeout_while(
@@ -228,9 +227,7 @@ impl Live {
                     if let Some(after) = after {
                         return r.revision == after;
                     }
-                    r.hosts
-                        .iter()
-                        .filter(selected)
+                    r.selected(aliases)
                         .any(|h| !h.live() && h.failure.is_none())
                 },
             )
@@ -244,11 +241,14 @@ impl Live {
 }
 
 impl Readings {
-    fn status(&self, aliases: &[String]) -> (u64, Status) {
-        let hosts = self
-            .hosts
+    fn selected(&self, aliases: &[String]) -> impl Iterator<Item = &Snapshot> + Clone {
+        self.hosts
             .iter()
-            .filter(|h| aliases.is_empty() || aliases.contains(&h.alias));
+            .filter(move |h| aliases.is_empty() || aliases.contains(&h.alias))
+    }
+
+    fn status(&self, aliases: &[String]) -> (u64, Status) {
+        let hosts = self.selected(aliases);
         let summary = summary::totals(hosts.clone());
         let users = crate::users::summarize(hosts.clone());
         let servers = hosts.map(Server::from).collect();

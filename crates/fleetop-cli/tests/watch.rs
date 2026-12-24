@@ -47,6 +47,42 @@ fn independent_watches_repeat_complete_frames_and_share_collection() {
 }
 
 #[test]
+fn a_closed_reader_ends_only_its_watch_without_a_panic() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    for format in ["--json", "--wide"] {
+        let mut watch = fleet
+            .cli(&[
+                "status",
+                "--watch",
+                "--count",
+                "5",
+                "--interval",
+                "0.05",
+                format,
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let first = BufReader::new(watch.stdout.take().unwrap())
+            .lines()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(!first.is_empty());
+        let output = watch.wait_with_output().unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+    }
+    assert_eq!(fleet.json(&["daemon", "status"], 0)["data"]["connected"], 1);
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
 fn watch_follows_ssh_recovery_but_does_not_revive_exhausted_servers() {
     let fleet = Fleet::new();
     fleet.configure("Host train offline", "{}");

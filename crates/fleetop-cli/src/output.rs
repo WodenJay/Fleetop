@@ -1,9 +1,19 @@
 use crate::Options;
 use serde::Serialize;
 use serde_json::json;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+pub fn line(text: impl std::fmt::Display) {
+    if let Err(error) = writeln!(io::stdout().lock(), "{text}") {
+        if error.kind() == io::ErrorKind::BrokenPipe {
+            std::process::exit(0);
+        }
+        eprintln!("Cannot write output: {error}");
+        std::process::exit(1);
+    }
+}
 
 fn cell(value: Option<&str>) -> String {
     value.unwrap_or("—").replace(char::is_control, " ")
@@ -51,9 +61,9 @@ pub fn table<'a, const N: usize>(
             }
         }
         if color && index == 0 {
-            println!("\x1b[1;36m{text}\x1b[0m");
+            self::line(format_args!("\x1b[1;36m{text}\x1b[0m"));
         } else {
-            println!("{text}");
+            self::line(text);
         }
     }
 }
@@ -95,8 +105,7 @@ pub fn failure(command: &str, json: bool, code: u8, errors: &[Error]) -> std::pr
 
 pub fn report(command: &str, status: &str, data: impl Serialize, errors: &[Error]) {
     let timestamp = OffsetDateTime::now_utc().format(&Rfc3339).unwrap();
-    println!(
-        "{}",
-        json!({"command": command, "timestamp": timestamp, "status": status, "data": data, "errors": errors})
+    line(
+        json!({"command": command, "timestamp": timestamp, "status": status, "data": data, "errors": errors}),
     );
 }

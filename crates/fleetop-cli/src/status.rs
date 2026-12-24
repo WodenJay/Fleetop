@@ -244,17 +244,17 @@ fn render(options: &Options, status: &Status) {
         rows.iter().map(|r| r.each_ref().map(Option::as_deref)),
     );
     let summary = &status.summary;
-    println!(
+    output::line(format_args!(
         "{} online, {} unreachable",
         summary.online, summary.unreachable
-    );
+    ));
     for (vendor, counts) in &summary.vendors {
-        println!(
+        output::line(format_args!(
             "{}: {} total, {} free, {} mine",
             vendor.label(),
             counts.devices,
             counts.free,
             counts.mine
-        );
+        ));
     }
 }
