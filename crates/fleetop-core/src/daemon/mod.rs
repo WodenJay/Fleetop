@@ -401,11 +401,14 @@ impl Subscription<'_> {
 
 pub fn entry() {
     if env::args_os().nth(1).as_deref() == Some(ENTRY.as_ref()) {
-        process::exit(if serve().is_ok() { 0 } else { 1 });
+        // Keep the restart request open until process exit. Releasing it
+        // earlier lets its caller reconnect to this run's dying listener.
+        let result = serve();
+        process::exit(if result.is_ok() { 0 } else { 1 });
     }
 }
 
-fn serve() -> io::Result<()> {
+fn serve() -> io::Result<Connection> {
     let mut listener = endpoint(home().as_deref())?.listen()?;
     let (aliases, file, fields) = crate::inventory::open()?;
     let document = live::Document::open(fields)?;
@@ -493,5 +496,5 @@ fn serve() -> io::Result<()> {
     .map_err(io::Error::other)?;
     // Cancel SSH children before releasing the requesting client.
     drop(executor);
-    result.map(drop)
+    result
 }
