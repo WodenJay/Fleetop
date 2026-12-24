@@ -197,10 +197,7 @@ fn smoke_clicks(id: tray_icon::TrayIconId, handler: impl Fn(TrayIconEvent) + Sen
 }
 
 async fn toggle(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
-    let main = cx.update(|cx| {
-        cx.activate(true);
-        view.read(cx).main.handle()
-    });
+    let main = cx.update(|cx| view.read(cx).main.handle());
     // Showing also restores a minimized window, which is never the active one.
     let active = main.update(cx, |_, window, _| window.is_window_active());
     if active.is_ok_and(|active| active) {

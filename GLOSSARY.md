@@ -23,6 +23,8 @@ _Code_: `PINNED`, `pins`; UI "Pinned", "Pin to top".
 
 **Main window**:
 The ordinary Fleetop window that you can move and resize, shown and hidden by Toggle.
+Whenever it is shown, it comes to the front and receives focus, then follows
+normal window stacking order.
 _Avoid_: app window, toggle window
 
 **Toggle**:

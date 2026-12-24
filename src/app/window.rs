@@ -116,21 +116,25 @@ impl Fleetop {
     }
 }
 
+fn activate(handle: AnyWindowHandle, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    handle
+        .update(cx, |_, window, _| Native::of(window))??
+        .activate();
+    #[cfg(not(windows))]
+    handle.update(cx, |_, window, cx| {
+        if crate::UI_SMOKE.get().is_none() {
+            cx.activate(true);
+            window.activate_window();
+        }
+    })?;
+    Ok(())
+}
+
 /// Brings the main window to the front, and opens it again if it is gone.
 pub async fn show(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
-    let window = cx.update(|cx| {
-        cx.activate(true);
-        view.read(cx).main.handle
-    });
-    if window
-        .update(cx, |_, window, _| {
-            // The UI harness reuses the open window without taking the foreground.
-            if crate::UI_SMOKE.get().is_none() {
-                window.activate_window();
-            }
-        })
-        .is_ok()
-    {
+    let window = cx.update(|cx| view.read(cx).main.handle);
+    if activate(window, cx).is_ok() {
         return;
     }
     let view = view.clone();
@@ -196,28 +200,29 @@ pub fn open(
         window.set_window_title("Fleetop");
         build(window, cx)
     });
-    #[cfg(windows)]
-    if let Some(size) = parked {
-        return cx.spawn(async move |cx| {
-            let opened = opening.await?;
+    cx.spawn(async move |cx| {
+        let opened = opening.await?;
+        // Initial focus alone may leave a recreated window behind another app.
+        activate(opened.0, cx)?;
+        #[cfg(windows)]
+        if let Some(size) = parked {
             let (native, size) = opened.0.update(cx, |_, window, _| {
                 let size = size.to_device_pixels(window.scale_factor());
                 Native::of(window).map(|native| (native, size))
             })??;
             native.park(size);
-            Ok(opened)
-        });
-    }
-    opening
+        }
+        Ok(opened)
+    })
 }
 
 pub fn options(layout: &Layout, main: Option<&MainWindow>, cx: &App) -> WindowOptions {
     let (display_id, bounds) = launch_bounds(layout, main, cx);
     WindowOptions {
-        // The UI harness must not take the foreground from the desktop.
+        // On macOS activation also shows the window. The Windows harness
+        // must move it offscreen before showing it without focus.
+        show: !cfg!(target_os = "macos") && crate::UI_SMOKE.get().is_none(),
         focus: crate::UI_SMOKE.get().is_none(),
-        // GPUI shows a window on a display before we can move it, so `open` shows it.
-        show: cfg!(not(windows)) || crate::UI_SMOKE.get().is_none(),
         window_bounds: Some(bounds),
         display_id,
         // No window_min_size: a tile may be resized freely.

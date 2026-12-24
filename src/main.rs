@@ -158,8 +158,5 @@ fn main() {
                 anyhow::Ok(())
             })
             .detach_and_log_err(cx);
-            if !background {
-                cx.activate(true);
-            }
         });
 }

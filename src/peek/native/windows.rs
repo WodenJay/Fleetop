@@ -19,11 +19,12 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos,
-            GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible,
-            LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, SM_XVIRTUALSCREEN, SW_HIDE, SW_SHOWNA,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_TIMER,
-            WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
+            GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsIconic,
+            IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, SM_XVIRTUALSCREEN, SW_HIDE,
+            SW_RESTORE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+            SetWindowPos, ShowWindow, WM_TIMER, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
 };
@@ -38,6 +39,29 @@ impl Native {
         match raw(window)? {
             RawWindowHandle::Win32(handle) => Ok(Self(handle.hwnd.get() as _)),
             _ => bail!("Not a Win32 window"),
+        }
+    }
+
+    // GPUI's Windows backend sends a global Alt keystroke to get foreground
+    // access. Request it directly so other apps never receive synthetic input.
+    pub fn activate(&self) {
+        if let Some(root) = crate::UI_SMOKE.get() {
+            use std::io::Write;
+            let mut log = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(root.join("activations.txt"))
+                .unwrap();
+            writeln!(log, "{}", self.0 as usize).unwrap();
+            return;
+        }
+        unsafe {
+            if IsIconic(self.0) != 0 {
+                ShowWindow(self.0, SW_RESTORE);
+            }
+            if GetForegroundWindow() != self.0 {
+                SetForegroundWindow(self.0);
+            }
         }
     }
 

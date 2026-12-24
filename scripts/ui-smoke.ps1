@@ -151,6 +151,15 @@ function Drag-FirstCard {
     $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
     $layout.groups[0].aliases -join ','
 }
+# The offscreen fixture records requests instead of taking desktop focus.
+function Assert-OneActivationRequest($handle, $step) {
+    $log = "$root\activations.txt"
+    $requests = @(Get-Content $log -ErrorAction Ignore)
+    if ($requests.Count -ne 1 -or $requests[0] -ne $handle.ToString()) {
+        throw "Expected one activation request for $handle after $step; got [$requests]"
+    }
+    Remove-Item $log
+}
 function Test-Interaction($process) {
     $window = $process.MainWindowHandle
     $dpi = [Shot]::GetDpiForWindow($window) / 96.0
@@ -158,7 +167,10 @@ function Test-Interaction($process) {
     Save-Window $process 1100 "$shots\before.png"
     $before = Get-Bounds $window
     switch ($Scenario) {
-        'background' { Capture opened }
+        'background' {
+            Capture opened
+            Assert-OneActivationRequest $window 'opening from the background'
+        }
         'autostart' {
             Click 968 24
             Capture general
@@ -189,6 +201,7 @@ function Test-Interaction($process) {
             if ((Get-ItemProperty $run).Fleetop -or (Get-ItemPropertyValue $approved Fleetop)[0] -ne 3) { throw 'Windows veto was lost' }
         }
         'tray' {
+            Assert-OneActivationRequest $window 'startup'
             foreach ($step in 'close','click','close','relaunch') {
                 $visible = $step -notin 'close'
                 if ($step -eq 'close' -and !$process.CloseMainWindow()) { throw 'Close request failed' }
@@ -203,11 +216,13 @@ function Test-Interaction($process) {
                     if (($window -ne [IntPtr]::Zero) -eq $visible) { break }
                 }
                 if ($i -eq 50) { throw "Expected window visible after $step" }
+                if ($visible) { Assert-OneActivationRequest $window $step }
             }
             Capture restored
         }
         'peek' {
-            foreach ($state in 'inactive','active') {
+            Assert-OneActivationRequest $window 'startup'
+            foreach ($state in 'inactive','active','keep') {
                 # Simulate activation only inside the fixture, never take desktop focus.
                 if ($state -eq 'active') { Send-Input $window 0x006 1 0 }
                 # Use tray messages so the fixture never grabs a global shortcut.
@@ -219,16 +234,23 @@ function Test-Interaction($process) {
                 Save-Frame $peek "$shots\peek-$state.png"
                 if ([Shot]::IsWindowVisible($window)) { throw 'Main window still visible during Peek' }
                 $process.StandardInput.WriteLine('middle-up')
+                if ($state -eq 'keep') { $process.StandardInput.WriteLine('middle-down') }
                 Wait-Frames $peek 650
                 if ([Shot]::IsWindowVisible($peek)) { throw 'Peek did not close' }
-                if ([Shot]::OtherVisibleWindow($process.Id, $peek) -ne [IntPtr]::Zero) { throw 'Main window returned after Peek' }
-                $process.StandardInput.WriteLine('left-up')
+                if ($state -ne 'keep') {
+                    if ([Shot]::OtherVisibleWindow($process.Id, $peek) -ne [IntPtr]::Zero) { throw 'Main window returned after Peek' }
+                    $process.StandardInput.WriteLine('left-up')
+                }
                 Start-Sleep -Milliseconds 600
                 $process.Refresh()
                 $window = $process.MainWindowHandle
                 if ($window -eq [IntPtr]::Zero) { throw 'Main window did not reopen' }
                 Capture "restored-$state"
+                Assert-OneActivationRequest $window "restoring from Peek ($state)"
             }
+            $process.StandardInput.WriteLine('left-up')
+            Wait-Frames $window 600
+            Assert-OneActivationRequest $window 'showing an open window'
         }
         'tile' {
             Click 932 24
@@ -385,6 +407,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                     Start-Sleep -Milliseconds 500
                 }
                 if ($p.HasExited) { throw 'Fleetop exited in the background' }
+                if (Test-Path "$root\activations.txt") { throw 'Background start requested focus' }
                 if ([Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Window visible after a background start' }
                 if ($Scenario -eq 'autostart') {
                     $start.Arguments = '--ui-smoke --tray'
