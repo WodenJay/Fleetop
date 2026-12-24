@@ -71,6 +71,84 @@ fn share_and_table_preserve_alias_order_and_qualify_mixed_devices() {
 }
 
 #[test]
+fn conditional_alert_tracks_free_across_failed_samples_and_restart() {
+    let fleet = Fleet::new();
+    fleet.configure("Host H100-lab", "{}");
+    let filters = [
+        "--model",
+        "h100",
+        "--min-count",
+        "4",
+        "--min-memory",
+        "79GiB",
+    ];
+    let add = [&["alert", "add", "H100-lab"][..], &filters].concat();
+    let pending = fleet.json(&add, 0)["data"].clone();
+    assert_eq!(pending["state"], "waiting");
+    let sample = "@fleetop:gpu
+0,H100,0,1024,81920
+1,H100,0,0,81920
+2,H100,0,0,81920
+3,H100,0,0,81920
+4,A100,0,0,81920
+5,H100,0,-,81920
+6,H100,1,0,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+gpu 1
+gpu 2
+gpu 3
+gpu 4
+gpu 5
+gpu 6
+@fleetop:source amd
+0,H100,0,0,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:end";
+    let split = sample.replace("1024", "1025");
+    fleet.frame("H100-lab", &split);
+    fleet.json(&[&["free", "--require-match"][..], &filters].concat(), 5);
+    fleet.json(&["daemon", "restart"], 0);
+    assert_eq!(fleet.json(&add, 0)["data"], pending);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    fleet.json(&[&["free", "--require-match"][..], &filters].concat(), 5);
+    let mut feed = client.dashboard();
+    feed.next_frame().unwrap();
+    let changed = sample.replace("3,H100", "7,H100").replace("gpu 3", "gpu 7");
+    let failed = sample.replace("gpu 3\n", "");
+    for (frame, expected, triggered) in [
+        (sample, json!(["0", "1", "2", "3"]), false),
+        (&failed, json!(null), false),
+        (sample, json!(["0", "1", "2", "3"]), false),
+        (&changed, json!(["0", "1", "2", "7"]), true),
+    ] {
+        fleet.frame("H100-lab", frame);
+        let alert = feed.next_frame().unwrap().alerts.remove(0);
+        let free = fleet.json(&[&["free"][..], &filters].concat(), 0);
+        assert_eq!(free["data"]["servers"][0]["vendors"]["nvidia"], expected);
+        assert_eq!(alert.triggered.is_some(), triggered);
+        if let Some(trigger) = alert.triggered {
+            assert_eq!(
+                trigger.device_labels(),
+                "NVIDIA 0, NVIDIA 1, NVIDIA 2, NVIDIA 7"
+            );
+        }
+    }
+    fleet.json(&["daemon", "restart"], 0);
+    let completed = fleet.json(&["alert", "list"], 0);
+    assert_eq!(completed["data"]["alerts"][0]["state"], "triggered");
+    let text = String::from_utf8(fleet.cli(&["alert", "list"]).output().unwrap().stdout).unwrap();
+    for part in ["h100", "4", "79 GiB"] {
+        assert!(text.contains(part), "{text}");
+    }
+}
+
+#[test]
 fn minimum_count_never_pools_servers_or_vendors() {
     let fleet = Fleet::new();
     fleet.configure("Host train lab pair", "{}");
