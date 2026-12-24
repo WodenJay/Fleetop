@@ -104,4 +104,19 @@ fn original_groups_intersect_pins_and_follow_dashboard_edits() {
         .commit(frame.settings_revision, frame.settings)
         .unwrap();
     assert_eq!(subscription.refresh().unwrap().servers.len(), 3);
+    drop(subscription);
+    fleet.json(&["pin", "spare"], 0);
+    let mut query = fleetop_core::daemon::StatusOptions::default();
+    query.scope.groups.push("Lab".into());
+    query.scope.pinned = true;
+    query.filter.search = Some("H100".into());
+    let mut pinned = watcher.subscribe(vec![]).with_options(query);
+    assert_eq!(pinned.next_status().unwrap().servers[0].alias, "spare");
+    fleet.json(&["hide", "spare"], 0);
+    assert!(pinned.refresh().unwrap().servers.is_empty());
+    fleet.json(&["pin", "train"], 0);
+    fleet.json(&["daemon", "restart"], 0);
+    let recovered = pinned.next_status().unwrap();
+    assert_eq!(recovered.servers.len(), 1);
+    assert_eq!(recovered.servers[0].alias, "train");
 }

@@ -5,7 +5,8 @@ fn main() {
     let root = PathBuf::from(env::var_os("FLEETOP_HOME").unwrap());
     let args: Vec<_> = env::args().collect();
     if args.iter().any(|arg| arg == "-G") {
-        println!("user lee");
+        let user = if args.last().is_some_and(|alias| alias == "pat-login") { "pat" } else { "lee" };
+        println!("user {user}");
         return;
     }
     let alias = &args[args.iter().position(|arg| arg == "--").unwrap() + 1];

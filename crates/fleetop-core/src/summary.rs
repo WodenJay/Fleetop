@@ -98,14 +98,9 @@ impl crate::daemon::Status {
         self.servers
             .iter()
             .filter_map(|s| {
-                let qualified = s.devices.iter().any(|d| d.vendor != Vendor::Nvidia)
-                    || self
-                        .device_diagnostics(&s.alias)
-                        .iter()
-                        .any(|d| d.vendor != Vendor::Nvidia && d.code.is_failure());
                 FreeServer::new(
                     &s.alias,
-                    qualified,
+                    self.vendor_labels(&s.alias),
                     s.devices
                         .iter()
                         .filter(|d| d.occupancy == crate::model::Occupancy::Free)

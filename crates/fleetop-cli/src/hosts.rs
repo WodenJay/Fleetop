@@ -5,6 +5,7 @@ use crate::{
 
 use fleetop_core::{
     daemon::Client,
+    filter::Filter,
     settings::{GroupScope, Organization},
 };
 use serde::Serialize;
@@ -59,26 +60,22 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     let mut selected = vec![];
     let mut scope = GroupScope::default();
     let mut require_match = false;
-    let mut search = None;
+    let mut filter = Filter::default();
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             _ if options.flag(&arg) => (),
-            "--pinned" => scope.pinned = true,
             "--require-match" => require_match = true,
-            "--group" | "--search" => {
-                let Some(value) = args
-                    .next_if(|s| !s.starts_with('-'))
-                    .filter(|s| !s.trim().is_empty())
-                else {
-                    errors.push(Error::input(format!("{arg} needs a non-empty value.")));
-                    continue;
-                };
-                if arg == "--group" {
-                    scope.groups.push(value);
-                } else if search.replace(value.to_lowercase()).is_some() {
-                    errors.push(Error::input("Use --search only once."));
-                }
+            _ if crate::filters::flag(
+                "hosts",
+                &arg,
+                &mut args,
+                &mut scope,
+                &mut filter,
+                &mut errors,
+            ) =>
+            {
+                ()
             }
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))
@@ -135,11 +132,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         .filter(|row| {
             (selected.is_empty() || selected.iter().any(|a| a == row.alias))
                 && scope.matches(&settings, row.alias)
-                && search.as_ref().is_none_or(|s| {
-                    [row.alias, row.display_name, row.group]
-                        .iter()
-                        .any(|field| field.to_lowercase().contains(s))
-                })
+                && filter.inventory(row.alias, row.display_name, row.group)
         })
         .collect();
     let no_match = rows.is_empty() && require_match;

@@ -52,15 +52,19 @@ impl Jobs {
             return None;
         }
         // A failed vendor can hide another vendor's confirmed empty list.
-        if host.processes.is_none() {
-            let complete_scope = host.gpus.iter().any(|g| g.processes_complete);
-            let no_devices = host.gpus.is_empty()
-                && !host.inventory_failed()
-                && !host
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.measurement == Measurement::Processes && d.code.is_failure());
-            return (complete_scope || no_devices).then(Vec::new);
+        let mut scope = host.gpus.iter().filter(|g| selection.vendor(g.id.vendor));
+        let failed = host.diagnostics.iter().any(|d| {
+            selection.vendor(d.vendor)
+                && matches!(
+                    d.measurement,
+                    Measurement::Inventory | Measurement::Processes
+                )
+                && d.code.is_failure()
+        });
+        if !scope.clone().any(|g| g.processes_complete || g.has_jobs)
+            && (failed || (host.processes.is_none() && scope.next().is_some()))
+        {
+            return None;
         }
         let Self::List { all, full_command } = self else {
             return Some(Vec::new());
@@ -217,6 +221,7 @@ impl Server {
             row.diagnostics = host
                 .diagnostics
                 .iter()
+                .filter(|d| selection.vendor(d.vendor))
                 .filter(|d| {
                     if jobs != Jobs::None {
                         return matches!(
@@ -852,7 +857,6 @@ impl Readings {
         timed_out: bool,
     ) -> (u64, Status) {
         let now = OffsetDateTime::now_utc();
-        let current = |h: &Snapshot| eligible(h, now, requested);
         let mut summary = Totals::default();
         let mut groups = BTreeMap::<String, Totals>::new();
         let mut servers = Vec::new();
@@ -862,7 +866,7 @@ impl Readings {
             let selection = options
                 .filter
                 .on(host, self.settings.organization.display_name(&host.alias));
-            let eligible = current(host);
+            let eligible = eligible(host, now, requested);
             if eligible && !options.device_rows && options.jobs == Jobs::None && !selection.server()
             {
                 continue;
@@ -876,7 +880,7 @@ impl Readings {
                 live.push(host);
                 device_data.insert(
                     host.alias.clone(),
-                    super::devices::DeviceData::new(host, &devices),
+                    super::devices::DeviceData::new(host, &devices, &selection),
                 );
             }
             let mut server = Server::status(
@@ -894,12 +898,14 @@ impl Readings {
                 summary.observe_at(host, now);
                 totals.observe_at(host, now);
             }
-            let h = host;
             if let Jobs::Rules { full_command } = options.jobs {
                 use crate::model::ignored::{Status, status};
-                for rule in self.settings.ignored.get(&h.alias).into_iter().flatten() {
-                    let observed = if current(h) {
-                        status(h, rule)
+                for rule in self.settings.ignored.get(&host.alias).into_iter().flatten() {
+                    if !selection.rule(rule, eligible) {
+                        continue;
+                    }
+                    let observed = if eligible {
+                        status(host, rule)
                     } else {
                         Status::Unknown
                     };
@@ -909,7 +915,7 @@ impl Readings {
                         Status::Unknown => ("unknown", None),
                     };
                     server.rules.push(RuleRow {
-                        alias: h.alias.clone(),
+                        alias: host.alias.clone(),
                         id: rule.id.clone(),
                         user: rule.user.clone(),
                         program: rule.program.clone(),

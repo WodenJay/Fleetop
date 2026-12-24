@@ -1,5 +1,6 @@
 mod daemon;
 mod devices;
+mod filters;
 mod free;
 mod hosts;
 mod note;
