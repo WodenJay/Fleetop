@@ -201,7 +201,8 @@ mod tests {
             &smi,
             r#"#!/bin/sh
 case "$1" in
-    --query-gpu=index,name,*) echo '0, T4, 32, 512, 16384, Disabled' ;;
+    --query-gpu=index,name,*) echo '0, T4, 0, 512, 16384, Disabled'
+        echo '1, A100, N/A, 0, 40960, Enabled' ;;
     --query-gpu=index,temperature.gpu,*) echo '0, 71, 50, 70, N/A, 900, 3000' ;;
     -q) echo "<gpu id='0000:01:00.0'>
 <processes>
@@ -210,7 +211,13 @@ case "$1" in
 <used_memory>500 MiB</used_memory>
 </process_info>
 </processes>
-</gpu>" ;;
+</gpu>
+<gpu id='0000:02:00.0'>
+<processes>
+</processes>
+</gpu>"
+        # A failed query can still return useful jobs, but cannot prove absence.
+        if [ -n "$RECOVERED" ]; then exit 1; fi ;;
     *) exit 2 ;;
 esac
 "#,
@@ -260,17 +267,20 @@ ASCEND
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].pid, pid);
         assert_eq!(host.vendor_errors, [Vendor::Ascend]);
-        assert_eq!(host.gpus.len(), 2);
-        assert_eq!(host.gpus[1].id.vendor, Vendor::Amd);
+        assert_eq!(host.gpus.len(), 3);
+        assert!(host.gpus[1].idle());
+        assert_eq!(host.gpus[2].id.vendor, Vendor::Amd);
         assert_eq!(jobs[0].devices.len(), 2);
         assert_eq!(jobs[0].devices[0].mib, Some(500));
         assert_eq!(jobs[0].memory_mib(), None);
         assert!(jobs[0].user.is_some() && jobs[0].command.is_some());
         host.observe(rx.try_recv().unwrap());
-        assert!(host.vendor_errors.is_empty());
+        assert_eq!(host.vendor_errors, [Vendor::Nvidia]);
+        assert_eq!(host.gpus_in_use(), 2);
+        assert!(!host.gpus[1].idle());
         assert_eq!(host.free_gpus(), 1);
-        assert_eq!(host.gpus[2].index, "0:0");
-        assert_eq!(host.gpus[1].utilization_history.len(), 2);
+        assert_eq!(host.gpus[3].index, "0:0");
+        assert_eq!(host.gpus[2].utilization_history.len(), 2);
     }
 
     #[test]
