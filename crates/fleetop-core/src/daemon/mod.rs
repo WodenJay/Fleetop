@@ -226,7 +226,7 @@ impl Client {
             .register(aliases.iter().map(String::as_str));
         let previous = document.settings.organization.clone();
         edit(&aliases, &mut document.settings)?;
-        document.reconcile_alerts(&previous);
+        document.reconcile_alerts(Some(&previous));
         file.save(&document)
     }
 

@@ -326,8 +326,9 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn reconcile_alerts(&mut self, previous: &Organization) {
+    pub(super) fn reconcile_alerts(&mut self, previous: Option<&Organization>) {
         let organization = &self.settings.organization;
+        let previous = previous.unwrap_or(organization);
         self.alerts.retain_mut(|alert| {
             if alert.triggered.is_some() {
                 return true;
@@ -477,12 +478,7 @@ pub(super) struct Live {
 }
 
 impl Live {
-    pub fn start(sources: Sources, file: SettingsFile, mut document: Document) -> Arc<Self> {
-        document
-            .settings
-            .organization
-            .register(sources.aliases.iter().map(String::as_str));
-        document.reconcile_alerts(&document.settings.organization.clone());
+    pub fn start(sources: Sources, file: SettingsFile, document: Document) -> Arc<Self> {
         let run_id = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         let mut readings = Readings {
             document,
@@ -498,6 +494,7 @@ impl Live {
             revision: 0,
         };
         readings.reconcile();
+        readings.document.reconcile_alerts(None);
         Arc::new(Self {
             run_id,
             started: Instant::now(),
@@ -599,7 +596,7 @@ impl Live {
         let commit = |r: &mut Readings, settings: Settings, preferences| -> io::Result<()> {
             let mut next = r.document.clone();
             next.settings = settings;
-            next.reconcile_alerts(&r.document.settings.organization);
+            next.reconcile_alerts(Some(&r.document.settings.organization));
             next.merge_preferences(preferences)?;
             r.save(next)?;
             for host in &mut r.hosts {
