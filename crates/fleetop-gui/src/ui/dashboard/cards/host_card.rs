@@ -116,9 +116,12 @@ pub(super) fn card(
             .into_any_element();
     }
     let qualified = host.vendor_labels();
-    let count = host.gpus.len();
+    let per_device_model = qualified || crate::ui::mixed_models(host);
+    let count = super::rows(host, app).count();
     let cols = columns(count, width);
-    let model = host.gpus.first().map_or("—", |g| g.model.as_str());
+    let model = super::rows(host, app)
+        .next()
+        .map_or("—", |g| g.observed.model.as_str());
     let title = div()
         .id("host-title")
         .flex_1()
@@ -131,10 +134,19 @@ pub(super) fn card(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(status_dot(host, p))
                 .children(organize::alert_bell(app, &host.alias))
-                .child(div().truncate().child(name.to_owned())),
+                .child(div().truncate().child(name.to_owned()))
+                .when(app.filters.criteria.active(), |r| {
+                    r.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(dp(11.))
+                            .text_color(rgb(p.muted))
+                            .child(format!("{count}/{} matched", host.gpus.len())),
+                    )
+                }),
         )
         .when(
-            subtitle(host, name) && (!qualified || name != host.alias),
+            subtitle(host, name) && (!per_device_model || name != host.alias),
             |title| {
                 title.child(
                     div()
@@ -142,7 +154,7 @@ pub(super) fn card(
                         .text_size(dp(11.5))
                         .text_color(rgb(p.muted))
                         .truncate()
-                        .child(if count == 0 || qualified {
+                        .child(if count == 0 || per_device_model {
                             host.alias.clone()
                         } else if name == host.alias {
                             format!("{model}  ×{count}")
@@ -159,8 +171,10 @@ pub(super) fn card(
             .child(organize::actions(app, &host.alias, false, cx));
     let shown = app.motion.display(host);
     let ram = &shown.ram;
-    let mine = host.gpus_used_by_login();
-    let busy = host.gpus_in_use();
+    let mine = super::rows(host, app).filter(|g| g.mine).count();
+    let busy = super::rows(host, app)
+        .filter(|g| g.occupancy == crate::model::Occupancy::Taken)
+        .count();
     let metrics = row()
         .gap(dp(6.))
         .h(dp(18.))
@@ -230,7 +244,7 @@ pub(super) fn card(
                 let devices = if qualified {
                     super::groups(host, app, |gpu| cell(gpu, p).into_any_element(), false)
                 } else {
-                    grid(cols).children(app.motion.gpus(host).map(|gpu| cell(gpu, p)))
+                    grid(cols).children(super::rows(host, app).map(|gpu| cell(gpu, p)))
                 };
                 body.child(devices.opacity(if host.live() { 1. } else { 0.5 }))
             },

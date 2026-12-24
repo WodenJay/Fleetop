@@ -1,4 +1,6 @@
 mod chart;
+mod criteria;
+pub(crate) use criteria::FilterPanel;
 mod dashboard;
 mod users;
 pub(crate) use users::Users;
@@ -30,6 +32,12 @@ const MONO: &str = if cfg!(target_os = "windows") {
 } else {
     "monospace"
 };
+
+fn mixed_models(host: &Snapshot) -> bool {
+    host.gpus
+        .windows(2)
+        .any(|pair| pair[0].model != pair[1].model)
+}
 
 fn row() -> Div {
     div().flex().items_center()
@@ -154,7 +162,11 @@ impl TileTransition {
 
 impl Fleetop {
     fn filter(&self, cx: &App) -> Filter {
-        Filter::new(&self.search.read(cx).value())
+        let mut filter = Filter::new(&self.search.read(cx).value());
+        if !self.layout.users_view || self.layout.tile {
+            filter.criteria = self.filters.criteria.clone();
+        }
+        filter
     }
 
     /// The main window owns the size of a tile, even while it is closed. A peek

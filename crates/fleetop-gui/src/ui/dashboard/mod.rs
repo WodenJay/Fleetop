@@ -142,8 +142,8 @@ impl Fleetop {
                         }))
                 }),
             )
-            .child(div().flex_1())
-            .when(!users && overview, |heading| {
+            .when(!users, |heading| heading.child(self.filter_heading(cx)))
+            .when(!users && overview && width >= 465., |heading| {
                 heading
                     .child(cards::ring(p).size(dp(9.)))
                     .child("Free")
@@ -152,7 +152,7 @@ impl Fleetop {
                     .child(super::dot(p.users[1]).ml(dp(4.)))
                     .child("Others")
             })
-            .when(!users && !overview && width >= 425., |heading| {
+            .when(!users && !overview && width >= 590., |heading| {
                 heading
                     .child(
                         div()
@@ -203,6 +203,9 @@ impl Fleetop {
                         .child(PINNED),
                 )
             }))
+            .when(!users && self.filters.open && tile_progress == 0., |body| {
+                body.child(self.filter_panel(cx))
+            })
             .children(self.layout.error.clone())
             .children(self.sessions.error.clone());
         if users {
@@ -245,7 +248,10 @@ impl Fleetop {
             } else {
                 IconName::ChevronDown
             };
-            let totals = crate::app::totals(hosts.iter().copied());
+            let totals = fleetop_core::summary::filtered_totals(
+                hosts.iter().copied(),
+                &filter.criteria.devices,
+            );
             let crate::app::Counts { devices, free, .. } = totals.nvidia();
             let header = row()
                 .id(("section", index))

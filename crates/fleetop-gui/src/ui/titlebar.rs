@@ -143,7 +143,7 @@ impl Fleetop {
         width: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let counts = crate::app::totals(self.sessions.hosts());
+        let counts = self.filter(cx).totals(self.sessions.hosts(), &self.layout);
         row()
             .id("tile-summary")
             .flex_shrink_0()
@@ -212,8 +212,8 @@ impl Fleetop {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let p = palette(cx);
-        let totals = crate::app::totals(self.sessions.hosts());
-        let live = totals.online > 0;
+        let totals = self.filter(cx).totals(self.sessions.hosts(), &self.layout);
+        let live = self.sessions.hosts().any(|host| host.live());
         let inline = self.bar_height(width) == BAR;
         let labels = width >= 760.;
         let hidden: Vec<_> = self
@@ -434,10 +434,10 @@ impl Fleetop {
                 [
                     (
                         online,
-                        if compact { "online" } else { "hosts online" },
+                        if compact { "online" } else if online == 1 { "host online" } else { "hosts online" },
                         None,
                     ),
-                    (devices, "GPUs", None),
+                    (devices, if devices == 1 { "GPU" } else { "GPUs" }, None),
                     (free, "free", None),
                     (
                         mine,
