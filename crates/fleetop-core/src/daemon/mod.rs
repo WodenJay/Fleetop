@@ -112,6 +112,21 @@ impl Client {
         receive(&mut client.0)
     }
 
+    // TEMPORARY: remove when merging #32's shared edit implementation.
+    pub fn edit(edit: impl FnOnce(&[String], &mut Settings) -> io::Result<()>) -> io::Result<()> {
+        if let Some(mut client) = Self::connect()? {
+            let mut frame = client.dashboard().next_frame()?;
+            edit(&frame.aliases, &mut frame.settings)?;
+            client.commit(frame.settings_revision, frame.settings)?;
+        } else {
+            let (aliases, mut file, fields) = crate::inventory::open()?;
+            let mut document = live::Document::open(fields)?;
+            edit(&aliases, &mut document.settings)?;
+            file.save(&document)?;
+        }
+        Ok(())
+    }
+
     pub fn start() -> io::Result<Self> {
         let endpoint = endpoint(home().as_deref())?;
         if let Some(client) = Self::attach(&endpoint)? {

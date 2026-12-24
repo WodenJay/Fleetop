@@ -342,5 +342,6 @@ impl Render for Fleetop {
                     })),
             )
             .child(self.drag_layer(width, cx))
+            .children(self.pending_note(cx))
     }
 }

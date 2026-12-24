@@ -9,7 +9,7 @@ $repo = Split-Path $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
 if ($LASTEXITCODE) { throw 'Fleetop build failed' }
-if ($Scenario -eq 'select') {
+if ($Scenario -in 'select','notes') {
     & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
     if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
 }
@@ -405,6 +405,44 @@ function Test-Interaction($process) {
                 $expected = $notes['lab-01'].text + @{27='';13='X';0='XX'}[$key]
                 if ($saved.text -ne $expected) { throw "Unexpected note after key ${key}: $($saved.text)" }
             }
+            foreach ($choice in 'latest','draft') {
+                Click $x $y
+                Wait-Frames $window 450
+                Send-Input $window 0x102 ([int][char]'Y') 1
+                $cli.Arguments = "note set lab-01 external-$choice --json"
+                $write = [Diagnostics.Process]::Start($cli)
+                if (!$write.WaitForExit(5000) -or $write.ExitCode) { throw "CLI write failed: $($write.StandardOutput.ReadToEnd())" }
+                $write.Dispose()
+                Wait-Frames $window 650
+                Click 400 105
+                Capture "conflict-$choice"
+                $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+                if ($saved.text -ne "external-$choice") { throw 'Automatic save overwrote the CLI note' }
+                if ($choice -eq 'latest') {
+                    Send-Input $window 0x10 0 0
+                    Wait-Frames $window 300
+                    if ($process.HasExited) { throw 'Closing lost a pending draft' }
+                    Click 575 501
+                } else { Click 670 491 }
+                Capture "resolved-$choice"
+                $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+                $expected = if ($choice -eq 'latest') { 'external-latest' } else { 'external-latestY' }
+                if ($saved.text -ne $expected) { throw "Unexpected $choice resolution: $($saved.text)" }
+            }
+            Click $x $y
+            Wait-Frames $window 450
+            Send-Input $window 0x102 ([int][char]'Z') 1
+            # Prevent replacement until the draft has survived a failed close.
+            $file = [IO.File]::OpenRead("$root\Fleetop\layout.json")
+            try {
+                Send-Input $window 0x10 0 0
+                Capture failed-close
+                if ($process.HasExited) { throw 'Failed save closed the window' }
+            } finally { $file.Dispose() }
+            Click 680 491
+            Capture retried
+            $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+            if ($saved.text -ne 'external-latestYZ') { throw "Retry lost draft: $($saved.text)" }
         }
         'draft' {
             # Only offline lab-12 is shown. It recovers into a collapsed group during the edit.
@@ -475,7 +513,7 @@ $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
 $start.EnvironmentVariables['FLEETOP_HOME'] = $root
 $start.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
-if ($Scenario -eq 'select') {
+if ($Scenario -in 'select','notes') {
     $cli = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", 'status lab-01 --json')
     $cli.UseShellExecute = $false
     $cli.CreateNoWindow = $true

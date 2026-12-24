@@ -267,7 +267,7 @@ impl Change {
             Self::Move(group) => app.edit_layout(|layout| layout.place(alias, group, None), cx),
             Self::Rename => prompt(alias, Some(app.layout.display_name(alias)), window, cx),
             Self::Note => app.edit_note(alias, window, cx),
-            Self::ClearNote => app.save_note(alias, "", cx),
+            Self::ClearNote => app.clear_note(alias, cx),
             Self::NewGroup => prompt(alias, None, window, cx),
         }
     }
