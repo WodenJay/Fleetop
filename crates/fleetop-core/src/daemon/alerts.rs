@@ -1,5 +1,6 @@
 use crate::{
     model::{Confirmation, Snapshot, Vendor},
+    settings::Organization,
     sounds::{self, AlertSound},
 };
 use serde::{Deserialize, Serialize};
@@ -8,9 +9,29 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alert {
     pub id: String,
-    pub targets: Vec<String>,
+    pub targets: AlertTarget,
     pub condition: Condition,
     pub triggered: Option<Trigger>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertTarget {
+    AllVisible,
+    Group(String),
+    // Keep existing fixed selections readable in settings and CLI JSON.
+    #[serde(untagged)]
+    Fixed(Vec<String>),
+}
+
+impl AlertTarget {
+    pub fn label(&self) -> String {
+        match self {
+            Self::AllVisible => "All visible hosts".into(),
+            Self::Group(name) => format!("Group: {name}"),
+            Self::Fixed(aliases) => format!("Fixed: {}", aliases.join(", ")),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +72,7 @@ impl Trigger {
 }
 
 impl Alert {
-    pub(super) fn new(targets: Vec<String>) -> std::io::Result<Self> {
+    pub(super) fn new(targets: AlertTarget) -> std::io::Result<Self> {
         use ring::rand::{SystemRandom, generate};
         let bytes = generate(&SystemRandom::new())
             .map_err(|_| std::io::Error::other("Cannot assign alert ID"))?;
@@ -64,15 +85,22 @@ impl Alert {
     }
 
     pub fn armed(&self, alias: &str) -> bool {
-        self.targets == [alias] && self.waiting_default()
+        matches!(&self.targets, AlertTarget::Fixed(aliases) if aliases == &[alias])
+            && self.waiting_default()
     }
 
     pub(super) fn waiting_default(&self) -> bool {
         self.triggered.is_none() && self.condition == Condition::AnyFree
     }
 
-    pub(super) fn watches(&self, alias: &str) -> bool {
-        self.triggered.is_none() && self.targets.iter().any(|target| target == alias)
+    pub(super) fn watches(&self, alias: &str, organization: &Organization) -> bool {
+        self.triggered.is_none()
+            && !organization.hidden.contains(alias)
+            && match &self.targets {
+                AlertTarget::AllVisible => true,
+                AlertTarget::Group(name) => organization.original_group(alias) == name,
+                AlertTarget::Fixed(aliases) => aliases.iter().any(|target| target == alias),
+            }
     }
 
     pub(super) fn observe(

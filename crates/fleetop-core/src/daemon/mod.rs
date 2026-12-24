@@ -10,7 +10,7 @@ mod local;
 mod alerts;
 mod autostart;
 mod tray;
-pub use alerts::{Alert, AlertDevice, Condition, Trigger};
+pub use alerts::{Alert, AlertDevice, AlertTarget, Condition, Trigger};
 mod devices;
 pub use devices::{DeviceDetails, DeviceUser};
 mod inspect;
@@ -92,7 +92,7 @@ pub struct Info {
 
 #[derive(Serialize, Deserialize)]
 enum AlertEdit {
-    Set { targets: Vec<String>, armed: bool },
+    Set { targets: AlertTarget, armed: bool },
     Remove(String),
 }
 
@@ -224,8 +224,9 @@ impl Client {
             .settings
             .organization
             .register(aliases.iter().map(String::as_str));
+        let previous = document.settings.organization.clone();
         edit(&aliases, &mut document.settings)?;
-        document.cancel_hidden();
+        document.reconcile_alerts(&previous);
         file.save(&document)
     }
 
@@ -386,6 +387,14 @@ impl Client {
     pub fn set_fixed_alert(
         &mut self,
         targets: Vec<String>,
+        armed: bool,
+    ) -> io::Result<Option<Alert>> {
+        self.set_scoped_alert(AlertTarget::Fixed(targets), armed)
+    }
+
+    pub fn set_scoped_alert(
+        &mut self,
+        targets: AlertTarget,
         armed: bool,
     ) -> io::Result<Option<Alert>> {
         self.edit_alert(AlertEdit::Set { targets, armed })

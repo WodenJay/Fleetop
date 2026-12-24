@@ -106,7 +106,7 @@ fn list(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
                     .child(
                         row()
                             .justify_between()
-                            .child(format!("{state} · {}", alert.targets.join(", ")))
+                            .child(format!("{state} · {}", alert.targets.label()))
                             .child(remove),
                     )
                     .child(alert.condition.label())

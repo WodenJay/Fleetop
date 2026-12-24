@@ -65,6 +65,43 @@ fn alert_help_and_invalid_targets_do_not_start_monitoring() {
 }
 
 #[test]
+fn dynamic_alerts_keep_their_scope_across_restart_and_group_edits() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.json(&["group", "create", "Lab"], 0);
+    for args in [
+        vec!["--group", "missing"],
+        vec!["--group", "Lab", "train"],
+        vec!["--group", "Lab", "--group", "Hosts"],
+    ] {
+        fleet.json(&[&["alert", "add"][..], &args].concat(), 2);
+    }
+    assert_eq!(
+        fleet.json(&["daemon", "status"], 0)["data"]["running"],
+        false
+    );
+    let group = fleet.json(&["alert", "add", "--group", "Lab"], 0);
+    let all = fleet.json(&["alert", "add"], 0);
+    let fixed = fleet.json(&["alert", "add", "train"], 0);
+    fleet.json(&["group", "rename", "Lab", "Training"], 0);
+    fleet.json(&["daemon", "restart"], 0);
+    let renamed = fleet.json(&["alert", "add", "--group", "Training"], 0);
+    assert_eq!(renamed["data"]["id"], group["data"]["id"]);
+    assert_eq!(renamed["data"]["targets"]["group"], "Training");
+    assert_eq!(all["data"]["targets"], "all_visible");
+    let text = String::from_utf8(fleet.cli(&["alert", "list"]).output().unwrap().stdout).unwrap();
+    for label in ["Group: Training", "All visible hosts", "Fixed: train"] {
+        assert!(text.contains(label), "{text}");
+    }
+    fleetop_core::daemon::Client::connect_isolated(fleet.0.path()).unwrap().unwrap().shutdown().unwrap();
+    fleet.json(&["group", "remove", "Training"], 0);
+    assert_eq!(
+        fleet.json(&["alert", "list"], 0)["data"]["alerts"],
+        serde_json::json!([all["data"], fixed["data"]])
+    );
+}
+
+#[test]
 fn fixed_alert_keeps_one_id_through_reorganization_and_hiding() {
     let fleet = Fleet::new();
     fleet.configure("Host train eval spare", "{}");
@@ -89,12 +126,15 @@ fn fixed_alert_keeps_one_id_through_reorganization_and_hiding() {
     let alerts = feed.next_frame().unwrap().alerts;
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].id, id);
-    assert_eq!(alerts[0].targets, ["eval", "train"]);
+    assert_eq!(
+        alerts[0].targets,
+        fleetop_core::daemon::AlertTarget::Fixed(vec!["eval".into(), "train".into()])
+    );
     fleet.json(&["hide", "eval"], 0);
     fleet.json(&["unhide", "eval"], 0);
     let remaining = feed.next_frame().unwrap().alerts;
     assert_eq!(remaining[0].id, id);
-    assert_eq!(remaining[0].targets, ["train"]);
+    assert!(remaining[0].armed("train"));
     fleet.json(&["hide", "train"], 0);
     fleet.json(&["unhide", "train"], 0);
     assert!(feed.next_frame().unwrap().alerts.is_empty());
