@@ -88,7 +88,7 @@ impl Fleetop {
             layout,
             selection: Default::default(),
             users: Default::default(),
-            hotkey: crate::hotkey::Registration::new(),
+            hotkey: Default::default(),
             peek: Default::default(),
         }
     }
@@ -135,13 +135,11 @@ impl Fleetop {
         cx.notify();
     }
 
-    /// Recording releases it so the old combo can be pressed again.
+    /// Recording releases the old combo so it can be pressed again.
     pub fn sync_hotkey(&mut self) {
         let recording = self.settings.as_ref().is_some_and(SettingsPanel::recording);
-        let wanted = self.layout.window_hotkey.as_deref().filter(|_| !recording);
-        if self.hotkey.set(wanted) {
-            self.peek.cancel();
-        }
+        self.hotkey
+            .sync(self.layout.window_hotkey.as_deref(), recording);
     }
 
     pub fn edit_layout(&mut self, edit: impl FnOnce(&mut Layout), cx: &mut Context<Self>) {

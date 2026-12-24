@@ -659,7 +659,11 @@ impl Live {
         let mut added = None;
         match edit {
             super::AlertEdit::Remove(id) => next.remove_alert(&id)?,
-            super::AlertEdit::Set { mut targets, armed } => {
+            super::AlertEdit::Set {
+                mut targets,
+                armed,
+                condition,
+            } => {
                 targets.sort_unstable();
                 targets.dedup();
                 if targets.is_empty()
@@ -673,13 +677,17 @@ impl Live {
                         "Choose a visible host. Unhide hidden hosts first.",
                     ));
                 }
-                let matches = |alert: &Alert| alert.waiting_default() && alert.targets == targets;
+                let matches = |alert: &Alert| {
+                    alert.triggered.is_none()
+                        && alert.targets == targets
+                        && alert.condition == condition
+                };
                 let current = next.alerts.iter().find(|alert| matches(alert));
                 if current.is_some() == armed {
                     return Ok(current.cloned());
                 }
                 if armed {
-                    let alert = Alert::new(targets)?;
+                    let alert = Alert::new(targets, condition)?;
                     next.alerts.push(alert.clone());
                     added = Some(alert);
                 } else {
@@ -1011,6 +1019,9 @@ impl StatusOptions {
 impl Readings {
     fn save(&mut self, next: Document) -> io::Result<()> {
         self.file.save(&next)?;
+        if next.preferences != self.document.preferences {
+            super::shortcut::configure(&next.preferences);
+        }
         self.confirmations.retain(|(id, alias), _| {
             next.alerts
                 .iter()

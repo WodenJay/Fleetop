@@ -49,7 +49,7 @@ pub(super) fn page(
                         "Show or hide Fleetop",
                         hotkey(view.clone(), panel.recorder.clone()),
                     )
-                    .description("A global shortcut. Closing the window keeps monitoring active."),
+                    .description("Monitoring and this global shortcut stay active when you close the window."),
                 )
                 .item(
                     SettingItem::new("Shortcut mode", shortcut_mode(view))

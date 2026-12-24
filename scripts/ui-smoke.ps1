@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|background|autostart|peek|tile|drag|search|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario tray|background|autostart|toggle|coldpeek|peek|tile|drag|search|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','background','autostart','peek','tile','drag','search','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario
+    [ValidateSet('tray','background','autostart','toggle','coldpeek','peek','tile','drag','search','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
@@ -263,8 +263,8 @@ function Assert-OneActivationRequest($handle, $step) {
     }
     Remove-Item $log
 }
-function Show-FromTray {
-    $start.Arguments = '--ui-smoke --show'
+function Show-FromTray($action = '--show') {
+    $start.Arguments = "--ui-smoke $action"
     $request = [Diagnostics.Process]::Start($start)
     if (!$request.WaitForExit(5000) -or $request.ExitCode) { throw 'Tray show failed' }
     $request.Dispose()
@@ -433,6 +433,33 @@ function Test-Interaction($process) {
             if (!(Test-Path "$root\login")) { throw 'Closing the GUI disabled login' }
             return
         }
+        'coldpeek' {
+            Assert-OneActivationRequest $window 'tray after Peek'
+        }
+        'toggle' {
+            Assert-OneActivationRequest $window 'cold Toggle'
+            Click 968 24
+            Capture general
+            Click 922 273
+            Capture recording
+            Show-FromTray '--press'
+            Wait-Frames $window 250
+            if (Test-Path "$root\activations.txt") { throw 'Shortcut was active during recording' }
+            Send-Input $window 0x100 27 1
+            Send-Input $window 0x101 27 1
+            Wait-Frames $window 250
+            foreach ($state in 'inactive','minimized') {
+                Set-Content "$root\foreground.txt" $state -Encoding ASCII
+                Show-FromTray '--press'
+                Wait-Frames $window 600
+                Assert-OneActivationRequest $window $state
+            }
+            Set-Content "$root\foreground.txt" focused -Encoding ASCII
+            Show-FromTray '--press'
+            if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'Focused Toggle did not exit the GUI' }
+            Write-Output "PASS: $Mode $Scenario"
+            return
+        }
         'tray' {
             Assert-OneActivationRequest $window 'startup'
             Click 805 24
@@ -475,19 +502,27 @@ function Test-Interaction($process) {
         }
         'peek' {
             Assert-OneActivationRequest $window 'startup'
-            foreach ($state in 'inactive','active','keep','tray') {
+            foreach ($state in 'inactive','active','interrupted','keep','tray') {
                 # Simulate activation only inside the fixture, never take desktop focus.
                 if ($state -eq 'active') { Send-Input $window 0x006 1 0 }
-                # Use tray messages so the fixture never grabs a global shortcut.
-                $process.StandardInput.WriteLine('middle-down')
+                Show-FromTray '--press'
                 Start-Sleep -Milliseconds 600
                 $peek = [Shot]::OtherVisibleWindow($process.Id, $window)
                 if ($peek -eq [IntPtr]::Zero) { throw "Peek window missing ($state)" }
                 Wait-Frames $peek 650
                 Save-Frame $peek "$shots\peek-$state.png"
                 if ([Shot]::IsWindowVisible($window)) { throw 'Main window still visible during Peek' }
-                if ($state -eq 'tray') { Show-FromTray } else { $process.StandardInput.WriteLine('middle-up') }
-                if ($state -eq 'keep') { $process.StandardInput.WriteLine('middle-down') }
+                if ($state -eq 'tray') { Show-FromTray } else { Show-FromTray '--release' }
+                if ($state -eq 'interrupted') {
+                    Set-Content "$root\modifier-up" 1
+                    Start-Sleep -Milliseconds 45
+                    Remove-Item "$root\modifier-up"
+                    Show-FromTray '--press'
+                    Wait-Frames $peek 650
+                    if (![Shot]::IsWindowVisible($peek)) { throw 'Modifier release did not interrupt Keep peek' }
+                    Show-FromTray '--release'
+                }
+                if ($state -eq 'keep') { Show-FromTray '--press' }
                 Wait-Frames $peek 650
                 if ([Shot]::IsWindowVisible($peek)) { throw 'Peek did not close' }
                 if ($state -notin 'keep','tray') {
@@ -565,6 +600,24 @@ function Test-Interaction($process) {
                     Wait-Frames $window 400
                 } elseif ($alerts.Count) { throw 'Desktop cancellation failed' }
             }
+            $point = Move-Pointer $x $y
+            Send-Input $window 0x204 2 $point
+            Send-Input $window 0x205 0 $point
+            Wait-Frames $window 300
+            Click ($x+60) ($y+101)
+            Capture conditions
+            foreach ($field in @(@(197,'nvidia'),@(259,'H100'),@(321,'4'),@(383,'64GiB'))) {
+                Click 550 $field[0]
+                Wait-Frames $window 200
+                foreach ($ch in $field[1].ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            }
+            Capture filled
+            Click 700 430
+            Wait-Frames $window 400
+            $custom = (Alert-Command list).alerts[0]
+            $match = $custom.condition.matching
+            if ($match.vendor -ne 'nvidia' -or $match.model -ne 'H100' -or $match.min_count -ne 4 -or $match.min_memory_mib -ne 65536) { throw 'Missing custom alert conditions' }
+            $null = Alert-Command "remove $($custom.id)"
             Click 968 24
             Wait-Frames $window 400
             Click 80 258
@@ -574,7 +627,7 @@ function Test-Interaction($process) {
             Click 1035 248
             Capture canceled-by-id
             if ((Alert-Command list).alerts.Count) { throw 'Desktop did not cancel waiting alert' }
-            $added = Alert-Command 'add lab-01'
+            $added = Alert-Command 'add lab-01 --vendor nvidia --model H100 --min-count 4 --min-memory 64GiB'
             Wait-Frames $window 2500
             Capture triggered
             $completed = (Alert-Command list).alerts[0]
@@ -733,6 +786,22 @@ function Test-Interaction($process) {
             if (!$list.WaitForExit(5000) -or $list.ExitCode -or $records.Count -ne 1 -or
                 ($records[0].targets -join ',') -ne "lab-01,$($pick.gpus.Split(':')[0])") { throw 'Expected one alert for both picks' }
             $list.Dispose()
+            $point = Move-Pointer 90 190
+            Send-Input $window 0x204 2 $point
+            Send-Input $window 0x205 0 $point
+            Wait-Frames $window 300
+            Click 150 291
+            Capture selected-conditions
+            Click 550 259
+            Wait-Frames $window 200
+            foreach ($ch in 'H100'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Click 700 430
+            Wait-Frames $window 400
+            $list = [Diagnostics.Process]::Start($cli)
+            $custom = ($list.StandardOutput.ReadToEnd() | ConvertFrom-Json).data.alerts[1]
+            if (!$list.WaitForExit(5000) -or $list.ExitCode -or $custom.condition.matching.model -ne 'H100' -or
+                ($custom.targets -join ',') -ne ($records[0].targets -join ',')) { throw 'Custom alert lost selected hosts' }
+            $list.Dispose()
             # The second pick rides along with lab-01.
             $order = Drag-FirstCard
             if ($order -ne ($aliases[$pick.order + (4..7)] -join ',')) { throw "Unexpected saved order: $order" }
@@ -754,9 +823,9 @@ function Test-Interaction($process) {
 }
 
 $start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop-gui.exe", '--ui-smoke')
-$usesTray = $Scenario -in 'tray','background','autostart','peek','accelerators'
+$usesTray = $Scenario -in 'tray','background','autostart','toggle','coldpeek','peek','accelerators'
 if ($usesTray) { $start.Arguments += ' --tray' }
-if ($Scenario -eq 'autostart') { $start.Arguments = '--autostart' }
+if ($Scenario -in 'autostart','toggle','coldpeek') { $start.Arguments = '--autostart' }
 $start.UseShellExecute = $false
 $start.RedirectStandardInput = $usesTray
 $start.CreateNoWindow = $true
@@ -785,6 +854,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
     foreach ($scale in 'normal','large') {
         @{
             mode = $Mode.ToLowerInvariant(); theme = $theme; scale = $scale
+            shortcut_mode = $(if ($Scenario -in 'coldpeek','peek') { 'hold' } else { 'toggle' })
             groups = @(@{name='Training'; aliases=$aliases[0..7]}, @{name='Research'; aliases=$aliases[8..11]})
             hidden = @('lab-08'); names = @{'lab-03'='long-training-node-03'}
             notes = $notes; collapsed = @(if ($Scenario -eq 'draft') { 'Training','Research' })
@@ -797,7 +867,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                 if (!$query.WaitForExit(5000) -or $query.ExitCode -or $status.data.servers[0].devices.Count -ne 8) { throw 'Shared status missing' }
                 $query.Dispose()
             }
-            if ($Scenario -in 'background','autostart') {
+            if ($Scenario -in 'background','autostart','toggle','coldpeek') {
                 Start-Sleep -Seconds 4
                 if ($Scenario -eq 'autostart') {
                     if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Duplicate autostart did not exit' }
@@ -806,12 +876,36 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                 if ($p.HasExited) { throw 'Fleetop exited in the background' }
                 if (Test-Path "$root\activations.txt") { throw 'Background start requested focus' }
                 if ([Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Window visible after a background start' }
-                if ($Scenario -eq 'autostart') {
+                if ($Scenario -in 'autostart','toggle','coldpeek') {
                     if ((Test-Path "$root\gui.pid") -or !(Test-Path "$root\lab-01.sessions")) { throw 'Expected monitoring without GUI' }
-                    Show-FromTray
+                    if ($Scenario -eq 'coldpeek') { Show-FromTray '--tap' }
+                    elseif ($Scenario -eq 'toggle') { Show-FromTray '--press' } else { Show-FromTray }
                     for ($i=0; $i -lt 50 -and !(Test-Path "$root\gui.pid"); $i++) { Start-Sleep -Milliseconds 100 }
                     $p.Dispose()
                     $p = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+                    if ($Scenario -eq 'coldpeek') {
+                        Start-Sleep -Milliseconds 1200
+                        if ((Test-Path "$root\peek.shown") -or [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Early release flashed Peek' }
+                        $p.Kill()
+                        if (!$p.WaitForExit(5000)) { throw 'Fixture did not exit' }
+                        $p.Dispose()
+                        Remove-Item "$root\gui.pid"
+                        Show-FromTray '--press'
+                        for ($i=0; $i -lt 50 -and !(Test-Path "$root\gui.pid"); $i++) { Start-Sleep -Milliseconds 100 }
+                        $p = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+                        for ($i=0; $i -lt 50; $i++) {
+                            $peek = [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero)
+                            if ($peek -ne [IntPtr]::Zero) { break }
+                            Start-Sleep -Milliseconds 100
+                        }
+                        if ($peek -eq [IntPtr]::Zero -or !(Test-Path "$root\peek.shown")) { throw 'Cold Peek missing' }
+                        Wait-Frames $peek 850
+                        Save-Frame $peek "$root\screenshots\cold.png"
+                        Show-FromTray '--release'
+                        Wait-Frames $peek 650
+                        if ([Shot]::IsWindowVisible($peek) -or (Test-Path "$root\activations.txt")) { throw 'Cold Peek remained visible or requested focus' }
+                        Show-FromTray
+                    }
                 } else {
                     $p.StandardInput.WriteLine('left-up')
                 }

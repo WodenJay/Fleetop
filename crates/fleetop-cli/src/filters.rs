@@ -1,7 +1,7 @@
 use crate::output::Error;
 use fleetop_core::{
-    filter::Filter,
-    model::{Occupancy, Vendor},
+    filter::{Filter, memory_mib, vendor},
+    model::Occupancy,
     settings::GroupScope,
 };
 
@@ -22,20 +22,6 @@ pub fn help(command: &str) -> String {
     }
     help.push_str("\n  --vendor NAME     Select nvidia, amd, ascend or tpu. Filters intersect.");
     help
-}
-
-fn memory_mib(value: &str) -> Option<u64> {
-    let (amount, unit) = value.split_at(value.find(|c: char| !c.is_ascii_digit())?);
-    let scale = match unit.to_ascii_lowercase().as_str() {
-        "mib" => 1,
-        "gib" => 1024,
-        _ => return None,
-    };
-    amount
-        .parse::<std::num::NonZeroU64>()
-        .ok()?
-        .get()
-        .checked_mul(scale)
 }
 
 pub fn flag(
@@ -93,17 +79,11 @@ pub fn flag(
                     filter.min_count.replace(count).is_some()
                 }
                 "--vendor" if command != "hosts" => {
-                    let vendor = match value.as_str() {
-                        "nvidia" => Vendor::Nvidia,
-                        "amd" => Vendor::Amd,
-                        "ascend" => Vendor::Ascend,
-                        "tpu" => Vendor::Tpu,
-                        _ => {
-                            errors.push(Error::input(
-                                "--vendor requires nvidia, amd, ascend or tpu.",
-                            ));
-                            return true;
-                        }
+                    let Some(vendor) = vendor(&value) else {
+                        errors.push(Error::input(
+                            "--vendor requires nvidia, amd, ascend or tpu.",
+                        ));
+                        return true;
                     };
                     filter.vendor.replace(vendor).is_some()
                 }

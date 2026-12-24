@@ -9,6 +9,7 @@ mod local;
 
 mod alerts;
 mod autostart;
+pub mod shortcut;
 mod tray;
 pub use alerts::{Alert, AlertDevice, Condition, Trigger};
 mod devices;
@@ -92,7 +93,11 @@ pub struct Info {
 
 #[derive(Serialize, Deserialize)]
 enum AlertEdit {
-    Set { targets: Vec<String>, armed: bool },
+    Set {
+        targets: Vec<String>,
+        armed: bool,
+        condition: Condition,
+    },
     Remove(String),
 }
 
@@ -101,6 +106,10 @@ enum Request {
     Info,
     Autostart(Option<bool>),
     ShowGui,
+    Shortcuts,
+    RecordShortcut(bool),
+    #[cfg(debug_assertions)]
+    SimulateShortcut(bool),
     Inventory,
     Alerts,
     EditAlert(AlertEdit),
@@ -399,6 +408,18 @@ impl Client {
         )
     }
 
+    pub fn add_alert(
+        &mut self,
+        targets: Vec<String>,
+        condition: Condition,
+    ) -> io::Result<Option<Alert>> {
+        self.edit_alert(AlertEdit::Set {
+            targets,
+            armed: true,
+            condition,
+        })
+    }
+
     pub fn set_alert(&mut self, alias: &str, armed: bool) -> io::Result<Option<Alert>> {
         self.set_fixed_alert(vec![alias.to_owned()], armed)
     }
@@ -408,7 +429,11 @@ impl Client {
         targets: Vec<String>,
         armed: bool,
     ) -> io::Result<Option<Alert>> {
-        self.edit_alert(AlertEdit::Set { targets, armed })
+        self.edit_alert(AlertEdit::Set {
+            targets,
+            armed,
+            condition: Condition::AnyFree,
+        })
     }
 
     pub fn ignore(alias: String, pid: u32) -> io::Result<()> {
@@ -644,6 +669,7 @@ fn serve() -> io::Result<Connection> {
 fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
     let (sources, file, fields) = crate::inventory::open()?;
     let document = live::Document::open(fields)?;
+    shortcut::configure(&document.preferences);
     let executor = async_executor::LocalExecutor::new();
     let live = live::Live::start(sources, file, document);
     let (changes, pending) = async_channel::unbounded();
@@ -683,8 +709,23 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                     })
                     .is_some()
                 };
+                let mut recording = false;
                 while let Ok(request) = receive(&mut conn) {
                     let result = match request {
+                        Request::Shortcuts => {
+                            shortcut::subscribe(conn);
+                            break;
+                        }
+                        Request::RecordShortcut(start) => {
+                            let change = (start != recording).then_some(start);
+                            recording = start;
+                            send(&mut conn, shortcut::recording(change))
+                        }
+                        #[cfg(debug_assertions)]
+                        Request::SimulateShortcut(pressed) => {
+                            shortcut::simulate(pressed);
+                            send(&mut conn, ())
+                        }
                         Request::ShowGui => {
                             send(&mut conn, tray::show().map_err(|e| e.to_string()))
                         }
@@ -762,6 +803,9 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                     if result.is_err() {
                         break;
                     }
+                }
+                if recording {
+                    shortcut::recording(Some(false));
                 }
                 lease(&[]);
                 clients.fetch_sub(1, Ordering::Relaxed);

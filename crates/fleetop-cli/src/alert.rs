@@ -14,9 +14,9 @@ fn help(action: &str) {
             "list --json",
         ),
         "add" => (
-            "Register one alert for a fixed set of visible SSH aliases. Starts monitoring if needed.\nReturns immediately. The first server with a free accelerator in two consecutive live samples wins.\nHiding a server removes it from the set. Hiding the last server cancels the alert.\nRepeating the request returns the same waiting alert. Closing Fleetop clients keeps it active.\nUse fleetop free for current availability or fleetop free --watch for live updates.",
-            "add <ALIAS>...",
-            "add train eval",
+            "Register one alert for a fixed set of visible SSH aliases. Starts monitoring if needed.\nReturns immediately. The first server meeting all conditions in two consecutive live samples wins.\nHiding a server removes it from the set. Hiding the last server cancels the alert.\nRepeating the request returns the same waiting alert. Closing Fleetop clients keeps it active.\nUse fleetop free for current availability or fleetop free --watch for live updates.",
+            "add <ALIAS>... [OPTIONS]\n\nConditions (all must match):\n  --vendor NAME     nvidia, amd, ascend or tpu\n  --model TEXT      Model substring, ignoring case\n  --min-count N     Minimum free devices on one server from one vendor (positive integer, default 1)\n  --min-memory SIZE Minimum remaining per device (positive integer in MiB or GiB; 1 GiB = 1024 MiB). Unknown capacity cannot qualify with this option.",
+            "add train eval --vendor nvidia --model H100 --min-count 4 --min-memory 64GiB",
         ),
         "remove" => (
             "Cancel a waiting alert or delete a triggered record. Use the full ID from alert list.\nDoes not start monitoring.",
@@ -55,7 +55,7 @@ fn show(alert: &Alert) {
         "{state}  {}  {}  {}",
         clean(&alert.id),
         clean(&alert.targets.join(", ")),
-        alert.condition.label()
+        clean(&alert.condition.label())
     ));
     if let Some(trigger) = &alert.triggered {
         output::line(format!(
@@ -70,12 +70,28 @@ fn show(alert: &Alert) {
 pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> ExitCode {
     let mut values = Vec::new();
     let mut literal = false;
-    for arg in args {
+    let mut args = args.into_iter().peekable();
+    let mut filter = fleetop_core::filter::Filter::default();
+    while let Some(arg) = args.next() {
         if !literal && arg == "--" {
             literal = true;
         } else if literal || !arg.starts_with('-') {
             values.push(arg);
-        } else if !options.flag(&arg) {
+        } else if !options.flag(&arg)
+            && !(values.first().is_some_and(|action| action == "add")
+                && matches!(
+                    arg.as_str(),
+                    "--vendor" | "--model" | "--min-count" | "--min-memory"
+                )
+                && crate::filters::flag(
+                    "free",
+                    &arg,
+                    &mut args,
+                    &mut Default::default(),
+                    &mut filter,
+                    &mut errors,
+                ))
+        {
             errors.push(Error::input(format!("Unexpected option: {arg}")));
         }
     }
@@ -153,9 +169,12 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     }
     match (action, value) {
         ("add", Some(_)) => {
-            let alert = match Client::start()
-                .and_then(|mut client| client.set_fixed_alert(values[1..].to_vec(), true))
-            {
+            let alert = match Client::start().and_then(|mut client| {
+                client.add_alert(
+                    values[1..].to_vec(),
+                    fleetop_core::daemon::Condition::from_filter(filter),
+                )
+            }) {
                 Ok(Some(alert)) => alert,
                 Ok(None) => return failure(io::Error::other("Missing alert record.")),
                 Err(e) => return failure(e),
