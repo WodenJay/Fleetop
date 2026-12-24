@@ -1,16 +1,16 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|background|autostart|peek|tile|drag|search|notes|draft|select runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario tray|background|autostart|peek|tile|drag|search|notes|draft|select|accelerators runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','background','autostart','peek','tile','drag','search','notes','draft','select')][string]$Scenario
+    [ValidateSet('tray','background','autostart','peek','tile','drag','search','notes','draft','select','accelerators')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
-$target = Join-Path $repo 'target'
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
 if ($LASTEXITCODE) { throw 'Fleetop build failed' }
 
-$root = "$target\ui-smoke\$Mode-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff'))"
+$root = "$repo\target\ui-smoke\$Mode-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff'))"
 New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
 Write-Output $root
 $aliases = 1..12 | ForEach-Object { 'lab-{0:00}' -f $_ }
@@ -36,6 +36,49 @@ for ($n = 1; $n -le 11; $n++) {
     }
     $frame + '@fleetop:gpu-status 0' + '@fleetop:process' + $rows + '@fleetop:end' |
         Set-Content "$root\$($aliases[$n-1]).sample" -Encoding ASCII
+}
+
+if ($Scenario -eq 'accelerators') {
+    @'
+@fleetop:gpu
+0,H100,0,0,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:source amd
+0,MI300X,37,12288,196608
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 42 -
+job 0 43 8192
+ps 42 lee 50 120
+ps 43 sam 10 240
+@fleetop:source ascend
+0:0,910B,83,32768,65536
+0:1,910B,0,-,65536
+@fleetop:gpu-status 0
+@fleetop:conditions
+0:0,62,230,-,-,-,-
+@fleetop:process
+job 0:0 42 -
+@fleetop:source tpu
+/dev/accel0,TPU v4,-,-,-
+/dev/accel1,TPU v4,0,-,32768
+@fleetop:gpu-status 0
+@fleetop:process
+gpu /dev/accel0
+@fleetop:end
+'@ | Set-Content "$root\lab-01.sample" -Encoding ASCII
+    @'
+@fleetop:gpu
+@fleetop:gpu-status 1
+@fleetop:source amd
+0,MI250X,0,0,65536
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:end
+'@ | Set-Content "$root\lab-02.sample" -Encoding ASCII
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -167,6 +210,35 @@ function Test-Interaction($process) {
     Save-Window $process 1100 "$shots\before.png"
     $before = Get-Bounds $window
     switch ($Scenario) {
+        'accelerators' {
+            Click 78 199
+            [void](Move-Pointer 500 400)
+            Capture detail
+            $point = ([int](($before[1]+400*$dpi)) -shl 16) + [int]($before[0]+500*$dpi)
+            Send-Input $window 0x20a (-1200 -shl 16) $point
+            Capture processes
+            Send-Input $window 0x100 27 1
+            Send-Input $window 0x101 27 1
+            Save-Window $process 440 "$shots\narrow.png"
+            $process.StandardInput.WriteLine('middle-down')
+            Start-Sleep -Milliseconds 600
+            $peek = [Shot]::OtherVisibleWindow($process.Id, $window)
+            if ($peek -eq [IntPtr]::Zero) { throw 'Peek window missing' }
+            Wait-Frames $peek 650
+            Save-Frame $peek "$shots\peek.png"
+            $process.StandardInput.WriteLine('middle-up')
+            Wait-Frames $peek 650
+            $process.StandardInput.WriteLine('left-up')
+            Start-Sleep -Milliseconds 600
+            $process.Refresh()
+            $window = $process.MainWindowHandle
+            Save-Window $process 1100 "$shots\restored.png"
+            Click 932 24
+            Capture tile
+            if ((Get-Bounds $window)[3] -ge $before[3]) { throw 'Tile did not shrink' }
+            Save-Window $process 440 "$shots\tile-narrow.png"
+            return
+        }
         'background' {
             Capture opened
             Assert-OneActivationRequest $window 'opening from the background'
@@ -374,7 +446,7 @@ function Test-Interaction($process) {
 }
 
 $start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", '--ui-smoke')
-$usesTray = $Scenario -in 'tray','background','autostart','peek'
+$usesTray = $Scenario -in 'tray','background','autostart','peek','accelerators'
 if ($usesTray) { $start.Arguments += ' --tray' }
 if ($Scenario -eq 'autostart') { $start.Arguments += ' --autostart' }
 $start.UseShellExecute = $false

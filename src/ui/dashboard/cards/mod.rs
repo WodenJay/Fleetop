@@ -68,7 +68,12 @@ impl Cards {
         window: &mut Window,
         cx: &mut Context<Fleetop>,
     ) -> AnyElement {
-        if self.eager || focus.contains_focused(window, cx) {
+        // Vendor groups and partial failures have independent wrapping rows.
+        if self.eager
+            || host.vendor_labels()
+            || !host.vendor_errors.is_empty()
+            || focus.contains_focused(window, cx)
+        {
             card(host, self.width, Placement::Natural, app, cx).into_any_element()
         } else {
             self.slot(host, app, window, cx)
@@ -188,6 +193,65 @@ impl Cards {
             .child(slot.absolute().inset_0());
         sizing(frame, count, width).into_any_element()
     }
+}
+
+fn groups(
+    host: &Snapshot,
+    app: &Fleetop,
+    render: impl Fn(crate::ui::motion::GpuDisplay) -> AnyElement,
+    overview: bool,
+) -> Div {
+    let mut totals = crate::app::Totals::default();
+    totals.observe_devices(host);
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(dp(if overview { 3. } else { 10. }))
+        .children(totals.vendors.into_iter().map(|(vendor, c)| {
+            let label = if host.live() {
+                c.summary(vendor)
+            } else {
+                format!("{} ×{} · stale", vendor.label(), c.devices)
+            };
+            let items = app
+                .motion
+                .gpus(host)
+                .filter(|g| g.frame.id.vendor == vendor)
+                .map(&render);
+            let devices = if overview {
+                div()
+                    .grid()
+                    .grid_cols(overview::GPU_COLUMNS)
+                    .children(items)
+            } else {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(dp(6.))
+                    .children(items.map(|item| {
+                        div()
+                            .flex_grow(1.)
+                            .min_w_0()
+                            .flex_basis(dp(110.))
+                            .child(item)
+                    }))
+            };
+            div()
+                .flex_grow(1.)
+                .min_w_0()
+                .flex_basis(if overview {
+                    relative(1.)
+                } else {
+                    dp(230.).into()
+                })
+                .child(
+                    div()
+                        .text_size(dp(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label),
+                )
+                .child(devices)
+        }))
 }
 
 pub(super) fn floating(

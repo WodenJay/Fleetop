@@ -4,7 +4,10 @@ pub fn columns(devices: usize, container_width: f32) -> usize {
     match devices {
         4 | 8 if container_width <= 520. => 2,
         8 if container_width <= 930. => 4,
-        n => n.max(1),
+        // Leave room for the index and percentage even on nonstandard chip counts.
+        n => n
+            .max(1)
+            .min((((container_width - 20.) / 84.) as usize).max(2)),
     }
 }
 
@@ -166,6 +169,8 @@ mod tests {
 
     #[test]
     fn columns_follow_the_card_container_not_the_window() {
+        assert_eq!(columns(12, 1036.), 12);
+        assert_eq!(columns(12, 392.), 4);
         assert_eq!(columns(8, 931.), 8);
         assert_eq!(columns(8, 930.), 4);
         assert_eq!(columns(8, 521.), 4);

@@ -220,8 +220,8 @@ impl Fleetop {
             } else {
                 IconName::ChevronDown
             };
-            let crate::app::Totals { devices, free, .. } =
-                crate::app::totals(hosts.iter().copied());
+            let totals = crate::app::totals(hosts.iter().copied());
+            let crate::app::Counts { devices, free, .. } = totals.nvidia();
             let header = row()
                 .id(("section", index))
                 .gap(dp(8.))
@@ -256,7 +256,10 @@ impl Fleetop {
                         .text_size(dp(10.5))
                         .child(hosts.len().to_string()),
                 )
-                .when(devices > 0, |header| {
+                .when(!totals.nvidia_only() && width >= 500., |header| {
+                    header.child(totals.vendor_summary(width < 850.))
+                })
+                .when(totals.nvidia_only() && devices > 0, |header| {
                     header.child(
                         div()
                             .font_family(super::MONO)

@@ -42,7 +42,9 @@ impl<'a> GpuDisplay<'a> {
         let owners = gpu.allocations.as_deref().unwrap_or_default();
         let fallback = owners.is_empty().then_some(match occupancy {
             Occupancy::Free => "Idle",
+            Occupancy::Taken if host.vendor_labels() => "Busy",
             Occupancy::Taken => "Unknown",
+            Occupancy::Unknown if host.vendor_labels() => "Unknown",
             Occupancy::Unknown => "—",
         });
         Self {

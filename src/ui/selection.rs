@@ -22,7 +22,7 @@ pub(crate) struct Selection {
     aliases: HashSet<String>,
     /// The last card toggled, where a Shift range starts.
     anchor: Option<String>,
-    /// Whether the last copy found idle GPUs, shown briefly in the bar.
+    /// Whether the last copy found free devices, shown briefly in the bar.
     copied: Option<(bool, Instant)>,
 }
 
@@ -124,6 +124,10 @@ impl Fleetop {
             .copied
             .filter(|(_, at)| at.elapsed() < FLASH)
             .map(|(found, _)| found);
+        let qualified = self
+            .sessions
+            .hosts()
+            .any(|h| self.selection.contains(&h.alias) && h.vendor_labels());
         let bar = row()
             .id("selection-bar")
             .occlude()
@@ -144,14 +148,25 @@ impl Fleetop {
             .child(
                 Button::new("copy-available-gpus")
                     .small()
-                    .label("Copy available GPUs")
+                    .label(if qualified {
+                        "Copy free devices"
+                    } else {
+                        "Copy available GPUs"
+                    })
                     .on_click(cx.listener(|app, _, _, cx| app.copy_available_gpus(cx))),
             )
             .when_some(copied, |bar, found| {
                 let (color, message) = if found {
                     (p.online, "Copied")
                 } else {
-                    (p.muted, "No available GPUs")
+                    (
+                        p.muted,
+                        if qualified {
+                            "None free"
+                        } else {
+                            "No available GPUs"
+                        },
+                    )
                 };
                 bar.child(
                     div()
@@ -183,22 +198,42 @@ impl Fleetop {
     }
 }
 
-/// Clipboard text listing the idle GPUs of `hosts`, or `None` when none is idle.
+/// Qualify every device in a mixed list, including those on NVIDIA-only hosts.
 fn available_gpus<'a>(hosts: impl IntoIterator<Item = &'a Snapshot>) -> Option<String> {
+    let hosts: Vec<_> = hosts
+        .into_iter()
+        .filter(|h| h.live() && h.gpus.iter().any(|g| g.idle()))
+        .collect();
+    let qualified = hosts.iter().any(|h| h.vendor_labels());
     let parts: Vec<_> = hosts
         .into_iter()
-        .filter(|host| host.live())
-        .filter_map(|host| {
+        .map(|host| {
             let idle: Vec<_> = host
                 .gpus
                 .iter()
                 .filter(|gpu| gpu.idle())
-                .map(|gpu| gpu.index.to_string())
+                .map(|gpu| {
+                    if qualified {
+                        gpu.id.vendor.device_label(&gpu.index)
+                    } else {
+                        gpu.index.clone()
+                    }
+                })
                 .collect();
-            (!idle.is_empty()).then(|| format!("{}: GPU{}", host.alias, idle.join(" ")))
+            if qualified {
+                format!("{}: {}", host.alias, idle.join(", "))
+            } else {
+                format!("{}: GPU{}", host.alias, idle.join(" "))
+            }
         })
         .collect();
-    (!parts.is_empty()).then(|| format!("Available GPU: {}", parts.join(", ")))
+    (!parts.is_empty()).then(|| {
+        if qualified {
+            format!("Available accelerators: {}", parts.join("; "))
+        } else {
+            format!("Available GPU: {}", parts.join(", "))
+        }
+    })
 }
 
 #[cfg(test)]
@@ -237,6 +272,36 @@ mod tests {
         selection.toggle("c");
         selection.extend(&["a", "b", "d", "e"], "e");
         assert_eq!(picked(&selection), [false, true, false, true, true, true]);
+    }
+
+    #[test]
+    fn qualifies_free_devices_even_when_a_second_vendor_has_no_free_devices() {
+        let mixed = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0,H100,0,0,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:source amd
+0,MI300X,0,0,192000
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:source ascend
+0:1,910B,0,-,-
+@fleetop:gpu-status 0
+@fleetop:source tpu
+0,v4,-,-,-
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:end
+",
+        );
+        assert_eq!(
+            available_gpus([&mixed, &host("lab", &[true])]).as_deref(),
+            Some("Available accelerators: train: NVIDIA 0, AMD 0, TPU 0; lab: NVIDIA 0")
+        );
     }
 
     #[test]

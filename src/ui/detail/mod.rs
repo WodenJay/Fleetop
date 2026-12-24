@@ -98,15 +98,18 @@ impl Fleetop {
             .when(name != host.alias, |r| {
                 r.child(div().font_family(MONO).child(host.alias.clone()))
             })
-            .when_some(host.gpus.first(), |r, gpu| {
-                r.child(
-                    div()
-                        .rounded_full()
-                        .bg(rgb(p.highlight))
-                        .px(dp(9.))
-                        .child(format!("{}  × {}", gpu.model, host.gpus.len())),
-                )
-            })
+            .when_some(
+                host.gpus.first().filter(|_| !host.vendor_labels()),
+                |r, gpu| {
+                    r.child(
+                        div()
+                            .rounded_full()
+                            .bg(rgb(p.highlight))
+                            .px(dp(9.))
+                            .child(format!("{}  × {}", gpu.model, host.gpus.len())),
+                    )
+                },
+            )
             .child(section.name.clone())
             .child(div().flex_1())
             .child(super::organize::actions(self, &host.alias, true, cx))
@@ -263,6 +266,7 @@ fn duration(secs: u64) -> String {
         format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
     }
 }
-fn gb(mib: Option<u64>) -> String {
-    mib.map_or_else(|| "—".into(), |n| format!("{:.1} GB", n as f64 / 1024.))
+fn gb(mib: Option<u64>, qualified: bool) -> String {
+    let unit = if qualified { "GiB" } else { "GB" };
+    mib.map_or_else(|| "—".into(), |n| format!("{:.1} {unit}", n as f64 / 1024.))
 }

@@ -3,7 +3,7 @@ use crate::{
     model::Snapshot,
     ui::{
         Colors, MONO, dp,
-        metrics::{memory, percent},
+        metrics::{memory_units, percent},
         motion::{GpuDisplay, Occupancy},
         organize, palette, row, status, status_dot,
     },
@@ -58,12 +58,20 @@ fn reading(view: &GpuDisplay) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     });
-    format!(
-        "GPU {} · {users} · {} · {}",
-        gpu.index,
-        percent(gpu.utilization),
-        memory(&gpu.memory)
-    )
+    let qualified = view.host.vendor_labels();
+    let usage = percent(gpu.utilization);
+    let memory = memory_units(&gpu.memory, qualified);
+    if qualified {
+        let vendor = gpu.id.vendor;
+        format!(
+            "{} · {} · {users} · {} {usage} · {memory}",
+            vendor.device_label(&gpu.index),
+            gpu.model,
+            vendor.activity()
+        )
+    } else {
+        format!("GPU {} · {users} · {usage} · {memory}", gpu.index)
+    }
 }
 
 /// Time since each owner's oldest process on this GPU started. Owners are only
@@ -177,6 +185,7 @@ pub(super) fn card(
     cx: &Context<Fleetop>,
 ) -> Stateful<Div> {
     let p = palette(cx);
+    let qualified = host.vendor_labels();
     let free = host.free_gpus();
     let live = host.live();
     let empty = host.gpus.is_empty();
@@ -203,7 +212,7 @@ pub(super) fn card(
         .child(status_dot(host, p))
         .children(organize::alert_bell(app, &host.alias))
         .child(name)
-        .when(!empty, |r| {
+        .when(!empty && !qualified, |r| {
             r.child(
                 div()
                     .flex_shrink_0()
@@ -222,12 +231,28 @@ pub(super) fn card(
         })
         .child(organize::actions(app, &host.alias, false, cx).ml_auto());
     let body = body();
-    let body = if !empty {
-        body.mx(dp(-4.))
-            .grid()
-            .grid_cols(GPU_COLUMNS)
-            .opacity(if live { 1. } else { 0.4 })
-            .children(app.motion.gpus(host).map(|view| slot(view, host, app, cx)))
+    let body = if !empty && qualified {
+        body.children(status(host, p)).child(
+            super::groups(
+                host,
+                app,
+                |gpu| slot(gpu, host, app, cx).into_any_element(),
+                true,
+            )
+            .opacity(if live { 1. } else { 0.4 }),
+        )
+    } else if !empty {
+        body.when(!host.vendor_errors.is_empty(), |d| {
+            d.children(status(host, p))
+        })
+        .child(
+            div()
+                .mx(dp(-4.))
+                .grid()
+                .grid_cols(GPU_COLUMNS)
+                .opacity(if live { 1. } else { 0.4 })
+                .children(app.motion.gpus(host).map(|view| slot(view, host, app, cx))),
+        )
     } else if host.failure.is_some() {
         body.text_size(dp(11.))
             .text_color(rgb(p.error))
@@ -242,6 +267,30 @@ pub(super) fn card(
 mod tests {
     use super::{duration, runtime};
     use crate::ui::motion::Motion;
+
+    #[test]
+    fn tooltip_distinguishes_idle_from_missing_telemetry() {
+        let host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+@fleetop:source tpu
+0,v4,-,-,-
+1,v4,0,-,32768
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:end
+",
+        );
+        let motion = Motion::default();
+        let lines: Vec<_> = motion.gpus(&host).map(|gpu| super::reading(&gpu)).collect();
+        assert_eq!(
+            lines,
+            [
+                "TPU 0 · v4 · Idle · Duty cycle — · —/— GiB",
+                "TPU 1 · v4 · Unknown · Duty cycle 0% · —/32 GiB"
+            ]
+        );
+    }
 
     #[test]
     fn runtime_follows_the_oldest_process_of_each_owner_on_the_gpu() {

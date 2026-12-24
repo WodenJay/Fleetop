@@ -49,7 +49,7 @@ pub(super) fn page(view: WeakEntity<Fleetop>) -> SettingPage {
         .resettable(false)
         .group(
             SettingGroup::new().item(
-                SettingItem::new("GPU alert sound", field)
+                SettingItem::new("Availability alert sound", field)
                     .layout(Axis::Vertical)
                     .description("Hover to preview. Click to select."),
             ),

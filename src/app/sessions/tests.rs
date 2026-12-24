@@ -110,6 +110,66 @@ fn hidden_sessions_stop_and_stay_stopped_until_restored() {
 }
 
 #[test]
+fn vendor_totals_keep_busy_and_unknown_devices_but_omit_absent_vendors() {
+    use crate::{app::Counts, model::Vendor};
+    let host = crate::monitor::sample_frame(
+        b"@fleetop:gpu
+0,H100,0,0,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:source amd
+0,MI300X,0,-,-
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 42 -
+job 0 43 -
+job 0 44 -
+ps 42 lee 1 30
+ps 43 sam 2 40
+ps 44 lee 0 10
+@fleetop:source tpu
+0,v4,-,-,-
+1,v4,-,-,-
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 1
+@fleetop:end
+",
+    );
+    assert_eq!(
+        totals([&host].into_iter()).vendors,
+        [
+            (
+                Vendor::Nvidia,
+                Counts {
+                    devices: 1,
+                    free: 1,
+                    mine: 0
+                }
+            ),
+            (
+                Vendor::Amd,
+                Counts {
+                    devices: 1,
+                    free: 0,
+                    mine: 1
+                }
+            ),
+            (
+                Vendor::Tpu,
+                Counts {
+                    devices: 2,
+                    free: 1,
+                    mine: 0
+                }
+            ),
+        ]
+        .into()
+    );
+}
+
+#[test]
 fn totals_follow_shared_devices_outages_and_visibility() {
     let mut layout = Layout::default();
     let aliases = ["lab-a100-01".into(), "titan".into()];
@@ -129,9 +189,15 @@ fn totals_follow_shared_devices_outages_and_visibility() {
     sessions.update(&mut layout, &aliases[0], Ok(shared));
     let live = Totals {
         online: 1,
-        devices: 2,
-        free: 0,
-        mine: 2,
+        vendors: [(
+            crate::model::Vendor::Nvidia,
+            crate::app::Counts {
+                devices: 2,
+                free: 0,
+                mine: 2,
+            },
+        )]
+        .into(),
         unreachable: 0,
     };
     assert_eq!(totals(sessions.hosts()), live);
@@ -160,13 +226,20 @@ fn totals_follow_shared_devices_outages_and_visibility() {
     assert_eq!(
         totals(sessions.hosts()),
         Totals {
-            mine: 0,
-            free: 2,
+            vendors: [(
+                crate::model::Vendor::Nvidia,
+                crate::app::Counts {
+                    devices: 2,
+                    free: 2,
+                    mine: 0
+                }
+            )]
+            .into(),
             ..live
         }
     );
     sessions.update(&mut layout, &aliases[0], Err("offline".into()));
-    assert_eq!(totals(sessions.hosts()).free, 0);
+    assert!(totals(sessions.hosts()).vendors.is_empty());
     layout.hidden.insert(aliases[0].clone());
     sessions.sync(&aliases, &mut layout, |_| ());
     assert_eq!(totals(sessions.hosts()), Totals::default());

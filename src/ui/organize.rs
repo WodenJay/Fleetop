@@ -105,6 +105,11 @@ pub(super) fn menu(
             return menu;
         };
         let armed = entity.read(cx).sessions.alert_armed(&alias);
+        let qualified = entity
+            .read(cx)
+            .sessions
+            .hosts()
+            .any(|host| host.alias == alias && host.vendor_labels());
         if armed {
             let host = alias.clone();
             cx.observe(&entity, move |_, app, cx| {
@@ -138,10 +143,11 @@ pub(super) fn menu(
             .item(action("Copy SSH command", Change::Copy))
             .item(action("Open terminal", Change::Terminal))
             .item(action(
-                if armed {
-                    "Cancel GPU alert"
-                } else {
-                    "Notify when a GPU frees"
+                match (qualified, armed) {
+                    (true, true) => "Cancel availability alert",
+                    (true, false) => "Notify when a device frees",
+                    (false, true) => "Cancel GPU alert",
+                    (false, false) => "Notify when a GPU frees",
                 },
                 Change::Alert(!armed),
             ))

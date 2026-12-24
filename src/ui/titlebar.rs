@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use super::{Colors, MONO, dot, dp, palette, row};
 use crate::{
-    app::{Fleetop, Totals},
+    app::{Counts, Fleetop, Totals},
     settings::Mode,
 };
 
@@ -34,6 +34,27 @@ pub(super) static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
         include_bytes!("../../docs/assets/icon-72.png").to_vec(),
     ))
 });
+
+impl Totals {
+    pub(super) fn vendor_summary(&self, narrow: bool) -> Div {
+        let columns = if narrow {
+            self.vendors.len().min(2)
+        } else {
+            self.vendors.len()
+        };
+        div()
+            .grid()
+            .grid_cols(columns as u16)
+            .gap_x(dp(8.))
+            .text_size(dp(10.5))
+            .line_height(dp(12.))
+            .children(
+                self.vendors.iter().map(|(vendor, counts)| {
+                    div().whitespace_nowrap().child(counts.summary(*vendor))
+                }),
+            )
+    }
+}
 
 impl Fleetop {
     fn mode_switch(&self, labels: bool, cx: &Context<Self>) -> Div {
@@ -118,7 +139,12 @@ impl Fleetop {
         }
     }
 
-    pub(super) fn tile_summary(&self, tile: f32, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn tile_summary(
+        &self,
+        tile: f32,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let counts = crate::app::totals(self.sessions.hosts());
         row()
             .id("tile-summary")
@@ -129,10 +155,14 @@ impl Fleetop {
             .opacity(tile)
             .text_size(dp(11.))
             .text_color(rgb(palette(cx).muted))
-            .child(format!(
-                "{}/{} free · {} yours",
-                counts.free, counts.devices, counts.mine
-            ))
+            .map(|row| {
+                if counts.nvidia_only() {
+                    let c = counts.nvidia();
+                    row.child(format!("{}/{} free · {} yours", c.free, c.devices, c.mine))
+                } else {
+                    row.child(counts.vendor_summary(width < 650.))
+                }
+            })
             .child(div().flex_1())
             .on_hover(cx.listener(|app, hovered, _, cx| {
                 app.motion.restore_hover = *hovered;
@@ -347,7 +377,7 @@ impl Fleetop {
             .gap(dp(if width > 550. { 16. } else { 4. }))
             .whitespace_nowrap()
             .child(brand)
-            .when(inline, |bar| bar.child(Self::summary(totals, width, p)))
+            .when(inline, |bar| bar.child(Self::summary(&totals, width, p)))
             .child(div().flex_1())
             .child(controls);
         let bar = if self.staged(window) {
@@ -371,21 +401,31 @@ impl Fleetop {
                 .into_any_element()
         };
         div().flex_shrink_0().child(bar).when(!inline, |view| {
-            view.child(Self::summary(totals, width, p).justify_center().h(dp(30.)))
+            view.child(Self::summary(&totals, width, p).justify_center().h(dp(30.)))
         })
     }
 
-    fn summary(
-        Totals {
-            online,
+    fn summary(totals: &Totals, width: f32, p: Colors) -> Div {
+        let (online, unreachable) = (totals.online, totals.unreachable);
+        if !totals.nvidia_only() {
+            return row()
+                .gap(dp(10.))
+                .text_color(rgb(p.secondary))
+                .text_size(dp(11.))
+                .when(width >= 500., |r| {
+                    r.child(if width < 850. {
+                        format!("{online} online\n{unreachable} unreachable")
+                    } else {
+                        format!("{online} online · {unreachable} unreachable")
+                    })
+                })
+                .child(totals.vendor_summary(width < 850.));
+        }
+        let Counts {
             devices,
             free,
             mine,
-            unreachable,
-        }: Totals,
-        width: f32,
-        p: Colors,
-    ) -> Div {
+        } = totals.nvidia();
         let compact = width <= 600.;
         let tight = width < 420.;
         row()
