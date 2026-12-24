@@ -45,6 +45,13 @@ fn mixed_devices_keep_measured_totals_and_only_attribute_known_active_usage() {
         "command_hash":[114,13,76,215,134,21,14,107,53,34,21,247,149,168,111,32,229,205,207,59,129,86,9,149,98,177,209,36,228,113,193,176]
     }]}}"#);
     fleet.frame("train", MIXED);
+    let free = fleet.json(&["free"], 0);
+    assert_eq!(
+        free["data"]["servers"],
+        json!([
+            {"alias":"train", "vendors":{"amd":["0"], "tpu":["0"]}}
+        ])
+    );
     let result = fleet.json(&["devices"], 0);
     let rows = result["data"]["devices"].as_array().unwrap();
     assert_eq!(rows.len(), 4);

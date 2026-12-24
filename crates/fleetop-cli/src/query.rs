@@ -5,7 +5,7 @@ use crate::{
 };
 use fleetop_core::{
     daemon::{Client, Server, State, Status, StatusOptions},
-    model::Occupancy,
+    model::{Measurement, Occupancy},
 };
 use std::{process::ExitCode, time::Duration};
 
@@ -21,6 +21,10 @@ Options:
   --fresh           Wait for a completed sample after this request
   --timeout SEC     Maximum wait across servers, positive seconds (default: 15)
                     Both options apply to the first round of a watch.
+  --group NAME      Select an original group (including Hosts). Repeat for a
+                    union. Cannot be combined with aliases.
+  --pinned          Limit results to members of the Pin group
+  --by-group        Add online, unreachable and device counts by original group
   --by-user         Add server, device and process counts and attributable
                     memory per active login across the selected servers
   --require-match   Exit with code 5 instead of 0 when no servers match
@@ -38,6 +42,7 @@ amounts. An em dash means no reliable amount is available.
 Examples:
   fleetop status
   fleetop status train eval --by-user --json
+  fleetop status --group Lab --pinned --by-group
   fleetop status --watch --interval 0.5 --count 10";
 
 pub fn run(
@@ -47,8 +52,7 @@ pub fn run(
     mut errors: Vec<Error>,
 ) -> ExitCode {
     let mut aliases = vec![];
-    let mut require_match = false;
-    let mut by_user = false;
+    let mut flags = ReportFlags::default();
     let mut watch = watch::Watch::default();
     let mut query = StatusOptions::default();
     let mut ps = crate::ps::Flags::default();
@@ -59,7 +63,7 @@ pub fn run(
             _ if watch.flag(&arg, &mut args, &mut errors) => (),
             _ if options.flag(&arg) => (),
             _ if command == "ps" && ps.flag(&arg, &mut args, &mut errors) => (),
-            "--require-match" => require_match = true,
+            "--require-match" => flags.require_match = true,
             "--fresh" => query.fresh = true,
             "--timeout" => {
                 let value = args
@@ -80,15 +84,17 @@ pub fn run(
                     ));
                 }
             }
-            "--by-user" if command == "status" => by_user = true,
-            "--pinned" if matches!(command, "devices" | "ps") => query.pinned = true,
-            "--group" if matches!(command, "devices" | "ps") => {
-                if let Some(name) = args.next_if(|s| !s.starts_with('-') && !s.trim().is_empty()) {
-                    query.groups.push(name);
-                } else {
-                    errors.push(Error::input("--group needs a group name."));
-                }
-            }
+            "--by-user" if command == "status" => flags.by_user = true,
+            "--by-group" if command == "status" => flags.by_group = true,
+            "--share" if command == "free" => flags.share = true,
+            "--pinned" => query.scope.pinned = true,
+            "--group" => match args
+                .next_if(|s| !s.starts_with('-'))
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(name) => query.scope.groups.push(name),
+                None => errors.push(Error::input("--group needs a non-empty value.")),
+            },
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))
             }
@@ -96,15 +102,20 @@ pub fn run(
         }
     }
     watch.validate(&mut errors);
-    if !aliases.is_empty() && !query.groups.is_empty() {
+    if flags.share && options.json {
+        errors.push(Error::input("Do not combine --share with --json."));
+    }
+    if !aliases.is_empty() && !query.scope.groups.is_empty() {
         errors.push(Error::input("Do not combine --group with SSH aliases."));
     }
-    if let Some(code) = options.validate_scope(command, &aliases, &query.groups, &mut errors) {
+    if let Some(code) = options.validate_scope(command, &aliases, &query.scope.groups, &mut errors)
+    {
         return code;
     }
     if options.help {
         let help = match command {
             "devices" => crate::devices::HELP,
+            "free" => crate::free::HELP,
             "ps" => crate::ps::HELP,
             _ => HELP,
         };
@@ -116,13 +127,13 @@ pub fn run(
     }
     let display = |status: &Status| {
         if command == "ps" {
-            ps.report(&options, status, require_match)
+            ps.report(&options, status, flags.require_match)
         } else {
-            report(command, &options, status, require_match, by_user)
+            report(command, &options, status, &flags, &aliases)
         }
     };
     let result = if watch.enabled {
-        watch.run(aliases, query, options.json, display)
+        watch.run(aliases.clone(), query, options.json, display)
     } else {
         Client::start()
             .and_then(|mut c| c.status_with(&aliases, query))
@@ -144,13 +155,27 @@ pub fn run(
     }
 }
 
+#[derive(Default)]
+struct ReportFlags {
+    require_match: bool,
+    by_user: bool,
+    by_group: bool,
+    share: bool,
+}
+
 fn report(
     command: &str,
     options: &Options,
     status: &Status,
-    require_match: bool,
-    by_user: bool,
+    flags: &ReportFlags,
+    aliases: &[String],
 ) -> ExitCode {
+    let ReportFlags {
+        require_match,
+        by_user,
+        by_group,
+        share,
+    } = *flags;
     let mut errors = vec![];
     let mut usable = false;
     for row in &status.servers {
@@ -160,11 +185,22 @@ fn report(
         } else {
             &row.diagnostics
         };
+        let failures = diagnostics.iter().filter(|d| {
+            d.code.is_failure()
+                && (command != "free"
+                    || matches!(
+                        d.measurement,
+                        Measurement::Inventory | Measurement::Processes
+                    ))
+        });
         usable |= row.error.is_none()
-            && (command != "devices"
-                || !row.devices.is_empty()
-                || !diagnostics.iter().any(|d| d.code.is_failure()));
-        for diagnostic in diagnostics.iter().filter(|d| d.code.is_failure()) {
+            && (command == "status"
+                || failures.clone().next().is_none()
+                || row
+                    .devices
+                    .iter()
+                    .any(|d| command != "free" || d.occupancy != Occupancy::Unknown));
+        for diagnostic in failures {
             errors.push(Error {
                 code: "vendor_error",
                 alias: Some(row.alias.clone()),
@@ -173,7 +209,9 @@ fn report(
             });
         }
     }
+    let free = (command == "free").then(|| status.free_devices());
     let empty = match command {
+        "free" => free.as_ref().is_none_or(Vec::is_empty),
         "devices" => status.servers.iter().all(|s| s.devices.is_empty()),
         _ => status.servers.is_empty(),
     };
@@ -184,18 +222,32 @@ fn report(
     } else {
         ("partial", 3)
     };
-    if command == "devices" {
+    if let Some(mut servers) = free {
+        if !aliases.is_empty() {
+            servers.sort_by_key(|s| aliases.iter().position(|alias| alias == s.alias));
+        }
+        crate::free::report(options, &servers, share, outcome, &errors);
+    } else if command == "devices" {
         crate::devices::report(options, status, outcome, &errors);
     } else if options.json {
+        let mut data = serde_json::json!({"servers": status.servers, "summary": status.summary});
         if by_user {
-            let data = serde_json::json!({"servers": status.servers, "summary": status.summary, "users":status.users});
-            output::report("status", outcome, data, &errors);
-        } else {
-            let data = serde_json::json!({"servers": status.servers, "summary": status.summary});
-            output::report("status", outcome, data, &errors);
+            data["users"] = serde_json::json!(status.users);
         }
+        if by_group {
+            data["groups"] = serde_json::json!(status.groups);
+        }
+        output::report("status", outcome, data, &errors);
     } else {
         render(options, status);
+        if by_group {
+            for (name, counts) in &status.groups {
+                render_summary(
+                    &format!("{}: ", name.replace(char::is_control, " ")),
+                    counts,
+                );
+            }
+        }
         if by_user {
             render_users(options, status);
         }
@@ -309,9 +361,12 @@ fn render(options: &Options, status: &Status) {
         ],
         rows.iter().map(|r| r.each_ref().map(Option::as_deref)),
     );
-    let summary = &status.summary;
+    render_summary("", &status.summary);
+}
+
+fn render_summary(prefix: &str, summary: &fleetop_core::summary::Totals) {
     output::line(format_args!(
-        "{} online, {} unreachable",
+        "{prefix}{} online, {} unreachable",
         summary.online, summary.unreachable
     ));
     for (vendor, counts) in &summary.vendors {

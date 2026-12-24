@@ -2,13 +2,13 @@ use super::{Alert, Info, alerts};
 use crate::{
     model::{Diagnostic, Measurement, Memory, Occupancy, Snapshot, Vendor},
     monitor,
-    settings::{Organization, SettingsFile},
-    summary::{self, Totals},
+    settings::{GroupScope, Organization, SettingsFile},
+    summary::Totals,
 };
 use async_executor::LocalExecutor;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io,
     sync::{Arc, Condvar, Mutex, mpsc},
     time::{Duration, Instant},
@@ -17,8 +17,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StatusOptions {
-    pub groups: Vec<String>,
-    pub pinned: bool,
+    pub scope: GroupScope,
     pub fresh: bool,
     pub timeout: Duration,
     pub jobs: Jobs,
@@ -27,8 +26,7 @@ pub struct StatusOptions {
 impl Default for StatusOptions {
     fn default() -> Self {
         Self {
-            groups: Vec::new(),
-            pinned: false,
+            scope: GroupScope::default(),
             fresh: false,
             timeout: Duration::from_secs(15),
             jobs: Jobs::None,
@@ -113,7 +111,8 @@ pub struct Status {
     pub servers: Vec<Server>,
     pub(super) device_data: std::collections::BTreeMap<String, super::devices::DeviceData>,
     pub summary: Totals,
-    pub users: std::collections::BTreeMap<String, crate::users::Usage>,
+    pub users: BTreeMap<String, crate::users::Usage>,
+    pub groups: BTreeMap<String, Totals>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -798,12 +797,7 @@ impl StatusOptions {
             !layout.hidden.contains(alias)
         } else {
             aliases.iter().any(|a| a == alias)
-        }) && (!self.pinned || layout.pinned(alias))
-            && (self.groups.is_empty()
-                || self
-                    .groups
-                    .iter()
-                    .any(|g| g == layout.original_group(alias)))
+        }) && self.scope.matches(layout, alias)
     }
 }
 
@@ -871,10 +865,16 @@ impl Readings {
         let hosts = self.selected(aliases, options);
         let now = OffsetDateTime::now_utc();
         let current = |h: &Snapshot| eligible(h, now, requested);
-        let summary = summary::totals_at(
-            hosts.clone().filter(|h| h.failure.is_some() || current(h)),
-            now,
-        );
+        let mut summary = Totals::default();
+        let mut groups = BTreeMap::<String, Totals>::new();
+        for host in hosts.clone() {
+            let group = self.document.settings.organization.original_group(&host.alias);
+            let totals = groups.entry(group.to_owned()).or_default();
+            if host.failure.is_some() || current(host) {
+                summary.observe_at(host, now);
+                totals.observe_at(host, now);
+            }
+        }
         let users = crate::users::summarize(hosts.clone().filter(|h| current(h)));
         let device_data = hosts
             .clone()
@@ -891,6 +891,7 @@ impl Readings {
                 device_data,
                 summary,
                 users,
+                groups,
             },
         )
     }

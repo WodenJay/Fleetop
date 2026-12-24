@@ -25,6 +25,56 @@ fn inventory(root: &std::path::Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn offline_edits_validate_the_whole_batch_and_preserve_original_slots() {
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/config"), "Host a b c").unwrap();
+    fs::create_dir(home.join("Fleetop")).unwrap();
+    let layout = home.join("Fleetop/layout.json");
+    fs::write(
+        &layout,
+        r#"{"groups":[{"name":"Lab","aliases":["c","a","b"]}],"theme":"dark"}"#,
+    )
+    .unwrap();
+    let query = |args: &[&str], code| {
+        let out = inventory(home, args);
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["data"].clone()
+    };
+    let bad = inventory(home, &["pin", "a", "x", "y"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let stderr = String::from_utf8(bad.stderr).unwrap();
+    assert!(stderr.contains("alias: x") && stderr.contains("alias: y"));
+    assert_eq!(
+        query(&["hosts", "--pinned", "--json"], 0),
+        serde_json::json!([])
+    );
+    query(&["rename", "a", "Training", "--json"], 0);
+    query(&["pin", "a", "b", "--json"], 0);
+    let rows = query(&["hosts", "--group", "Lab", "--pinned", "--json"], 0);
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["display_name"], "Training");
+    query(&["unpin", "a", "b", "--json"], 0);
+    query(&["rename", "a", "--clear", "--json"], 0);
+    let rows = query(&["hosts", "--json"], 0);
+    assert_eq!(rows[0]["display_name"], "a");
+    assert_eq!(rows[0]["pinned"], false);
+    let settings: serde_json::Value = serde_json::from_slice(&fs::read(layout).unwrap()).unwrap();
+    assert_eq!(
+        settings["groups"][0]["aliases"],
+        serde_json::json!(["c", "a", "b"])
+    );
+    assert_eq!(settings["theme"], "dark");
+    assert!(
+        fleetop_core::daemon::Client::connect_isolated(home)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn hosts_reads_current_configuration_without_ssh_or_a_display() {
     use serde_json::{Value, json};
     use std::fs;
