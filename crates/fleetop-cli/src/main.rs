@@ -138,37 +138,10 @@ fn main() -> ExitCode {
     let mut args = vec![];
     for arg in std::env::args_os().skip(1) {
         match arg.into_string() {
-            Ok(arg)
-                if matches!(
-                    command.as_deref(),
-                    Some(
-                        "hosts"
-                            | "group"
-                            | "daemon"
-                            | "update"
-                            | "status"
-                            | "inspect"
-                            | "devices"
-                            | "free"
-                            | "ps"
-                            | "alert"
-                            | "note"
-                            | "ignore"
-                            | "unignore"
-                            | "hide"
-                            | "unhide"
-                            | "reconnect"
-                            | "rename"
-                            | "pin"
-                            | "unpin"
-                    )
-                ) =>
-            {
-                args.push(arg)
-            }
+            Ok(arg) if command.is_some() => args.push(arg),
             Ok(arg) if options.flag(&arg) => (),
             Ok(arg) if matches!(arg.as_str(), "-V" | "--version") => version = true,
-            Ok(arg) if command.is_none() && !arg.starts_with('-') => command = Some(arg),
+            Ok(arg) if !arg.starts_with('-') => command = Some(arg),
             Ok(arg) => errors.push(Error::input(format!("Unexpected argument: {arg}"))),
             Err(arg) => errors.push(Error::input(format!("Invalid argument: {arg:?}"))),
         }
@@ -195,6 +168,11 @@ fn main() -> ExitCode {
         "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),
         "" | "help" | "gui" => (),
         _ => errors.push(Error::input(format!("Unknown command: {command}"))),
+    }
+    for arg in args {
+        if !options.flag(&arg) {
+            errors.push(Error::input(format!("Unexpected argument: {arg}")));
+        }
     }
     if !errors.is_empty() {
         return output::failure(command, options.json, 2, &errors);
