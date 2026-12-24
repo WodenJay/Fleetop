@@ -16,6 +16,7 @@ use std::{
 pub struct Status {
     pub servers: Vec<Server>,
     pub summary: Totals,
+    pub users: std::collections::BTreeMap<String, crate::users::Usage>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -226,7 +227,15 @@ impl Live {
             .unwrap();
         let hosts = readings.hosts.iter().filter(selected);
         let summary = summary::totals(hosts.clone());
+        let users = crate::users::summarize(hosts.clone());
         let servers = hosts.map(Server::from).collect();
-        (readings.revision, Status { servers, summary })
+        (
+            readings.revision,
+            Status {
+                servers,
+                summary,
+                users,
+            },
+        )
     }
 }
