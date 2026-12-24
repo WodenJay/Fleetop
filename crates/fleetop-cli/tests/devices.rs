@@ -186,6 +186,36 @@ fn sensor_failure_only_affects_devices_and_watch_recovers() {
 }
 
 #[test]
+fn devices_intersect_original_groups_and_pins_without_selecting_hidden_aliases() {
+    let fleet = Fleet::new();
+    fleet.configure(
+        "Host train eval other hidden",
+        r#"{
+        "groups":[{"name":"Lab","aliases":["train","eval"]},{"name":"Cloud","aliases":["hidden"]}],
+        "pins":["train","other","hidden"],"hidden":["hidden"]
+    }"#,
+    );
+    fleet.sample("train", 1024);
+    let args = [
+        "devices",
+        "--group",
+        "Cloud",
+        "--group",
+        "Lab",
+        "--pinned",
+        "--timeout",
+        "1",
+    ];
+    let result = fleet.json(&args, 0);
+    let rows = result["data"]["devices"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r["alias"] == "train"));
+    fleet.json(&["devices", "--group", "Lab", "train"], 2);
+    fleet.json(&["devices", "--group", "Cloud", "--require-match"], 5);
+    assert_eq!(fleet.sessions("hidden"), 0);
+}
+
+#[test]
 fn devices_share_one_live_inventory_and_distinguish_empty_from_failed() {
     let fleet = Fleet::new();
     fleet.configure("Host train cpu offline", "{}");

@@ -78,6 +78,14 @@ pub fn run(
                 }
             }
             "--by-user" if command == "status" => by_user = true,
+            "--pinned" if command == "devices" => query.pinned = true,
+            "--group" if command == "devices" => {
+                if let Some(name) = args.next_if(|s| !s.starts_with('-') && !s.trim().is_empty()) {
+                    query.groups.push(name);
+                } else {
+                    errors.push(Error::input("--group needs a group name."));
+                }
+            }
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))
             }
@@ -85,9 +93,17 @@ pub fn run(
         }
     }
     watch.validate(&mut errors);
-    if !options.help && !aliases.is_empty() {
+    if !aliases.is_empty() && !query.groups.is_empty() {
+        errors.push(Error::input("Do not combine --group with SSH aliases."));
+    }
+    if !options.help && (!aliases.is_empty() || !query.groups.is_empty()) {
         match Client::inventory() {
             Ok((inventory, settings)) => {
+                for name in &query.groups {
+                    if name != "Hosts" && !settings.groups().any(|g| g == name) {
+                        errors.push(Error::input(format!("Unknown group: {name}")));
+                    }
+                }
                 for alias in &aliases {
                     if !inventory.contains(alias) || settings.hidden.contains(alias) {
                         errors.push(Error {

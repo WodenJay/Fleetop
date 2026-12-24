@@ -16,6 +16,9 @@ Arguments:
   ALIAS...          SSH aliases (default: all unhidden servers)
 
 Options:
+  --group NAME      Select an original group. Repeat to combine groups.
+                    Cannot be used with aliases.
+  --pinned          Limit the selection to pinned servers
 {watch_help}
   --fresh           Wait for a completed sample after this request
   --timeout SEC     Maximum wait across servers, positive seconds (default: 15)
