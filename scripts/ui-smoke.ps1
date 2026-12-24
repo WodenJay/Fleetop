@@ -424,6 +424,17 @@ function Test-Interaction($process) {
             if ($saved.text -ne 'X') { throw "Draft was lost with its card: $($saved.text)" }
         }
         'select' {
+            # The open dashboard follows CLI edits without restarting or reloading.
+            foreach ($action in 'hide','unhide') {
+                $cli.Arguments = "$action lab-02 --json"
+                $edit = [Diagnostics.Process]::Start($cli)
+                $result = $edit.StandardOutput.ReadToEnd() | ConvertFrom-Json
+                if (!$edit.WaitForExit(5000) -or $edit.ExitCode -or $result.status -ne 'success') { throw "$action failed" }
+                $edit.Dispose()
+                Capture $action
+            }
+            $y = if ($Mode -eq 'overview') { 155 } else { 360 }
+            if ((Changes before hide 20 $y 630 75) -lt 50 -or (Changes hide unhide 20 $y 630 75) -lt 50) { throw 'Dashboard did not follow visibility edits' }
             # Corner checkboxes appear on hover, then on every card once one is checked.
             # Overview picks lab-04 in the first row. Cards picks lab-03 below lab-02.
             $pick = if ($Mode -eq 'overview') {

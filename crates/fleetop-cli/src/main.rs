@@ -2,6 +2,7 @@ mod daemon;
 mod hosts;
 mod output;
 mod status;
+mod visibility;
 mod watch;
 
 use output::Error;
@@ -15,6 +16,8 @@ Commands:
   daemon     Start or check background monitoring
   status     Show live server and accelerator usage
   hosts      List configured SSH aliases, including hidden servers
+  hide       Exclude SSH aliases from ordinary monitoring
+  unhide     Restore SSH aliases to ordinary monitoring
   help       Show this guide
 
 Global options:
@@ -67,7 +70,12 @@ fn main() -> ExitCode {
     let mut args = vec![];
     for arg in std::env::args_os().skip(1) {
         match arg.into_string() {
-            Ok(arg) if matches!(command.as_deref(), Some("hosts" | "daemon" | "status")) => {
+            Ok(arg)
+                if matches!(
+                    command.as_deref(),
+                    Some("hosts" | "daemon" | "status" | "hide" | "unhide")
+                ) =>
+            {
                 args.push(arg)
             }
             Ok(arg) if options.flag(&arg) => (),
@@ -87,6 +95,7 @@ fn main() -> ExitCode {
         "status" => return status::run(options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
+        "hide" | "unhide" => return visibility::run(command, options, args, errors),
         "" | "help" => (),
         _ => errors.push(Error::input(format!("Unknown command: {command}"))),
     }

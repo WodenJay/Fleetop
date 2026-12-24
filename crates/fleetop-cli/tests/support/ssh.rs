@@ -12,6 +12,8 @@ fn main() {
     let mut script = String::new();
     io::stdin().read_to_string(&mut script).unwrap();
     assert!(script.contains("@fleetop:end"));
+    let active = fs::File::create(root.join(format!("{alias}.active"))).unwrap();
+    active.lock_shared().unwrap();
     let mut log = fs::File::options().create(true).append(true).open(root.join(format!("{alias}.sessions"))).unwrap();
     writeln!(log, "collector").unwrap();
     let smoke = env::var_os("FLEETOP_UI_SMOKE").is_some();

@@ -58,6 +58,7 @@ enum Request {
     Info,
     Inventory,
     Dashboard(Option<u64>),
+    Release,
     Change(live::Change),
     Status {
         aliases: Vec<String>,
@@ -108,8 +109,31 @@ impl Client {
         let Some(mut client) = Self::connect()? else {
             return crate::inventory::current();
         };
-        send(&mut client.0, Request::Inventory)?;
-        receive(&mut client.0)
+        let (aliases, settings, _) = client.settings()?;
+        Ok((aliases, settings.organization))
+    }
+
+    fn settings(&mut self) -> io::Result<(Vec<String>, Settings, u64)> {
+        send(&mut self.0, Request::Inventory)?;
+        receive(&mut self.0)
+    }
+
+    /// Apply a single edit to committed settings without starting monitoring.
+    pub fn edit(edit: impl FnOnce(&[String], &mut Settings) -> io::Result<()>) -> io::Result<()> {
+        let _guard = startup_lock()?;
+        if let Some(mut client) = Self::connect()? {
+            let (aliases, mut settings, revision) = client.settings()?;
+            edit(&aliases, &mut settings)?;
+            return client.commit(revision, settings).map(drop);
+        }
+        let (aliases, mut file, fields) = crate::inventory::open()?;
+        let mut document = live::Document::open(fields)?;
+        document
+            .settings
+            .organization
+            .register(aliases.iter().map(String::as_str));
+        edit(&aliases, &mut document.settings)?;
+        file.save(&document)
     }
 
     pub fn start() -> io::Result<Self> {
@@ -266,6 +290,14 @@ pub struct Subscription<'a> {
     options: StatusOptions,
 }
 
+impl Drop for Subscription<'_> {
+    fn drop(&mut self) {
+        if !self.aliases.is_empty() && self.after.is_some() {
+            let _ = send(&mut self.client.0, Request::Release);
+        }
+    }
+}
+
 impl Subscription<'_> {
     pub fn with_options(mut self, options: StatusOptions) -> Self {
         self.options = options;
@@ -291,7 +323,11 @@ impl Subscription<'_> {
                 wait,
             },
         )?;
-        let (revision, status) = receive(&mut self.client.0)?;
+        let (revision, status) = loop {
+            if let Some(frame) = receive(&mut self.client.0)? {
+                break frame;
+            }
+        };
         self.after = Some(revision);
         Ok(status)
     }
@@ -303,8 +339,23 @@ pub fn entry() {
     }
 }
 
+// Exclude startup between the offline ownership check and atomic replacement.
+fn startup_lock() -> io::Result<std::fs::File> {
+    let path = crate::settings::path().ok_or_else(|| io::Error::other("No settings directory"))?;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("startup.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 fn serve() -> io::Result<()> {
+    let guard = startup_lock()?;
     let mut listener = endpoint(home().as_deref())?.listen()?;
+    drop(guard);
     let (aliases, file, fields) = crate::inventory::open()?;
     let document = live::Document::open(fields)?;
     let executor = async_executor::LocalExecutor::new();
@@ -329,6 +380,23 @@ fn serve() -> io::Result<()> {
                 let mut conn = BufReader::new(stream);
                 // A watch must not reuse a pre-request sample after its initial timeout.
                 let mut requested = None;
+                let mut leased = Vec::new();
+                let change = |change| {
+                    let (reply, result) = async_channel::bounded(1);
+                    changes.send_blocking((change, reply)).ok()?;
+                    result.recv_blocking().ok()
+                };
+                let mut lease = |aliases: &[String]| {
+                    if leased == aliases {
+                        return true;
+                    }
+                    let release = std::mem::replace(&mut leased, aliases.to_vec());
+                    change(live::Change::Lease {
+                        acquire: leased.clone(),
+                        release,
+                    })
+                    .is_some()
+                };
                 while let Ok(request) = receive(&mut conn) {
                     let result = match request {
                         Request::Info => {
@@ -344,20 +412,27 @@ fn serve() -> io::Result<()> {
                             if after.is_none() {
                                 requested = options.fresh.then(time::OffsetDateTime::now_utc);
                             }
-                            let frame = if wait {
-                                live.status(&aliases, after, requested, options.timeout)
-                            } else {
-                                live.refresh(&aliases, requested)
-                            };
-                            send(&mut conn, frame)
-                        }
-                        Request::Dashboard(after) => send(&mut conn, live.dashboard(after)),
-                        Request::Change(change) => {
-                            let (reply, result) = async_channel::bounded(1);
-                            if changes.send_blocking((change, reply)).is_err() {
+                            if !lease(&aliases) {
                                 break;
                             }
-                            let Ok(result) = result.recv_blocking() else {
+                            let frame = if wait {
+                                // A blocked read cannot notice a killed client. Probe the pipe
+                                // while waiting so its explicit aliases are released promptly.
+                                live.status(&aliases, after, requested, options.timeout, || {
+                                    send(&mut conn, None::<(u64, Status)>)
+                                })
+                            } else {
+                                Ok(live.refresh(&aliases, requested))
+                            };
+                            frame.and_then(|frame| send(&mut conn, Some(frame)))
+                        }
+                        Request::Dashboard(after) => send(&mut conn, live.dashboard(after)),
+                        Request::Release => {
+                            lease(&[]);
+                            Ok(())
+                        }
+                        Request::Change(edit) => {
+                            let Some(result) = change(edit) else {
                                 break;
                             };
                             send(&mut conn, result)
@@ -371,6 +446,7 @@ fn serve() -> io::Result<()> {
                         break;
                     }
                 }
+                lease(&[]);
                 clients.fetch_sub(1, Ordering::Relaxed);
             });
         }
