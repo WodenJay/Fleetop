@@ -306,10 +306,12 @@ mod tests {
         );
         host.last_seen = host.last_seen.map(|t| t + Duration::from_secs(1));
         host.gpus[0].allocations = Some(vec![]);
+        host.gpus[0].utilization = None;
         motion.update(&host, now);
         motion.update(&host, now + Duration::from_millis(350));
         let view = motion.gpus(&host).next().unwrap();
         assert_eq!(view.occupancy, Occupancy::Free);
+        assert_eq!(crate::ui::metrics::percent(view.frame.utilization), "—");
         let (old, opacity) = motion.fading(&host, &view).unwrap();
         assert_eq!(old.occupancy, Occupancy::Taken);
         assert_eq!(old.owners[0].user, "ehansen");

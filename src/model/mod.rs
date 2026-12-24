@@ -213,7 +213,8 @@ impl Gpu {
     }
 
     pub fn idle(&self) -> bool {
-        self.utilization == Some(0) && self.allocations.as_deref().is_some_and(<[_]>::is_empty)
+        matches!(self.utilization, None | Some(0))
+            && matches!(self.allocations.as_deref(), Some([]))
     }
 }
 

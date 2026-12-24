@@ -243,6 +243,9 @@ mod tests {
     fn lists_idle_gpus_per_host_and_skips_hosts_without_any() {
         let mut offline = host("ucsc-02", &[true]);
         offline.fail("offline".into());
+        let mut partial = host("ucsc-03", &[true, true, true]);
+        partial.gpus[0].utilization = None;
+        partial.gpus[1].allocations = None;
         let hosts = [
             host(
                 "ucsc-01",
@@ -252,7 +255,7 @@ mod tests {
             ),
             offline,
             host("ucsc-04", &[false, false]),
-            host("ucsc-03", &[true, false, true]),
+            partial,
         ];
         assert_eq!(
             available_gpus(&hosts).as_deref(),
