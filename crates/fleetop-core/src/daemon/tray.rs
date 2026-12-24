@@ -150,6 +150,17 @@ pub(super) fn launch(shortcut: bool) -> io::Result<()> {
         command
     };
     if let Some(home) = super::home() {
+        if env::var_os("FLEETOP_TEST_FULL").is_some() {
+            let result = command
+                .current_dir(home)
+                .args(["--ui-smoke", "--package"])
+                .status()?;
+            return if result.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(result.to_string()))
+            };
+        }
         if !cfg!(debug_assertions) || env::var_os("FLEETOP_UI_SMOKE").is_none() {
             return Err(io::Error::other(
                 "Fleetop desktop is not installed in this isolated environment.",
