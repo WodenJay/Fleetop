@@ -90,7 +90,7 @@ impl Frame {
             _ => match self.section {
                 Section::Process => {
                     let vendor = self.inventory.as_ref().map(|i| i.vendor);
-                    self.processes.read(&self.host.gpus, vendor, line);
+                    self.processes.read(&mut self.host, vendor, line);
                 }
                 Section::System => self.system.read(&mut self.host, line),
                 Section::Gpu if let Some(inventory) = &mut self.inventory => inventory.read(line),
@@ -264,9 +264,9 @@ cores 8
             ));
             assert!(host.live());
             assert_eq!(host.cores, Some(8));
-            assert_eq!(host.free_gpus(), 0);
+            assert_eq!(host.free_gpus(), usize::from(sample.contains("malformed")));
             if status != 0 || sample.contains("malformed") {
-                assert_eq!(host.gpus.len(), 1);
+                assert_eq!(host.gpus.len(), if status == 0 { 2 } else { 1 });
                 assert_eq!(host.gpus[0].model, "T4");
                 assert_eq!(host.vendor_errors, [Vendor::Amd]);
             }
@@ -280,7 +280,7 @@ cores 8
                 .iter()
                 .map(|s| s.value)
                 .collect::<Vec<_>>(),
-            [Some(80.), None, None, Some(40.)]
+            [Some(80.), None, Some(0.), Some(40.)]
         );
     }
 
@@ -498,6 +498,24 @@ users lee sam sam
             assert!(host.live());
             assert_eq!(host.vendor_errors, expected);
         }
+    }
+
+    #[test]
+    fn ambiguous_devices_are_not_free_even_with_a_process_marker() {
+        let host = sample_frame(
+            b"@fleetop:gpu
+0,T4,0,0,16384,Disabled,GPU-a
+0,T4,0,0,16384,Disabled,GPU-b
+1,T4,0,0,16384,Disabled,GPU-c
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+gpu 1
+@fleetop:end\n",
+        );
+        assert_eq!(host.free_gpus(), 1);
+        assert_eq!(host.gpus[0].index, "1");
+        assert!(host.inventory_failed());
     }
 
     #[test]

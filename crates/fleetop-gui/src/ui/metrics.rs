@@ -8,18 +8,29 @@ pub(super) fn percent(value: Option<u8>) -> String {
 }
 
 pub(super) fn memory(memory: &Memory) -> String {
-    memory_units(memory, false)
+    let gib = |mib: Option<u64>| match mib {
+        None => "—".into(),
+        Some(n) if n.is_multiple_of(1024) => (n / 1024).to_string(),
+        Some(n) => format!("{:.1}", n as f64 / 1024.),
+    };
+    let used = memory.used_mib;
+    let total = memory.total_mib;
+    if total.is_some_and(|n| n < 1024) {
+        let mib = |n: Option<u64>| n.map_or_else(|| "—".into(), |n| n.to_string());
+        format!("{}/{} MiB", mib(used), mib(total))
+    } else if matches!(used, Some(1..1024)) {
+        format!("{}/{} GiB", allocation(used), gib(total))
+    } else {
+        format!("{}/{} GiB", gib(used), gib(total))
+    }
 }
 
-pub(super) fn memory_unit(qualified: bool) -> &'static str {
-    if qualified { "GiB" } else { "GB" }
-}
-
-pub(super) fn memory_units(memory: &Memory, qualified: bool) -> String {
-    let unit = memory_unit(qualified);
-    let gb =
-        |mib: Option<u64>| mib.map_or_else(|| "—".into(), |n| format!("{:.0}", n as f64 / 1024.));
-    format!("{}/{} {unit}", gb(memory.used_mib), gb(memory.total_mib))
+pub(super) fn allocation(mib: Option<u64>) -> String {
+    match mib {
+        None => "—".into(),
+        Some(n) if n < 1024 => format!("{n} MiB"),
+        Some(n) => format!("{:.1} GiB", n as f64 / 1024.),
+    }
 }
 
 pub(super) fn track(height: f32, p: Colors) -> Div {

@@ -269,7 +269,3 @@ fn duration(secs: u64) -> String {
         format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
     }
 }
-fn gb(mib: Option<u64>, qualified: bool) -> String {
-    let unit = metrics::memory_unit(qualified);
-    mib.map_or_else(|| "—".into(), |n| format!("{:.1} {unit}", n as f64 / 1024.))
-}

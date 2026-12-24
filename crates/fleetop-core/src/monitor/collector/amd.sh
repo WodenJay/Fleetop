@@ -1,6 +1,6 @@
 if command -v amd-smi >/dev/null || command -v rocm-smi >/dev/null; then
         collect amd <<'AMD'
-python3 -B - <<'PY'
+python3 -uB - <<'PY'
 import json, re, shutil, subprocess
 
 legacy = not shutil.which("amd-smi")
@@ -15,11 +15,11 @@ def run(*args):
         if proc.stdout.read(1):
             proc.kill()
             raise SystemExit(1)
-        warning = proc.stderr.read(1)
-    if proc.returncode and args[0] in ("list", "--showbus"):
-        raise SystemExit(1)
+        warning = proc.stderr.read(4096)
     if proc.returncode or warning:
-        failed = True
+        failed = 'denied' if b'permission denied' in (warning + output).lower() else 'failed'
+    if proc.returncode and args[0] in ("list", "--showbus"):
+        raise SystemExit(126 if failed == 'denied' else 1)
     return output.decode(errors="replace").strip()
 
 def query(*args):
@@ -27,35 +27,35 @@ def query(*args):
     # A render group warning may precede otherwise usable JSON.
     text = run(*args, "--json")
     while text and not text.startswith(("[", "{")):
-        failed = True
+        failed = failed or 'malformed'
         text = text.partition("\n")[2].lstrip()
     try:
         rows = json.loads(text)
     except ValueError:
-        failed = True
+        failed = failed or 'malformed'
         return {}
     if legacy:
         if not isinstance(rows, dict):
-            failed = True
+            failed = failed or 'malformed'
             return {}
         devices = {}
         for key, row in rows.items():
             if key == "system":
                 continue
             if not re.fullmatch(r"card[0-9]+", key) or not isinstance(row, dict):
-                failed = True
+                failed = failed or 'malformed'
                 continue
             devices[int(key[4:])] = row
         return devices
     if isinstance(rows, dict):
         rows = rows.get("gpu_data", [rows])
     if not isinstance(rows, list):
-        failed = True
+        failed = failed or 'malformed'
         return {}
     devices = {}
     for row in rows:
         if not isinstance(row, dict) or not re.fullmatch(r"[0-9]+", str(row.get("gpu"))):
-            failed = True
+            failed = failed or 'malformed'
             continue
         devices[int(row["gpu"])] = row
     return devices
@@ -72,13 +72,15 @@ def reading(row, section, key, unit, *labels):
                 value = float(raw) if "." in raw else int(raw)
                 break
         else:
-            return "-"
+            return "N/A" if any(row.get(k) == "N/A" for k in labels) else "-"
     else:
         value = field(row, section, key)
     if isinstance(value, dict):
         if value.get("unit") != unit:
             return "-"
         value = value.get("value")
+    if unit != "B" and value in ("N/A", "Not Supported"):
+        return "N/A"
     if type(value) in (int, float) and 0 <= value < 2**64:
         if legacy and unit == "MB":
             return int(value) // 1048576
@@ -91,17 +93,8 @@ def reading(row, section, key, unit, *labels):
 
 inventory = query("--showbus", "--showproductname") if legacy else query("list")
 if not inventory:
-    raise SystemExit(int(failed))
-if legacy:
-    static = inventory
-    metrics = query("--showuse", "--showmeminfo", "vram", "--showtemp", "--showpower")
-    # --showpids only reports a count and aggregate memory. The actual
-    # indices are suppressed in JSON mode, even with --showpidgpus.
-    links = run("--showpidgpus")
-else:
-    static = query("static", "--asic", "--bus")
-    metrics = query("metric", "--usage", "--mem-usage", "--temperature", "--power")
-    processes = query("process")
+    raise SystemExit(65 if failed else 0)
+static = inventory if legacy else query("static", "--asic", "--bus")
 
 # A partition can have its own UUID and PCI function. Preserve real PCI
 # functions (including independent dies) unless partitioning is reported.
@@ -135,6 +128,9 @@ for slot, ids in slots.items():
         for i in ids:
             groups.setdefault(addresses[i], []).append(i)
 
+inventory_error, failed = failed, False
+metrics = (query("--showuse", "--showmeminfo", "vram", "--showtemp", "--showpower") if legacy
+           else query("metric", "--usage", "--mem-usage", "--temperature", "--power"))
 conditions = []
 local = {}
 for physical, members in groups.items():
@@ -146,9 +142,9 @@ for physical, members in groups.items():
     model = " ".join(str(model or "-").replace(",", " ").split())
     metric = metrics.get(gpu, {})
     activity = [reading(metrics.get(i, {}), "usage", "gfx_activity", "%", "GPU use (%)") for i in members]
-    usage = max((v for v in activity if v != "-"), default=0)
-    if usage == 0 and ("-" in activity or partitions[gpu]):
-        usage = "-"
+    usage = max((v for v in activity if isinstance(v, int)), default=0)
+    if usage == 0 and ("-" in activity or "N/A" in activity or partitions[gpu]):
+        usage = "N/A" if all(v == "N/A" for v in activity) else "-"
     # Primary socket readings can overlap the secondary partition readings.
     if partitions[gpu]:
         metric = {}
@@ -164,50 +160,62 @@ for physical, members in groups.items():
 def job(gpu, pid, size="-"):
     global failed
     if gpu not in local or not re.fullmatch(r"[1-9][0-9]{0,9}", pid) or int(pid) >= 2**32:
-        failed = True
+        failed = failed or 'malformed'
         return
     print("job", local[gpu], pid, size // 1048576 if size != "-" else "-")
 
+print("@fleetop:conditions")
+if inventory_error:
+    print("inventory-failed", inventory_error)
+if failed:
+    print("query-failed", failed)
+for row in conditions:
+    print(*row, sep=",")
+
 # Neither KFD list proves complete visibility. Only emit positive evidence.
+failed = False
 print("@fleetop:process")
 if legacy:
+    links = run("--showpidgpus")
     remaining = 0
     for line in links.splitlines():
         header = re.fullmatch(r"PID ([0-9]+) is using ([0-9]+) DRM device\(s\):?", line.strip())
         if header:
             if remaining:
-                failed = True
+                failed = failed or 'malformed'
             pid, count = header.groups()
             remaining = int(count)
         elif remaining and re.fullmatch(r"[0-9 \t]+", line):
             for index in line.split():
                 if not remaining:
-                    failed = True
+                    failed = failed or 'malformed'
                     break
                 job(int(index), pid)
                 remaining -= 1
         elif line.startswith("PID ") or "Unable to get list of KFD PIDs" in line:
-            failed = True
+            failed = failed or 'malformed'
     if remaining:
-        failed = True
+        failed = failed or 'malformed'
 else:
+    processes = query("process")
     for gpu in inventory:
         row = processes.get(gpu, {})
         entries = row.get("process_list", row.get("values", [row]))
         if not isinstance(entries, list):
-            failed = True
+            failed = failed or 'malformed'
             continue
         for entry in entries:
             info = entry.get("process_info") if isinstance(entry, dict) else None
             if isinstance(info, dict):
                 job(gpu, str(info.get("pid")), reading(info, "memory_usage", "vram_mem", "B"))
+            elif info == "Permission denied":
+                failed = 'denied'
             elif info not in ("No running processes detected", "Not Found"):
-                failed = True
+                failed = failed or 'malformed'
 if failed:
-    print("query-failed")
-print("@fleetop:conditions")
-for row in conditions:
-    print(*row, sep=",")
+    print("query-failed", failed)
 PY
 AMD
+    else
+        absent amd
     fi

@@ -1,15 +1,17 @@
-use crate::model::{DeviceId, DeviceUsage, Gpu, Process, ProcessCommand, Snapshot, Vendor};
+use crate::model::{
+    Cause, DeviceId, DeviceUsage, Measurement, Process, ProcessCommand, Snapshot, Vendor,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Rows {
     complete: BTreeSet<DeviceId>,
-    malformed: BTreeSet<Vendor>,
     jobs: BTreeMap<u32, Process>,
 }
 
 impl Rows {
-    pub(super) fn read(&mut self, gpus: &[Gpu], vendor: Option<Vendor>, line: &str) {
+    pub(super) fn read(&mut self, host: &mut Snapshot, vendor: Option<Vendor>, line: &str) {
+        let gpus = &host.gpus;
         let device = |vendor, index: &str| {
             gpus.iter().find(|g| {
                 g.id.vendor == vendor
@@ -19,6 +21,18 @@ impl Rows {
         let fields: Vec<_> = line.split_ascii_whitespace().collect();
         // ps and args describe PIDs across all sources, even after an unknown source.
         match (vendor, fields.as_slice()) {
+            (Some(vendor), ["query-failed", reason @ ..]) => {
+                let index = reason
+                    .get(1)
+                    .and_then(|id| device(vendor, id))
+                    .map(|gpu| gpu.index.clone());
+                host.report(
+                    vendor,
+                    index,
+                    Measurement::Processes,
+                    super::gpu::cause(reason.first().copied().unwrap_or("")),
+                );
+            }
             (Some(vendor), ["gpu", index]) => {
                 if let Some(gpu) = device(vendor, index) {
                     self.complete.insert(gpu.id.clone());
@@ -29,7 +43,8 @@ impl Rows {
                     device(vendor, index),
                     pid.parse().ok().filter(|pid| *pid != 0),
                 ) else {
-                    self.malformed.insert(vendor);
+                    let index = device(vendor, index).map(|gpu| gpu.index.clone());
+                    host.report(vendor, index, Measurement::Processes, Cause::Malformed);
                     return;
                 };
                 let job = self.jobs.entry(pid).or_insert_with(|| Process {
@@ -63,7 +78,7 @@ impl Rows {
             }
             (_, [] | ["ps" | "args", ..]) | (None, _) => {}
             (Some(vendor), _) => {
-                self.malformed.insert(vendor);
+                host.report(vendor, None, Measurement::Processes, Cause::Malformed);
             }
         }
     }
@@ -73,17 +88,30 @@ impl Rows {
     }
 
     pub(super) fn apply(&mut self, host: &mut Snapshot) {
-        for vendor in &self.malformed {
-            self.complete.retain(|id| id.vendor != *vendor);
-            if !host.vendor_errors.contains(vendor) {
-                host.vendor_errors.push(*vendor);
+        for i in 0..host.gpus.len() {
+            let gpu = &mut host.gpus[i];
+            let failed = host.diagnostics.iter().any(|d| {
+                d.vendor == gpu.id.vendor
+                    && d.measurement == Measurement::Processes
+                    && d.code.is_failure()
+                    && d.index.as_ref().is_none_or(|index| *index == gpu.index)
+            });
+            gpu.processes_complete = !failed && self.complete.contains(&gpu.id);
+            if !gpu.processes_complete && !failed {
+                let vendor = gpu.id.vendor;
+                let index = gpu.index.clone();
+                host.report(
+                    vendor,
+                    Some(index),
+                    Measurement::Processes,
+                    Cause::Incomplete,
+                );
             }
         }
-        for gpu in &mut host.gpus {
-            gpu.processes_complete = self.complete.contains(&gpu.id);
-        }
         if !self.jobs.is_empty()
-            || (!host.gpus.is_empty() && host.gpus.iter().all(|g| g.processes_complete))
+            || (!host.inventory_failed()
+                && !host.gpus.is_empty()
+                && host.gpus.iter().all(|g| g.processes_complete))
         {
             host.processes = Some(std::mem::take(&mut self.jobs).into_values().collect());
             host.refresh_allocations();

@@ -9,7 +9,7 @@
     }
     if command -v tpu-info >/dev/null || tpu_candidate; then
         collect tpu <<'TPU'
-exec python3 -IB - <<'PY'
+exec python3 -uIB - <<'PY'
 import json, math, os, re, shutil, stat, subprocess
 from pathlib import Path
 
@@ -278,7 +278,7 @@ if shutil.which('tpu-info'):
         output = query('dashboard', '--no-streaming', '--format', 'json')
     except subprocess.CalledProcessError as error:
         if error.returncode != 2:
-            raise
+            raise SystemExit(126 if 'permission denied' in error.stderr.lower() else 1)
         output = query()
     # Early versions ignore arguments and return a Rich table even on success.
     if output.lstrip().startswith('{'):
@@ -298,4 +298,6 @@ for path, (_, owners) in chips.items():
         print('job', path, pid, '-')
 PY
 TPU
+    else
+        absent tpu
     fi

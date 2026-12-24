@@ -95,6 +95,11 @@ esac"#,
     assert_eq!(gpu.memory.total_mib, Some(65536));
     assert_eq!(gpu.temperature_c, Some(41));
     assert_eq!(gpu.power_w, Some(139.));
+    assert!(
+        host.diagnostics
+            .iter()
+            .any(|d| d.message() == "AMD processes: permission denied")
+    );
     assert_eq!(host.vendor_errors, [Vendor::Amd]);
     assert_eq!(host.free_gpus(), 0);
     let jobs = host.processes.unwrap();
@@ -119,6 +124,7 @@ esac"#;
 esac"#;
     let nvidia = r#"case "$1" in
 --query-gpu=index,name,*) echo '0, T4, 34, 512, 16384, Disabled, GPU-a' ;;
+--query-gpu=index,temperature.gpu,*) echo '0, N/A, N/A, N/A, N/A, N/A, N/A' ;;
 -q) echo '<gpu id="0">
 <processes>
 <process_info>
