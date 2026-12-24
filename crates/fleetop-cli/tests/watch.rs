@@ -208,50 +208,104 @@ fn intentional_shutdown_ends_existing_clients_without_relaunching() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
     fleet.sample("train", 1024);
-    let mut watch = fleet
-        .cli(&[
-            "status",
-            "--watch",
-            "--json",
-            "--count",
-            "3",
-            "--interval",
-            "0.2",
-        ])
-        .stdout(Stdio::piped())
-        .spawn()
+    for cli in [true, false] {
+        let mut watches = ["0.2", "6"].map(|interval| {
+            let mut watch = fleet
+                .cli(&[
+                    "status",
+                    "--watch",
+                    "--json",
+                    "--interval",
+                    interval,
+                    "--count",
+                    "15",
+                ])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+            assert!(lines.next().unwrap().unwrap().contains("1024"));
+            (watch, lines)
+        });
+        let connect = || {
+            fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+                .unwrap()
+                .unwrap()
+        };
+        let mut viewer = connect();
+        let mut feed = viewer.dashboard();
+        feed.next_frame().unwrap();
+        if cli {
+            assert_eq!(fleet.json(&["daemon", "stop"], 0)["data"]["running"], false);
+        } else {
+            connect().shutdown().unwrap();
+        }
+        let stopped = Instant::now();
+        assert!(
+            feed.next_frame()
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("intentionally stopped")
+        );
+        for (watch, lines) in &mut watches {
+            let last: Value = serde_json::from_str(&lines.last().unwrap().unwrap()).unwrap();
+            assert!(
+                last["errors"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("intentionally stopped")
+            );
+            assert_eq!(watch.wait().unwrap().code(), Some(1));
+        }
+        assert!(stopped.elapsed() < Duration::from_secs(3));
+        std::fs::File::options()
+            .write(true)
+            .open(fleet.0.path().join("train.active"))
+            .unwrap()
+            .try_lock()
+            .unwrap();
+        for args in [
+            &["--help"][..],
+            &["--version"],
+            &["hosts"],
+            &["daemon", "stop"],
+        ] {
+            assert!(fleet.cli(args).output().unwrap().status.success());
+        }
+        assert_eq!(
+            fleet.json(&["daemon", "status"], 0)["data"]["running"],
+            false
+        );
+        assert_eq!(fleet.sessions("train"), if cli { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn recovery_spawned_before_stop_cannot_claim_the_vacant_endpoint() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    fleet.json(&["status"], 0);
+    fleet.json(&["daemon", "stop"], 0);
+    // Model a recovery child scheduled only after the old owner has exited.
+    let mut late = fleet.cli(&["--fleetop-resident", "0"]).spawn().unwrap();
+    let start = Instant::now();
+    while late.try_wait().unwrap().is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "stale recovery took ownership"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let delayed = fleet
+        .cli(&["status"])
+        .env("FLEETOP_LAUNCH_GENERATION", "0")
+        .output()
         .unwrap();
-    let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
-    assert!(lines.next().unwrap().unwrap().contains("1024"));
-    let connect = || {
-        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-            .unwrap()
-            .unwrap()
-    };
-    let mut viewer = connect();
-    let mut feed = viewer.dashboard();
-    feed.next_frame().unwrap();
-    connect().shutdown().unwrap();
-    assert!(
-        feed.next_frame()
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("intentionally stopped")
-    );
-    let last: Value = serde_json::from_str(&lines.last().unwrap().unwrap()).unwrap();
-    assert!(
-        last["errors"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("intentionally stopped")
-    );
-    assert_eq!(watch.wait().unwrap().code(), Some(1));
-    assert_eq!(
-        fleet.json(&["daemon", "status"], 0)["data"]["running"],
-        false
-    );
+    assert!(String::from_utf8_lossy(&delayed.stderr).contains("intentionally stopped"));
     assert_eq!(fleet.sessions("train"), 1);
+    assert_eq!(fleet.json(&["daemon", "start"], 0)["data"]["running"], true);
 }
 
 fn start_resident(fleet: &Fleet) -> (std::process::Child, fleetop_core::daemon::Client) {

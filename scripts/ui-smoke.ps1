@@ -1,15 +1,15 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|background|autostart|toggle|coldpeek|peek|tile|drag|search|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|drag|search|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','background','autostart','toggle','coldpeek','peek','tile','drag','search','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario
+    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','drag','search','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
 if ($LASTEXITCODE) { throw 'Fleetop build failed' }
-$usesCli = $Scenario -in 'tray','select','notes','users','alerts','filters'
+$usesCli = $Scenario -in 'stop','tray','select','notes','users','alerts','filters'
 if ($usesCli) {
     & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
     if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
@@ -460,6 +460,20 @@ function Test-Interaction($process) {
             Write-Output "PASS: $Mode $Scenario"
             return
         }
+        'stop' {
+            if ($Mode -eq 'overview') { $x = 166; $y = 180 } else { $x = 995; $y = 201 }
+            Click $x $y
+            Wait-Frames $window 450
+            Send-Input $window 0x102 ([int][char]'Q') 1
+            Capture unfinished
+            $cli.Arguments = 'daemon stop'
+            $stop = [Diagnostics.Process]::Start($cli)
+            if (!$stop.WaitForExit(5000) -or $stop.ExitCode) { throw 'Daemon stop failed' }
+            if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'Daemon stop left the GUI running' }
+            $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+            if ($saved.text -ne ($notes['lab-01'].text + 'Q')) { throw 'Stopping lost the last edit' }
+            return
+        }
         'tray' {
             Assert-OneActivationRequest $window 'startup'
             Click 805 24
@@ -494,6 +508,16 @@ function Test-Interaction($process) {
                 if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Relaunch did not exit' }
                 Wait-Frames $window 500
                 Assert-OneActivationRequest $window 'relaunch'
+                Show-FromTray '--press'
+                Start-Sleep -Milliseconds 900
+                $peek = [Shot]::OtherVisibleWindow($restored.Id, $window)
+                if ($peek -eq [IntPtr]::Zero) { throw 'Missing Peek before tray Exit' }
+                Save-Frame $peek "$shots\before-exit.png"
+                Show-FromTray '--release'
+                Wait-Frames $peek 650
+                if ([Shot]::IsWindowVisible($peek) -or $restored.HasExited) { throw 'Expected warm Peek' }
+                Show-FromTray '--stop'
+                if (!$restored.WaitForExit(5000) -or $restored.ExitCode) { throw 'Tray Exit left the GUI running' }
             } finally {
                 if (!$restored.HasExited -and (!$restored.CloseMainWindow() -or !$restored.WaitForExit(5000))) { $restored.Kill() }
                 $restored.Dispose()
@@ -830,7 +854,7 @@ function Test-Interaction($process) {
 }
 
 $start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop-gui.exe", '--ui-smoke')
-$usesTray = $Scenario -in 'tray','background','autostart','toggle','coldpeek','peek','accelerators'
+$usesTray = $Scenario -in 'stop','tray','background','autostart','toggle','coldpeek','peek','accelerators'
 if ($usesTray) { $start.Arguments += ' --tray' }
 if ($Scenario -in 'autostart','toggle','coldpeek') { $start.Arguments = '--autostart' }
 $start.UseShellExecute = $false
@@ -852,7 +876,7 @@ $start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
 $start.EnvironmentVariables.Remove('FLEETOP_RESUME')
 if ($Scenario -eq 'background') { $start.EnvironmentVariables['FLEETOP_RESUME'] = '{"background":true}' }
 $notes = @{}
-if (!$Scenario -or $Scenario -eq 'notes') {
+if (!$Scenario -or $Scenario -in 'notes','stop') {
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $notes['lab-01'] = @{ text = "Reserved for evaluation`nCheck results before restarting."; updated = $now - 11520 }
     $notes['lab-03'] = @{ text = 'Training overnight'; updated = $now - 600 }
@@ -861,7 +885,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
     foreach ($scale in 'normal','large') {
         @{
             mode = $Mode.ToLowerInvariant(); theme = $theme; scale = $scale
-            shortcut_mode = $(if ($Scenario -in 'coldpeek','peek') { 'hold' } else { 'toggle' })
+            shortcut_mode = $(if ($Scenario -in 'tray','coldpeek','peek') { 'hold' } else { 'toggle' })
             groups = @(@{name='Training'; aliases=$aliases[0..7]}, @{name='Research'; aliases=$aliases[8..11]})
             hidden = @('lab-08'); names = @{'lab-03'='long-training-node-03'}
             notes = $notes; collapsed = @(if ($Scenario -eq 'draft') { 'Training','Research' })

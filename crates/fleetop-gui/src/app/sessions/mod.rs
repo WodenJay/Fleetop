@@ -101,6 +101,19 @@ impl Fleetop {
                                 app.sessions.alerts = frame.alerts;
                                 app.sessions.sections = app.layout.regroup(frame.hosts);
                             }
+                            Err(error) if error.kind() == std::io::ErrorKind::ConnectionAborted => {
+                                app.layout.stopping = true;
+                                app.finish_note(cx);
+                                match app.layout.protect_draft() {
+                                    Ok(()) => cx.quit(),
+                                    Err(e) => {
+                                        app.layout.error =
+                                            Some(format!("Could not save note draft: {e}"));
+                                        cx.notify();
+                                    }
+                                }
+                                return;
+                            }
                             Err(error) => {
                                 app.sessions.error =
                                     Some(format!("Cannot connect to Fleetop: {error}"));
