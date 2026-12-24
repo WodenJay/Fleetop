@@ -1,4 +1,4 @@
-use super::{Alert, Info, alerts};
+use super::{Alert, AlertTarget, Info, alerts};
 use crate::{
     filter::{Filter, Selection},
     inventory::{self, Sources},
@@ -326,14 +326,27 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn cancel_hidden(&mut self) {
-        let hidden = &self.settings.organization.hidden;
+    pub(super) fn reconcile_alerts(&mut self, previous: Option<&Organization>) {
+        let organization = &self.settings.organization;
+        let previous = previous.unwrap_or(organization);
         self.alerts.retain_mut(|alert| {
             if alert.triggered.is_some() {
                 return true;
             }
-            alert.targets.retain(|alias| !hidden.contains(alias));
-            !alert.targets.is_empty()
+            match &mut alert.targets {
+                AlertTarget::Fixed(aliases) => {
+                    aliases.retain(|alias| !organization.hidden.contains(alias));
+                    !aliases.is_empty()
+                }
+                AlertTarget::Group(name) => {
+                    let Some(current) = organization.current_group(previous, name) else {
+                        return false;
+                    };
+                    *name = current.to_owned();
+                    true
+                }
+                AlertTarget::AllVisible => true,
+            }
         });
     }
 
@@ -465,8 +478,7 @@ pub(super) struct Live {
 }
 
 impl Live {
-    pub fn start(sources: Sources, file: SettingsFile, mut document: Document) -> Arc<Self> {
-        document.cancel_hidden();
+    pub fn start(sources: Sources, file: SettingsFile, document: Document) -> Arc<Self> {
         let run_id = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         let mut readings = Readings {
             document,
@@ -482,6 +494,7 @@ impl Live {
             revision: 0,
         };
         readings.reconcile();
+        readings.document.reconcile_alerts(None);
         Arc::new(Self {
             run_id,
             started: Instant::now(),
@@ -583,7 +596,7 @@ impl Live {
         let commit = |r: &mut Readings, settings: Settings, preferences| -> io::Result<()> {
             let mut next = r.document.clone();
             next.settings = settings;
-            next.cancel_hidden();
+            next.reconcile_alerts(Some(&r.document.settings.organization));
             next.merge_preferences(preferences)?;
             r.save(next)?;
             for host in &mut r.hosts {
@@ -664,18 +677,32 @@ impl Live {
                 armed,
                 condition,
             } => {
-                targets.sort_unstable();
-                targets.dedup();
-                if targets.is_empty()
-                    || targets.iter().any(|alias| {
-                        !r.sources.aliases.contains(alias)
-                            || next.settings.organization.hidden.contains(alias)
-                    })
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "Choose a visible host. Unhide hidden hosts first.",
-                    ));
+                let organization = &next.settings.organization;
+                match &mut targets {
+                    AlertTarget::Fixed(aliases) => {
+                        aliases.sort_unstable();
+                        aliases.dedup();
+                        if aliases.is_empty()
+                            || aliases.iter().any(|alias| {
+                                !r.sources.aliases.contains(alias)
+                                    || organization.hidden.contains(alias)
+                            })
+                        {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "Choose a visible host. Unhide hidden hosts first.",
+                            ));
+                        }
+                    }
+                    AlertTarget::Group(name)
+                        if !organization.groups().any(|group| group == name) =>
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("Unknown group: {name}"),
+                        ));
+                    }
+                    _ => (),
                 }
                 let matches = |alert: &Alert| {
                     alert.triggered.is_none()
@@ -843,7 +870,7 @@ impl Live {
         let result = change(host, &document.settings, retries);
         let mut completed = Vec::new();
         for (index, alert) in document.alerts.iter().enumerate() {
-            if alert.watches(alias) {
+            if alert.watches(alias, &document.settings.organization) {
                 let key = (alert.id.clone(), alias.to_owned());
                 if let Some(trigger) = alert.observe(host, confirmations.entry(key).or_default()) {
                     completed.push((index, trigger));
@@ -1025,7 +1052,7 @@ impl Readings {
         self.confirmations.retain(|(id, alias), _| {
             next.alerts
                 .iter()
-                .any(|alert| alert.id == *id && alert.watches(alias))
+                .any(|alert| alert.id == *id && alert.watches(alias, &next.settings.organization))
                 && next.settings.ignored.get(alias) == self.document.settings.ignored.get(alias)
         });
         self.document = next;

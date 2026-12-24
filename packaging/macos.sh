@@ -2,11 +2,14 @@
 if [[ $arch == aarch64 ]]; then arch=arm64; fi
 [[ $(uname -m) == "$arch" ]]
 lipo "$binary" -verify_arch "$arch"
+lipo "$cli" -verify_arch "$arch"
 
 stage=$work/volume
 app=$stage/Fleetop.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m755 "$binary" "$app/Contents/MacOS/fleetop-gui"
+install -m755 "$cli" "$app/Contents/MacOS/fleetop"
+codesign --force --sign - --timestamp=none "$app/Contents/MacOS/fleetop"
 cp "$assets/icon.icns" "$app/Contents/Resources/icon.icns"
 plist=$app/Contents/Info.plist
 plutil -create xml1 "$plist"
@@ -23,7 +26,9 @@ codesign --force --sign - --timestamp=none "$app"
 verify_bundle() {
     local contents=$1/Fleetop.app/Contents
     codesign --verify --strict --verbose "$1/Fleetop.app"
-    [[ -x $contents/MacOS/fleetop-gui ]]
+    [[ -x $contents/MacOS/fleetop-gui && -x $contents/MacOS/fleetop ]]
+    codesign --verify --strict "$contents/MacOS/fleetop"
+    cmp "$app/Contents/MacOS/fleetop" "$contents/MacOS/fleetop"
     cmp "$app/Contents/MacOS/fleetop-gui" "$contents/MacOS/fleetop-gui"
     cmp "$plist" "$contents/Info.plist"
     cmp "$assets/icon.icns" "$contents/Resources/icon.icns"
