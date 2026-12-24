@@ -3,7 +3,7 @@
 //! SSH launch. Never hold the lock while waiting for a child or reading output.
 use std::{io, process, sync::Mutex};
 
-pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }

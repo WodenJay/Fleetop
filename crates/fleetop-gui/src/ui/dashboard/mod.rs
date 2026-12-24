@@ -257,7 +257,7 @@ impl Fleetop {
                         .child(hosts.len().to_string()),
                 )
                 .when(!totals.nvidia_only() && width >= 500., |header| {
-                    header.child(totals.vendor_summary(width < 850.))
+                    header.child(super::titlebar::vendor_summary(&totals, width < 850.))
                 })
                 .when(totals.nvidia_only() && devices > 0, |header| {
                     header.child(

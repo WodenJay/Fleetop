@@ -1634,6 +1634,7 @@ dependencies = [
  "futures-lite",
  "libc",
  "ring",
+ "serde",
  "tempfile",
  "time",
  "windows-sys 0.61.2",

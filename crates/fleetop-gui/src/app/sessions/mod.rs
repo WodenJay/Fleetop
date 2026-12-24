@@ -1,6 +1,6 @@
 use super::Fleetop;
 use crate::{
-    model::Snapshot,
+    model::{Confirmation, Snapshot},
     monitor,
     settings::{IgnoreRule, Layout, Section},
 };
@@ -14,8 +14,7 @@ pub(crate) struct Sessions<T> {
     sections: Vec<Section>,
     // Keep the handle after retry exhaustion: regrouping must not restart the host.
     tasks: HashMap<String, T>,
-    // Remember one free sample to ignore brief idle gaps between jobs.
-    alerts: HashMap<String, bool>,
+    alerts: HashMap<String, Confirmation>,
 }
 
 #[derive(Default)]
@@ -34,12 +33,6 @@ impl<T> Default for Sessions<T> {
     }
 }
 
-fn apply_rules(host: &mut Snapshot, rules: &[IgnoreRule]) {
-    if !rules.is_empty() || !host.ignored_processes.is_empty() {
-        host.filter_processes(|job| rules.iter().any(|rule| rule.matches(job)));
-    }
-}
-
 impl<T> Sessions<T> {
     pub(crate) fn set_ignored(
         &mut self,
@@ -50,10 +43,10 @@ impl<T> Sessions<T> {
     ) {
         layout.set_ignored(alias, rule, ignored);
         if let Some(host) = self.host_mut(alias) {
-            apply_rules(host, layout.ignored(alias));
+            host.apply_rules(layout.ignored(alias));
         }
-        if let Some(previous_free) = self.alerts.get_mut(alias) {
-            *previous_free = false;
+        if let Some(alert) = self.alerts.get_mut(alias) {
+            *alert = Confirmation::default();
         }
     }
 
@@ -93,15 +86,14 @@ impl<T> Sessions<T> {
     }
 
     fn take_ready_alert(&mut self, alias: &str, reading: Option<&Snapshot>) -> bool {
-        let Some(previous_free) = self.alerts.get_mut(alias) else {
-            return false;
-        };
-        let free = reading.is_some_and(|host| host.live() && host.free_gpus() > 0);
-        if free && *previous_free {
+        if self
+            .alerts
+            .get_mut(alias)
+            .is_some_and(|alert| alert.observe(reading))
+        {
             self.alerts.remove(alias);
             return true;
         }
-        *previous_free = free;
         false
     }
 
@@ -140,14 +132,13 @@ impl<T> Sessions<T> {
     }
 
     pub(super) fn retry(&mut self, alias: &str, start: impl FnOnce(&str) -> T) -> bool {
-        let Some(failure) = self
+        if !self
             .host_mut(alias)
             .and_then(|host| host.failure.as_mut())
-            .filter(|failure| failure.can_retry_now())
-        else {
+            .is_some_and(|failure| failure.retry_now())
+        {
             return false;
-        };
-        failure.retry_now();
+        }
         self.tasks.insert(alias.into(), start(alias));
         true
     }
@@ -175,7 +166,7 @@ impl<T> Sessions<T> {
         mut update: Result<Snapshot, String>,
     ) -> Outcome {
         if let Ok(reading) = &mut update {
-            apply_rules(reading, layout.ignored(alias));
+            reading.apply_rules(layout.ignored(alias));
         }
         let alert_fired = self.take_ready_alert(alias, update.as_ref().ok());
         let Some(host) = self.host_mut(alias) else {

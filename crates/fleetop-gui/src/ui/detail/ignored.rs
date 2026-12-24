@@ -1,5 +1,6 @@
 use super::*;
 use crate::{model::Snapshot, settings::IgnoreRule};
+use fleetop_core::model::ignored::{Status, status};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -61,39 +62,6 @@ pub(super) fn action(id: usize, rule: IgnoreRule, ignore: bool, cx: &Context<Fle
             app.layout.save();
             cx.notify();
         }))
-}
-
-#[derive(Debug, PartialEq)]
-enum Status<'a> {
-    Running(&'a str),
-    NotRunning,
-    Unknown,
-}
-
-fn status<'a>(host: &'a Snapshot, rule: &IgnoreRule) -> Status<'a> {
-    let Some(jobs) = host.processes.as_ref().filter(|_| host.live()) else {
-        return Status::Unknown;
-    };
-    if let Some(command) = host
-        .ignored_processes
-        .iter()
-        .find(|job| rule.matches(job))
-        .and_then(|job| job.command_text())
-    {
-        return Status::Running(command);
-    }
-    // A conditions query can fail even when the inventory and process list succeeded.
-    let missing_inventory = host
-        .vendor_errors
-        .iter()
-        .any(|vendor| !host.gpus.iter().any(|g| g.id.vendor == *vendor));
-    if missing_inventory
-        || host.gpus.iter().any(|g| !g.processes_complete)
-        || jobs.iter().any(|job| rule.could_match(job))
-    {
-        return Status::Unknown;
-    }
-    Status::NotRunning
 }
 
 pub(super) fn render(

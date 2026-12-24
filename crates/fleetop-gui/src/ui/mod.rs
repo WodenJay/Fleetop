@@ -119,16 +119,14 @@ fn status(host: &Snapshot, p: Colors) -> Option<Div> {
         .then(|| message.child("No accelerators detected"))
 }
 
-impl crate::app::Counts {
-    fn summary(self, vendor: crate::model::Vendor) -> String {
-        format!(
-            "{}  {}/{} free · {} yours",
-            vendor.label(),
-            self.free,
-            self.devices,
-            self.mine
-        )
-    }
+fn summary(counts: crate::app::Counts, vendor: crate::model::Vendor) -> String {
+    format!(
+        "{}  {}/{} free · {} yours",
+        vendor.label(),
+        counts.free,
+        counts.devices,
+        counts.mine
+    )
 }
 
 fn activity(vendor: crate::model::Vendor) -> &'static str {

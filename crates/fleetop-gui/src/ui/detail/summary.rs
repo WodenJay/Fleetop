@@ -1,9 +1,8 @@
 use super::*;
 use crate::{
-    model::{Memory, Snapshot},
+    model::Snapshot,
     ui::metrics::{UserColors, memory, memory_segment, percent, ram_bar, track},
 };
-use std::collections::BTreeMap;
 
 fn value(text: String) -> Div {
     div()
@@ -67,20 +66,7 @@ pub(super) fn summary(
 }
 
 fn gpu_memory(host: &Snapshot, colors: &UserColors, p: Colors) -> Div {
-    let sum = if host.gpus.is_empty() {
-        Memory::default()
-    } else {
-        Memory {
-            used_mib: host.gpus.iter().map(|gpu| gpu.memory.used_mib).sum(),
-            total_mib: host.gpus.iter().map(|gpu| gpu.memory.total_mib).sum(),
-        }
-    };
-    let mut users = BTreeMap::<Option<&str>, u64>::new();
-    for gpu in &host.gpus {
-        for (name, mib) in gpu.memory_by_user() {
-            *users.entry(name).or_default() += mib;
-        }
-    }
+    let (sum, users) = host.device_memory();
     panel(p)
         .child(label(
             if host.vendor_labels() {
