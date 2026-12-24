@@ -24,7 +24,7 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
             cmd.env_remove(key);
         }
     }
-    cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+    cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env("FLEETOP_TEST_FENCED", "1");
     cmd
 }
 
@@ -96,6 +96,8 @@ fn own_fixture() {
         .tempdir()
         .unwrap();
     let root = dir.path();
+    let fence = root.join("fixture.lock");
+    fs::File::create(&fence).unwrap();
     println!("\n{}", serde_json::to_string(root).unwrap());
     std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -110,6 +112,11 @@ fn own_fixture() {
                     .open(lock)?
                     .try_lock()
                     .map_err(std::io::Error::other)?;
+            }
+            if fence.exists() {
+                let gate = fs::File::options().write(true).open(&fence)?;
+                gate.try_lock().map_err(std::io::Error::other)?;
+                fs::remove_file(&fence)?;
             }
             if let Some(client) = Client::connect_isolated(root)? {
                 client.shutdown()?;

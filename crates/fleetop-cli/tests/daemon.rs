@@ -673,6 +673,17 @@ fn wait_for_release(fleet: &Fleet) {
 }
 
 #[test]
+fn delayed_start_cannot_recreate_a_released_fixture() {
+    let fleet = Fleet::new();
+    let path = fleet.0.path().to_owned();
+    let mut launch = fleet.cli(&["--fleetop-resident", "1"]);
+    launch.current_dir(path.parent().unwrap());
+    drop(fleet);
+    assert!(!launch.status().unwrap().success());
+    assert!(!path.exists());
+}
+
+#[test]
 fn hidden_leases_share_one_retry_budget_until_manual_reconnect() {
     let fleet = Fleet::new();
     fleet.configure("Host offline", r#"{"hidden":["offline"]}"#);

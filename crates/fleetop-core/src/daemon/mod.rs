@@ -713,6 +713,18 @@ fn startup_lock() -> io::Result<std::fs::File> {
 }
 
 fn serve() -> io::Result<Connection> {
+    // A detached child may first run after its test runner has exited. Fence
+    // directory creation through listener publication against fixture teardown.
+    let fixture =
+        if let Some(root) = home().filter(|_| env::var_os("FLEETOP_TEST_FENCED").is_some()) {
+            let path = root.join("fixture.lock");
+            let gate = std::fs::File::open(&path)?;
+            gate.lock_shared()?;
+            path.metadata()?;
+            Some(gate)
+        } else {
+            None
+        };
     // During a coordinated replacement the helper holds the startup lock until acknowledgment.
     let resume = env::args_os()
         .nth(1)
@@ -730,6 +742,7 @@ fn serve() -> io::Result<Connection> {
     #[cfg(unix)]
     let (listener, _owner) = endpoint.listen()?;
     drop(guard);
+    drop(fixture);
     tray::run(generation, move || monitor(listener))
 }
 
