@@ -47,7 +47,7 @@ fn alert_help_and_invalid_targets_do_not_start_monitoring() {
         assert!(help.status.success());
         assert!(String::from_utf8(help.stdout).unwrap().contains("--json"));
     }
-    let errors = fleet.json(&["alert", "add", "secret", "--bad", "extra"], 2);
+    let errors = fleet.json(&["alert", "add", "train", "secret", "--bad", "extra"], 2);
     assert_eq!(errors["errors"].as_array().unwrap().len(), 3);
     let hidden = fleet.json(&["alert", "add", "secret"], 2);
     assert!(
@@ -80,6 +80,11 @@ fn fixed_alert_keeps_one_id_through_reorganization_and_hiding() {
     let mut desktop = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
         .unwrap()
         .unwrap();
+    assert!(
+        desktop
+            .set_fixed_alert(vec!["train".into(), "missing".into()], true)
+            .is_err()
+    );
     let mut feed = desktop.dashboard();
     let alerts = feed.next_frame().unwrap().alerts;
     assert_eq!(alerts.len(), 1);
@@ -93,6 +98,12 @@ fn fixed_alert_keeps_one_id_through_reorganization_and_hiding() {
     fleet.json(&["hide", "train"], 0);
     fleet.json(&["unhide", "train"], 0);
     assert!(feed.next_frame().unwrap().alerts.is_empty());
+    let joint = desktop
+        .set_fixed_alert(vec!["train".into(), "eval".into()], true)
+        .unwrap()
+        .unwrap();
+    fleet.json(&["alert", "remove", &joint.id], 0);
+    assert!(desktop.dashboard().next_frame().unwrap().alerts.is_empty());
 }
 
 #[test]

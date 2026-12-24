@@ -697,7 +697,7 @@ function Test-Interaction($process) {
             Capture restarted
             if ($i -eq 12) { throw "Selection or readings lost on restart: $copied" }
             Wait-Frames $window 1600
-            Click 501 752
+            Click 484 752
             $cli.Arguments = 'alert list --json'
             $list = [Diagnostics.Process]::Start($cli)
             $records = ($list.StandardOutput.ReadToEnd() | ConvertFrom-Json).data.alerts
