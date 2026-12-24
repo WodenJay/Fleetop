@@ -13,6 +13,7 @@ pub struct DeviceUser {
 #[derive(Serialize, Deserialize)]
 pub struct DeviceDetails {
     pub processes_complete: bool,
+    pub users_complete: bool,
     pub users: Option<BTreeMap<String, DeviceUser>>,
     pub ignored_process_count: usize,
     pub unattributed_mib: Option<u64>,
@@ -27,7 +28,8 @@ pub struct DeviceDetails {
 }
 
 impl DeviceDetails {
-    pub(super) fn new(host: &Snapshot, gpu: &Gpu) -> Self {
+    fn new(host: &Snapshot, gpu: &Gpu) -> Self {
+        let on_device = |p: &&crate::model::Process| p.devices.iter().any(|d| d.id == gpu.id);
         let users = (gpu.processes_complete || gpu.has_jobs).then(|| {
             gpu.allocations
                 .iter()
@@ -56,11 +58,14 @@ impl DeviceDetails {
         Self {
             users,
             processes_complete: gpu.processes_complete,
-            ignored_process_count: host
-                .ignored_processes
-                .iter()
-                .filter(|p| p.devices.iter().any(|d| d.id == gpu.id))
-                .count(),
+            users_complete: gpu.processes_complete
+                && host
+                    .processes
+                    .iter()
+                    .flatten()
+                    .filter(on_device)
+                    .all(|p| p.user.is_some()),
+            ignored_process_count: host.ignored_processes.iter().filter(on_device).count(),
             unattributed_mib: gpu.unattributed_mib(),
             temperature_c: gpu.temperature_c,
             power_w: gpu.power_w,

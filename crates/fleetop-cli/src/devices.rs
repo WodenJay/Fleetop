@@ -31,7 +31,7 @@ Options:
 
 Starts background monitoring for all unhidden servers. Reuses connected
 samples up to 3 seconds old. Free requires complete process visibility, no
-active jobs and no positive utilization. Ignored jobs count toward measured
+non-ignored jobs and no positive utilization. Ignored jobs count toward measured
 memory but not user totals. A trailing + marks partial memory. An em dash
 means unavailable. Memory is used/total in MiB; job age is in seconds.
 
@@ -80,7 +80,7 @@ impl Row<'_> {
                     )
                 })
                 .collect();
-            if !self.details.processes_complete {
+            if !self.details.users_complete {
                 names.push("partial".into());
             }
             if names.is_empty() && d.occupancy == Occupancy::Taken {

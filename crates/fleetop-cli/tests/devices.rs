@@ -56,6 +56,8 @@ fn mixed_devices_keep_measured_totals_and_only_attribute_known_active_usage() {
             "sam":{"memory_mib":40,"memory_complete":true,"oldest_process_seconds":10}
         })
     );
+    assert_eq!(gpu["processes_complete"], true);
+    assert_eq!(gpu["users_complete"], false);
     assert_eq!(gpu["unattributed_mib"], 160);
     assert_eq!(gpu["temperature_c"], 42);
     assert_eq!(gpu["power_w"], 73.5);
@@ -68,6 +70,7 @@ fn mixed_devices_keep_measured_totals_and_only_attribute_known_active_usage() {
     assert_eq!(rows[1]["memory"]["used_mib"], 20);
     assert_eq!(rows[1]["occupancy"], "free");
     assert_eq!(rows[1]["users"], json!({}));
+    assert_eq!(rows[1]["users_complete"], true);
     assert_eq!(rows[1]["power_w"], 0.0);
     assert!(rows[1]["fan_percent"].is_null());
     assert!(
