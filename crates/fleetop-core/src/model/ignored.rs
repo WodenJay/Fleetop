@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IgnoreRule {
+    #[serde(default)]
+    pub id: String,
     pub user: String,
     pub program: String,
     command_hash: [u8; 32],
@@ -12,6 +14,14 @@ impl IgnoreRule {
     pub fn from_process(job: &Process) -> Option<Self> {
         let command = job.command.as_ref()?;
         Some(Self {
+            id: format!(
+                "{:010x}",
+                u64::from_be_bytes(
+                    ring::rand::generate(&ring::rand::SystemRandom::new())
+                        .ok()?
+                        .expose()
+                ) >> 24
+            ),
             user: job.user.clone()?,
             program: command.program.clone()?,
             command_hash: command.hash,
@@ -32,6 +42,19 @@ impl IgnoreRule {
 }
 
 impl Snapshot {
+    pub fn jobs(&self, all: bool) -> impl Iterator<Item = (&Process, bool)> {
+        let ignored = if all {
+            self.ignored_processes.as_slice()
+        } else {
+            &[]
+        };
+        self.processes
+            .iter()
+            .flatten()
+            .map(|p| (p, false))
+            .chain(ignored.iter().map(|p| (p, true)))
+    }
+
     pub fn apply_rules(&mut self, rules: &[IgnoreRule]) {
         if rules.is_empty() && self.ignored_processes.is_empty() {
             return;

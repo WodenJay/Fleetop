@@ -4,6 +4,7 @@ mod hosts;
 mod output;
 mod ps;
 mod query;
+mod rules;
 mod watch;
 
 use output::Error;
@@ -18,6 +19,8 @@ Commands:
   status     Show live server and accelerator usage
   devices    List accelerators, users and hardware readings
   ps         List jobs using accelerators
+  ignore     Ignore an exact command selected by live PID
+  unignore   Remove a saved rule by ID
   hosts      List configured SSH aliases, including hidden servers
   help       Show this guide
 
@@ -74,7 +77,7 @@ fn main() -> ExitCode {
             Ok(arg)
                 if matches!(
                     command.as_deref(),
-                    Some("hosts" | "daemon" | "status" | "devices" | "ps")
+                    Some("hosts" | "daemon" | "status" | "devices" | "ps" | "ignore" | "unignore")
                 ) =>
             {
                 args.push(arg)
@@ -94,6 +97,7 @@ fn main() -> ExitCode {
     }
     match command {
         "status" | "devices" | "ps" => return query::run(command, options, args, errors),
+        "ignore" | "unignore" => return rules::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "" | "help" => (),
