@@ -49,6 +49,23 @@ fn alert_help_and_invalid_targets_do_not_start_monitoring() {
     }
     let errors = fleet.json(&["alert", "add", "train", "secret", "--bad", "extra"], 2);
     assert_eq!(errors["errors"].as_array().unwrap().len(), 3);
+    let invalid = fleet.json(
+        &[
+            "alert",
+            "add",
+            "train",
+            "--vendor",
+            "bad",
+            "--model",
+            " ",
+            "--min-count",
+            "0",
+            "--min-memory",
+            "64",
+        ],
+        2,
+    );
+    assert_eq!(invalid["errors"].as_array().unwrap().len(), 4);
     let hidden = fleet.json(&["alert", "add", "secret"], 2);
     assert!(
         hidden["errors"][0]["message"]
@@ -70,8 +87,11 @@ fn dynamic_alerts_only_count_live_samples_during_membership() {
     fleet.configure("Include *.conf\nHost stable", "{}");
     fleet.json(&["group", "create", "Lab"], 0);
     fleet.json(&["alert", "add", "stable"], 0);
-    fleet.json(&["alert", "add"], 0);
-    fleet.json(&["alert", "add", "--group", "Lab"], 0);
+    fleet.json(&["alert", "add", "--model", "H100"], 0);
+    fleet.json(
+        &["alert", "add", "--group", "Lab", "--min-memory", "64GiB"],
+        0,
+    );
     let config = fleet.0.path().join(".ssh/train.conf");
     std::fs::write(&config, "Host train\nhostname old").unwrap();
     fleet.json(&["hosts", "train"], 0);
@@ -222,6 +242,32 @@ fn desktop_registration_can_be_listed_and_canceled_by_id() {
         serde_json::json!([])
     );
     fleet.json(&["alert", "remove", &waiting.id], 2);
+}
+
+#[test]
+fn simple_reminder_and_vendor_conditions_confirm_independently() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    let amd = fleet.json(&["alert", "add", "train", "--vendor", "amd"], 0);
+    let mut desktop = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    desktop.set_alert("train", true).unwrap();
+    let mut feed = desktop.dashboard();
+    assert_eq!(feed.next_frame().unwrap().alerts.len(), 2);
+    fleet.sample("train", 1024);
+    assert!(
+        feed.next_frame()
+            .unwrap()
+            .alerts
+            .iter()
+            .all(|a| a.triggered.is_none())
+    );
+    fleet.sample("train", 2048);
+    let alerts = feed.next_frame().unwrap().alerts;
+    assert_eq!(alerts[0].id, amd["data"]["id"]);
+    assert!(alerts[0].triggered.is_none());
+    assert!(alerts[1].triggered.is_some());
 }
 
 #[test]

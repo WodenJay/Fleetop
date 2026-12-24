@@ -672,7 +672,11 @@ impl Live {
         let mut added = None;
         match edit {
             super::AlertEdit::Remove(id) => next.remove_alert(&id)?,
-            super::AlertEdit::Set { mut targets, armed } => {
+            super::AlertEdit::Set {
+                mut targets,
+                armed,
+                condition,
+            } => {
                 let organization = &next.settings.organization;
                 match &mut targets {
                     AlertTarget::Fixed(aliases) => {
@@ -700,13 +704,17 @@ impl Live {
                     }
                     _ => (),
                 }
-                let matches = |alert: &Alert| alert.waiting_default() && alert.targets == targets;
+                let matches = |alert: &Alert| {
+                    alert.triggered.is_none()
+                        && alert.targets == targets
+                        && alert.condition == condition
+                };
                 let current = next.alerts.iter().find(|alert| matches(alert));
                 if current.is_some() == armed {
                     return Ok(current.cloned());
                 }
                 if armed {
-                    let alert = Alert::new(targets)?;
+                    let alert = Alert::new(targets, condition)?;
                     next.alerts.push(alert.clone());
                     added = Some(alert);
                 } else {

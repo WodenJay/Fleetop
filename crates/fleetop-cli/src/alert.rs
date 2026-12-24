@@ -14,9 +14,9 @@ fn help(action: &str) {
             "list --json",
         ),
         "add" => (
-            "Register one alert. Omit targets to follow all visible servers, including future discoveries.\n--group NAME follows visible members of one original group, including pinned members.\nUse SSH aliases instead for a fixed selection. Starts monitoring if needed.\nReturns immediately. The first server with a free accelerator in two consecutive live samples wins.\nHiding a server removes it from a fixed set. Hiding the last fixed server cancels that alert.\nRepeating the request returns the same waiting alert. Closing Fleetop clients keeps it active.\nUse fleetop free for current availability or fleetop free --watch for live updates.",
-            "add [<ALIAS>... | --group NAME]",
-            "add train eval",
+            "Register one alert. Omit targets to follow all visible servers, including future discoveries.\n--group NAME follows visible members of one original group, including pinned members.\nUse SSH aliases instead for a fixed selection. Starts monitoring if needed.\nReturns immediately. The first server meeting all conditions in two consecutive live samples wins.\nHiding a server removes it from a fixed set. Hiding the last fixed server cancels that alert.\nRepeating the request returns the same waiting alert. Closing Fleetop clients keeps it active.\nUse fleetop free for current availability or fleetop free --watch for live updates.",
+            "add [<ALIAS>... | --group NAME] [OPTIONS]\n\nConditions (all must match):\n  --vendor NAME     nvidia, amd, ascend or tpu\n  --model TEXT      Model substring, ignoring case\n  --min-count N     Minimum free devices on one server from one vendor (positive integer, default 1)\n  --min-memory SIZE Minimum remaining per device (positive integer in MiB or GiB; 1 GiB = 1024 MiB). Unknown capacity cannot qualify with this option.",
+            "add train eval --vendor nvidia --model H100 --min-count 4 --min-memory 64GiB\n  fleetop alert add --group Lab --model H100\n  fleetop alert add",
         ),
         "remove" => (
             "Cancel a waiting alert or delete a triggered record. Use the full ID from alert list.\nDoes not start monitoring.",
@@ -55,7 +55,7 @@ fn show(alert: &Alert) {
         "{state}  {}  {}  {}",
         clean(&alert.id),
         clean(&alert.targets.label()),
-        alert.condition.label()
+        clean(&alert.condition.label())
     ));
     if let Some(trigger) = &alert.triggered {
         output::line(format!(
@@ -72,6 +72,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     let mut literal = false;
     let mut args = args.into_iter().peekable();
     let mut scope = fleetop_core::settings::GroupScope::default();
+    let mut filter = fleetop_core::filter::Filter::default();
     while let Some(arg) = args.next() {
         if !literal && arg == "--" {
             literal = true;
@@ -79,13 +80,16 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             values.push(arg);
         } else if !options.flag(&arg)
             && !(values.first().is_some_and(|action| action == "add")
-                && arg == "--group"
+                && matches!(
+                    arg.as_str(),
+                    "--group" | "--vendor" | "--model" | "--min-count" | "--min-memory"
+                )
                 && crate::filters::flag(
                     "free",
                     &arg,
                     &mut args,
                     &mut scope,
-                    &mut Default::default(),
+                    &mut filter,
                     &mut errors,
                 ))
         {
@@ -180,9 +184,9 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             } else {
                 AlertTarget::AllVisible
             };
-            let alert = match Client::start()
-                .and_then(|mut client| client.set_scoped_alert(target, true))
-            {
+            let alert = match Client::start().and_then(|mut client| {
+                client.add_alert(target, fleetop_core::daemon::Condition::from_filter(filter))
+            }) {
                 Ok(Some(alert)) => alert,
                 Ok(None) => return failure(io::Error::other("Missing alert record.")),
                 Err(e) => return failure(e),

@@ -32,6 +32,10 @@ impl Selection {
         self.aliases.contains(alias)
     }
 
+    pub(super) fn targets(&self) -> Vec<String> {
+        self.aliases.iter().cloned().collect()
+    }
+
     pub(super) fn len(&self) -> usize {
         self.aliases.len()
     }
@@ -152,7 +156,7 @@ impl Fleetop {
                     .icon(Icon::new(IconName::Bell).size(dp(14.)))
                     .tooltip("Notify once when a device frees on any selected host")
                     .on_click(cx.listener(|app, _, window, cx| {
-                        let targets = app.selection.aliases.iter().cloned().collect();
+                        let targets = app.selection.targets();
                         let result = fleetop_core::daemon::Client::connect().and_then(|client| {
                             client
                                 .ok_or_else(|| std::io::Error::other("Fleetop is disconnected."))?

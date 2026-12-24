@@ -1,4 +1,5 @@
 use crate::{app::Fleetop, settings::PINNED, ssh::terminal, ui::dp};
+use fleetop_core::daemon::AlertTarget;
 use gpui_kit::{
     component::{
         Icon, IconName, Sizable, WindowExt,
@@ -126,6 +127,12 @@ pub(super) fn menu(
                 .separator();
         }
         let pinned = layout.pinned(&alias);
+        let selection = &entity.read(cx).selection;
+        let custom = if selection.len() > 1 && selection.contains(&alias) {
+            "Custom alert for selection…"
+        } else {
+            "Custom availability alert…"
+        };
         let action = |label: &str, change: Change| {
             let view = view.clone();
             let alias = alias.clone();
@@ -146,6 +153,7 @@ pub(super) fn menu(
                 },
                 Change::Alert(!armed),
             ))
+            .item(action(custom, Change::CustomAlert))
             .separator()
             .item(action(
                 if pinned { "Unpin" } else { "Pin to top" },
@@ -175,6 +183,7 @@ enum Change {
     Copy,
     Terminal,
     Alert(bool),
+    CustomAlert,
     Hide,
     Pin,
     Move(String),
@@ -227,6 +236,14 @@ impl Change {
                 if let Err(e) = terminal::open(alias, app.layout.terminal.active_template()) {
                     window.push_notification(Notification::error(terminal::open_error(e)), cx);
                 }
+            }
+            Self::CustomAlert => {
+                let targets = if app.selection.contains(alias) {
+                    app.selection.targets()
+                } else {
+                    vec![alias.to_owned()]
+                };
+                custom_alert(AlertTarget::Fixed(targets), window, cx);
             }
             Self::Alert(armed) => {
                 let result = fleetop_core::daemon::Client::connect().and_then(|client| {
@@ -283,6 +300,98 @@ impl Change {
             Self::NewGroup => prompt(Prompt::Create(Some(alias.into())), window, cx),
         }
     }
+}
+
+pub(super) fn custom_alert(targets: AlertTarget, window: &mut Window, cx: &mut Context<Fleetop>) {
+    use fleetop_core::{
+        daemon::{Client, Condition},
+        filter::{Filter, memory_mib, vendor},
+    };
+    let fields = [
+        ("Vendor", "nvidia, amd, ascend or tpu"),
+        ("Model contains", "e.g. H100"),
+        ("Minimum free devices from one vendor", "1"),
+        (
+            "Minimum memory remaining per device",
+            "e.g. 64GiB or 65536MiB",
+        ),
+    ]
+    .map(|(label, hint)| {
+        (
+            label,
+            cx.new(|cx| InputState::new(window, cx).placeholder(hint)),
+        )
+    });
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let label = match &targets {
+            AlertTarget::Fixed(aliases) if aliases.len() > 1 => {
+                format!("{} selected hosts", aliases.len())
+            }
+            _ => targets.label(),
+        };
+        let targets = targets.clone();
+        let inputs = fields.clone();
+        dialog
+            .title(format!("Availability alert · {label}"))
+            .description("Leave any field blank to skip that condition.")
+            .children(fields.iter().map(|(label, input)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(dp(4.))
+                    .child(*label)
+                    .child(Input::new(input))
+            }))
+            .show_cancel(true)
+            .ok_text("Create alert")
+            .on_ok(move |_, window, cx| {
+                let [v, model, count, memory] = inputs
+                    .each_ref()
+                    .map(|(_, input)| input.read(cx).value().trim().to_owned());
+                let submit = || -> Result<(), String> {
+                    let filter = Filter {
+                        vendor: if v.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                vendor(&v.to_ascii_lowercase())
+                                    .ok_or("Choose nvidia, amd, ascend or tpu.")?,
+                            )
+                        },
+                        model: (!model.is_empty()).then_some(model.clone()),
+                        min_count: if count.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                count
+                                    .parse()
+                                    .map_err(|_| "Enter a positive device count.")?,
+                            )
+                        },
+                        min_memory_mib: if memory.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                memory_mib(&memory)
+                                    .ok_or("Enter a positive whole number with MiB or GiB.")?,
+                            )
+                        },
+                        ..Default::default()
+                    };
+                    Client::connect()
+                        .map_err(|e| e.to_string())?
+                        .ok_or("Fleetop is disconnected.")?
+                        .add_alert(targets.clone(), Condition::from_filter(filter))
+                        .map_err(|e| e.to_string())?;
+                    Ok(())
+                };
+                if let Err(error) = submit() {
+                    window.push_notification(Notification::error(error), cx);
+                    return false;
+                }
+                true
+            })
+    });
 }
 
 fn group_edit(
@@ -358,7 +467,9 @@ fn prompt(action: Prompt, window: &mut Window, cx: &mut Context<Fleetop>) {
         ),
         Prompt::Remove(group) => (
             "Remove group?",
-            format!("Move all members of {group} to Hosts and keep their settings."),
+            format!(
+                "Move all members of {group} to Hosts, keep their settings and cancel alerts for this group."
+            ),
             String::new(),
             "Remove",
         ),
