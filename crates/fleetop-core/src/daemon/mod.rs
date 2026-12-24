@@ -92,7 +92,7 @@ pub struct Info {
 
 #[derive(Serialize, Deserialize)]
 enum AlertEdit {
-    Set { alias: String, armed: bool },
+    Set { targets: Vec<String>, armed: bool },
     Remove(String),
 }
 
@@ -380,10 +380,15 @@ impl Client {
     }
 
     pub fn set_alert(&mut self, alias: &str, armed: bool) -> io::Result<Option<Alert>> {
-        self.edit_alert(AlertEdit::Set {
-            alias: alias.to_owned(),
-            armed,
-        })
+        self.set_fixed_alert(vec![alias.to_owned()], armed)
+    }
+
+    pub fn set_fixed_alert(
+        &mut self,
+        targets: Vec<String>,
+        armed: bool,
+    ) -> io::Result<Option<Alert>> {
+        self.edit_alert(AlertEdit::Set { targets, armed })
     }
 
     pub fn ignore(alias: String, pid: u32) -> io::Result<()> {
