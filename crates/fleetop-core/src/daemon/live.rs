@@ -1011,6 +1011,9 @@ impl StatusOptions {
 impl Readings {
     fn save(&mut self, next: Document) -> io::Result<()> {
         self.file.save(&next)?;
+        if next.preferences != self.document.preferences {
+            super::shortcut::configure(&next.preferences);
+        }
         self.confirmations.retain(|(id, alias), _| {
             next.alerts
                 .iter()

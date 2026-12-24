@@ -55,10 +55,12 @@ pub(super) fn run(
     monitor: impl FnOnce() -> io::Result<Connection> + Send + 'static,
 ) -> io::Result<Connection> {
     if super::home().is_some() {
+        super::shortcut::worker();
         return monitor();
     }
     #[cfg(target_os = "linux")]
     {
+        super::shortcut::worker();
         // ksni owns its D-Bus thread and needs neither GTK nor a display connection.
         let _icon = env::var_os("DBUS_SESSION_BUS_ADDRESS").and_then(|_| create().ok());
         monitor()
@@ -68,22 +70,28 @@ pub(super) fn run(
         use windows_sys::Win32::{
             System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*,
         };
-        let Ok(_icon) = create() else {
-            return monitor();
-        };
-        // Creating the tray window establishes the message queue on this thread.
+        let _icon = create().ok();
+        // Even if the tray fails, establish the message queue for shortcut registration.
+        let mut message = MSG::default();
+        unsafe {
+            PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+        }
         // Keep monitoring independent of the native menu's modal loop.
         let owner = unsafe { GetCurrentThreadId() };
+        let mut shortcuts = super::shortcut::windows(owner);
         let worker = thread::spawn(move || {
             let result = monitor();
             // SAFETY: the tray owner stays alive until this worker returns.
             unsafe { PostThreadMessageW(owner, WM_QUIT, 0, 0) };
             result
         });
-        let mut message = MSG::default();
         // SAFETY: GetMessage initializes the MSG passed to the dispatcher.
         unsafe {
             while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                if message.message == WM_APP && message.hwnd.is_null() {
+                    shortcuts();
+                    continue;
+                }
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
@@ -108,9 +116,8 @@ pub(super) fn run(
         }
         let app = NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-        let Ok(_icon) = create() else {
-            return monitor();
-        };
+        let _icon = create().ok();
+        super::shortcut::macos();
         // AppKit must own the main thread. Keep the shutdown pipe open until exit.
         thread::spawn(move || {
             let result = monitor();
@@ -122,6 +129,10 @@ pub(super) fn run(
 }
 
 pub fn show() -> io::Result<()> {
+    launch(false)
+}
+
+pub(super) fn launch(shortcut: bool) -> io::Result<()> {
     let exe = super::gui_executable()?;
     if !exe.is_file() {
         return Err(io::Error::new(
@@ -145,6 +156,9 @@ pub fn show() -> io::Result<()> {
             ));
         }
         command.current_dir(home).args(["--ui-smoke", "--tray"]);
+    }
+    if shortcut {
+        command.arg("--shortcut");
     }
     let mut child = command
         .stdin(Stdio::null())
