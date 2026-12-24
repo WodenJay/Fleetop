@@ -66,6 +66,10 @@ pub fn appimage(exe: &Path) -> io::Result<Option<PathBuf>> {
     std::fs::canonicalize(image).map(Some)
 }
 
+#[cfg(unix)]
+use local::endpoint;
+
+#[cfg(windows)]
 fn endpoint(home: Option<&Path>) -> io::Result<Endpoint> {
     let Some(home) = home else {
         return Endpoint::new("");
@@ -693,7 +697,12 @@ fn serve() -> io::Result<Connection> {
     if let Some(expected) = env::args().nth(2) {
         check_generation(expected.parse().map_err(io::Error::other)?, generation)?;
     }
-    let listener = endpoint(home().as_deref())?.listen()?;
+    let endpoint = endpoint(home().as_deref())?;
+    #[cfg(windows)]
+    let listener = endpoint.listen()?;
+    // The accept thread outlives monitor, so keep Unix endpoint ownership here.
+    #[cfg(unix)]
+    let (listener, _owner) = endpoint.listen()?;
     drop(guard);
     tray::run(generation, move || monitor(listener))
 }
