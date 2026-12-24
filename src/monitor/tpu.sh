@@ -1,7 +1,16 @@
-if command -v tpu-info >/dev/null; then
+# Avoid a Python startup and per-function sysfs reads on ordinary Servers.
+    tpu_candidate() {
+        command -v python3 >/dev/null || return 1
+        if [ -r /proc/bus/pci/devices ]; then
+            grep -qsE '^[[:xdigit:]]+[[:space:]]+1ae000(27|5e|62|63|6f|76)[[:space:]]' /proc/bus/pci/devices
+        else
+            grep -qsxE '0x00(27|5e|62|63|6f|76)' /sys/bus/pci/devices/*/device
+        fi
+    }
+    if command -v tpu-info >/dev/null || tpu_candidate; then
         collect tpu <<'TPU'
 exec python3 -IB - <<'PY'
-import json, math, os, re, stat, subprocess
+import json, math, os, re, shutil, stat, subprocess
 from pathlib import Path
 
 os.environ.update(TERM='dumb', NO_COLOR='1', COLUMNS='240', PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1')
@@ -20,6 +29,10 @@ def number(value, scale=1):
 chips = {}
 metrics = {}
 handles = {}
+physical = {}
+incomplete = set()
+verified = {}
+vfio_owners = {}
 
 def chip(path, model, pids, aliases=()):
     if not re.fullmatch(r'TPU ?[a-zA-Z0-9]+', model):
@@ -89,32 +102,35 @@ def table(text):
 
 proc = Path('/proc')
 
-def node_id(path):
+def character_device(path, entry):
     try:
         node = os.stat(path)
-        if not stat.S_ISCHR(node.st_mode):
-            return None
+        dev = (entry / 'dev').read_text().strip()
+    except OSError:
+        return None
+    if stat.S_ISCHR(node.st_mode) and dev == f'{os.major(node.st_rdev)}:{os.minor(node.st_rdev)}':
+        return node.st_rdev
+
+def node_id(path):
+    if path in verified:
+        return verified[path]
+    try:
         name = Path(path).name
         if path.startswith('/dev/vfio/'):
             # tpu-info can guess a group number even when the group belongs
             # to another device. Never certify an unverified group as empty.
-            group = Path('/sys/kernel/iommu_groups') / name / 'devices'
+            group = sysfs / 'kernel/iommu_groups' / name / 'devices'
             members = list(group.iterdir())
             if len(members) != 1:
                 return None
             pci = members[0]
-            if (pci / 'vendor').read_text().strip() != '0x1ae0':
+            if not pci_model(pci) or (pci / 'vfio-dev').exists():
                 return None
-            if (pci / 'device').read_text().strip() not in ('0x0062', '0x0063', '0x006f', '0x0076'):
+            if (pci / 'driver').resolve(strict=True).name != 'vfio-pci':
                 return None
-            if (pci / 'vfio-dev').exists():
-                return None
-        else:
-            dev = (Path('/sys/class/accel') / name / 'dev').read_text().strip()
-            if dev != f'{os.major(node.st_rdev)}:{os.minor(node.st_rdev)}':
-                return None
-        return node.st_rdev
-    except OSError:
+            return character_device(path, sysfs / 'class/vfio' / name)
+        return character_device(path, sysfs / 'class/accel' / name)
+    except (OSError, RuntimeError):
         pass
 
 def host_visible():
@@ -133,10 +149,12 @@ def scan(owners):
     # Keep positive evidence even if another process cannot be inspected.
     complete = host_visible()
     nodes = {}
+    paths = set()
     for path in owners:
         device = node_id(path)
         if device is not None:
             nodes[device] = path
+            paths.add(path)
     try:
         processes = os.listdir(proc)
     except OSError:
@@ -154,42 +172,132 @@ def scan(owners):
             link = directory / fd
             try:
                 target = os.readlink(link)
-                if target in owners:
+                if target in paths and target not in verified:
                     owners[target].add(int(pid))
-                elif 'vfio-device' in target:
-                    complete = False
+                elif target.endswith('[vfio-device]') and (vfio_owners or not physical):
+                    # A device FD can outlive the group FD that created it.
+                    try:
+                        info = (directory.parent / 'fdinfo' / fd).read_text()
+                        match = re.search(r'^vfio-device-syspath:\s*(.+)$', info, re.M)
+                        device = Path(match[1]).resolve(strict=True) if match else None
+                    except (OSError, RuntimeError):
+                        device = None
+                    if device in vfio_owners:
+                        vfio_owners[device].add(int(pid))
+                    elif not device or not physical:
+                        complete = False
                 elif target.startswith('/'):
-                    device = os.stat(link).st_rdev
-                    if device in nodes:
-                        owners[nodes[device]].add(int(pid))
+                    node = os.stat(link)
+                    if stat.S_ISCHR(node.st_mode) and node.st_rdev in nodes:
+                        owners[nodes[node.st_rdev]].add(int(pid))
             except FileNotFoundError:
-                # A descriptor may close between listdir and readlink.
-                continue
+                # Only a closed descriptor can safely disappear during the scan.
+                if link.is_symlink():
+                    complete = False
             except OSError:
                 complete = False
     if complete and '1' in processes and len(nodes) == len(owners):
-        return set(nodes.values())
+        return paths
     return set()
 
+sysfs = Path('/sys')
+models = {('0x0027', '0x004e'): 'TPU v2', ('0x0027', '0x004f'): 'TPU v3',
+          ('0x0063', '0x00af'): 'TPU v5e', ('0x0062', '0x00ad'): 'TPU v5p',
+          ('0x006f', '0x00d1'): 'TPU v6e', ('0x0076', '0x00f2'): 'TPU7x'}
+
+def pci_model(pci):
+    if (pci / 'vendor').read_text().strip() != '0x1ae0':
+        return None
+    device = (pci / 'device').read_text().strip()
+    if device == '0x005e':
+        return 'TPU v4'
+    if (pci / 'subsystem_vendor').read_text().strip() == '0x1ae0':
+        return models.get((device, (pci / 'subsystem_device').read_text().strip()))
+
+def function_nodes(pci, functions, owners):
+    device = pci.resolve(strict=True)
+    if not (pci / 'driver').is_symlink() or (pci / 'driver').resolve(strict=True).name != 'vfio-pci':
+        for entry in (sysfs / 'class/accel').glob('accel[0-9]*'):
+            if device in entry.resolve(strict=True).parents:
+                yield '/dev/' + entry.name, entry
+        return
+
+    vfio_owners[device] = owners
+    # A cdev names one function even when the group also contains other hardware.
+    try:
+        entries = list((pci / 'vfio-dev').iterdir())
+    except FileNotFoundError:
+        entries = []
+    for entry in entries:
+        try:
+            (entry / 'dev').stat()
+        except FileNotFoundError:
+            continue  # Kernels without CONFIG_VFIO_DEVICE_CDEV also expose vfio-dev.
+        yield '/dev/vfio/devices/' + entry.name, entry
+    group = (pci / 'iommu_group').resolve(strict=True)
+    members = {m.resolve(strict=True) for m in (group / 'devices').iterdir()}
+    if (group.name.isdecimal() and group.parent == (sysfs / 'kernel/iommu_groups').resolve(strict=True)
+            and device in members and members <= {f.resolve(strict=True) for f in functions}):
+        yield '/dev/vfio/' + group.name, sysfs / 'class/vfio' / group.name
+    else:
+        incomplete.add(pci.stem)
+
+def native():
+    slots = {}
+    for pci in sorted((sysfs / 'bus/pci/devices').glob('*.*')):
+        try:
+            model = pci_model(pci)
+        except OSError:
+            incomplete.add(pci.stem)
+            continue
+        if model:
+            slots.setdefault(pci.stem, (model, []))[1].append(pci)
+    for slot, (model, functions) in slots.items():
+        owners = set()
+        nodes = set()
+        for pci in functions:
+            mapped = False
+            try:
+                for path, entry in function_nodes(pci, functions, owners):
+                    device = character_device(path, entry)
+                    if device is None:
+                        incomplete.add(slot)
+                        continue
+                    verified[path] = device
+                    nodes.add(path)
+                    mapped = True
+            except (OSError, RuntimeError):
+                incomplete.add(slot)
+            if not mapped:
+                incomplete.add(slot)
+        path = min(nodes, default=slot)
+        physical[path] = slot
+        chips[path] = (model, owners)
+        for node in nodes:
+            handles[node] = owners
+
 # TPU observations
-try:
-    output = query('dashboard', '--no-streaming', '--format', 'json')
-except subprocess.CalledProcessError as error:
-    if error.returncode != 2:
-        raise
-    output = query()
-# Early versions ignore arguments and return a Rich table even on success.
 unresolved = False
-if output.lstrip().startswith('{'):
-    dashboard(json.loads(output))
+if shutil.which('tpu-info'):
+    try:
+        output = query('dashboard', '--no-streaming', '--format', 'json')
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 2:
+            raise
+        output = query()
+    # Early versions ignore arguments and return a Rich table even on success.
+    if output.lstrip().startswith('{'):
+        dashboard(json.loads(output))
+    else:
+        unresolved = table(output)
 else:
-    unresolved = table(output)
+    native()
 for path, (model, owners) in chips.items():
-    print(path, model, *metrics.get(path, ('-', '-', '-')), '-', path, sep=',')
+    print(path, model, *metrics.get(path, ('-', '-', '-')), '-', physical.get(path, path), sep=',')
 print('@fleetop:process')
-visible = scan(handles) if handles else set()
+visible = scan(handles) if handles or vfio_owners else set()
 for path, (_, owners) in chips.items():
-    if path in visible and not unresolved:
+    if path in visible and physical.get(path) not in incomplete and not unresolved:
         print('gpu', path)
     for pid in owners:
         print('job', path, pid, '-')
