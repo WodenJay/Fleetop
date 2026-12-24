@@ -9,7 +9,7 @@ $repo = Split-Path $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
 if ($LASTEXITCODE) { throw 'Fleetop build failed' }
-$usesCli = $Scenario -in 'select','notes','users','alerts','filters'
+$usesCli = $Scenario -in 'tray','select','notes','users','alerts','filters'
 if ($usesCli) {
     & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
     if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
@@ -423,13 +423,15 @@ function Test-Interaction($process) {
             Click 1058 216
             Capture enabled
             if ((Get-Content "$root\login" -Encoding UTF8) -ne ('"' + $start.FileName + '" --autostart')) { throw 'Wrong login command' }
-            Click 1053 265
-            Capture quit
-            if (!(Test-Path "$root\login")) { throw 'Close preference disabled login' }
             Click 1058 216
             Capture disabled
             if (Test-Path "$root\login") { throw 'Cannot disable login independently' }
             if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Duplicate monitoring' }
+            Click 1058 216
+            Wait-Frames $window 450
+            if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000)) { throw 'Login kept the GUI open' }
+            if (!(Test-Path "$root\login")) { throw 'Closing the GUI disabled login' }
+            return
         }
         'coldpeek' {
             Assert-OneActivationRequest $window 'tray after Peek'
@@ -438,7 +440,7 @@ function Test-Interaction($process) {
             Assert-OneActivationRequest $window 'cold Toggle'
             Click 968 24
             Capture general
-            Click 922 315
+            Click 922 273
             Capture recording
             Show-FromTray '--press'
             Wait-Frames $window 250
@@ -454,30 +456,49 @@ function Test-Interaction($process) {
             }
             Set-Content "$root\foreground.txt" focused -Encoding ASCII
             Show-FromTray '--press'
-            Start-Sleep -Milliseconds 600
-            if ([Shot]::IsWindowVisible($window)) { throw 'Focused window still visible' }
+            if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'Focused Toggle did not exit the GUI' }
             Write-Output "PASS: $Mode $Scenario"
             return
         }
         'tray' {
             Assert-OneActivationRequest $window 'startup'
-            foreach ($step in 'close','click','close','relaunch') {
-                $visible = $step -notin 'close'
-                if ($step -eq 'close' -and !$process.CloseMainWindow()) { throw 'Close request failed' }
-                if ($step -eq 'click') { Show-FromTray }
-                # A second launch must show the running instance, then exit.
-                if ($step -eq 'relaunch' -and !([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Relaunch did not exit' }
-                for ($i=0; $i -lt 50; $i++) {
-                    Start-Sleep -Milliseconds 100
-                    $process.Refresh()
-                    if ($process.HasExited) { throw 'Tray process exited' }
-                    $window = $process.MainWindowHandle
-                    if (($window -ne [IntPtr]::Zero) -eq $visible) { break }
-                }
-                if ($i -eq 50) { throw "Expected window visible after $step" }
-                if ($visible) { Assert-OneActivationRequest $window $step }
+            Click 805 24
+            Wait-Frames $window 450
+            foreach ($ch in 'lab-01'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Capture filtered
+            $cli.Arguments = 'status lab-01 --json --watch --count 5'
+            $watch = [Diagnostics.Process]::Start($cli)
+            try {
+                $first = $watch.StandardOutput.ReadLineAsync()
+                if (!$first.Wait(5000) -or ($first.Result | ConvertFrom-Json).data.servers[0].devices.Count -ne 8) { throw 'Watch did not start' }
+                if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000) -or $process.ExitCode) { throw 'Closing did not exit the GUI cleanly' }
+                Copy-Item "$root\lab-04.sample" "$root\lab-01.sample" -Force
+                $tail = $watch.StandardOutput.ReadToEndAsync()
+                if (!$watch.WaitForExit(8000) -or $watch.ExitCode) { throw 'Watch interrupted by close' }
+                $last = ($tail.Result.Trim() -split "`n")[-1] | ConvertFrom-Json
+                if ($last.data.servers[0].devices.Count -ne 4) { throw 'Watch missed the new sample' }
+            } finally {
+                if (!$watch.HasExited) { $watch.Kill() }
+                $watch.Dispose()
             }
-            Capture restored
+            Show-FromTray
+            for ($i=0; $i -lt 50 -and (Get-Content "$root\gui.pid") -eq $process.Id; $i++) { Start-Sleep -Milliseconds 100 }
+            $restored = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+            try {
+                for ($i=0; $i -lt 50 -and $restored.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $restored.Refresh() }
+                $window = $restored.MainWindowHandle
+                Capture restored
+                Assert-OneActivationRequest $window 'tray launch'
+                if ((Changes filtered restored 260 160 700 280) -lt 200) { throw 'Search survived a fresh session' }
+                if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Collector restarted' }
+                if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Relaunch did not exit' }
+                Wait-Frames $window 500
+                Assert-OneActivationRequest $window 'relaunch'
+            } finally {
+                if (!$restored.HasExited -and (!$restored.CloseMainWindow() -or !$restored.WaitForExit(5000))) { $restored.Kill() }
+                $restored.Dispose()
+            }
+            return
         }
         'peek' {
             Assert-OneActivationRequest $window 'startup'
@@ -664,6 +685,13 @@ function Test-Interaction($process) {
             Capture retried
             $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
             if ($saved.text -ne 'external-latestYZ') { throw "Retry lost draft: $($saved.text)" }
+            Click $x $y
+            Wait-Frames $window 450
+            Send-Input $window 0x102 ([int][char]'Q') 1
+            if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000) -or $process.ExitCode) { throw 'Could not exit with an unfinished note' }
+            $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+            if ($saved.text -ne 'external-latestYZQ') { throw 'Closing lost the last edit' }
+            return
         }
         'draft' {
             # Only offline lab-12 is shown. It recovers into a collapsed group during the edit.
@@ -732,6 +760,14 @@ function Test-Interaction($process) {
             }
             Capture restarted
             if ($i -eq 12) { throw "Selection or readings lost on restart: $copied" }
+            Wait-Frames $window 1600
+            Click 484 752
+            $cli.Arguments = 'alert list --json'
+            $list = [Diagnostics.Process]::Start($cli)
+            $records = ($list.StandardOutput.ReadToEnd() | ConvertFrom-Json).data.alerts
+            if (!$list.WaitForExit(5000) -or $list.ExitCode -or $records.Count -ne 1 -or
+                ($records[0].targets -join ',') -ne "lab-01,$($pick.gpus.Split(':')[0])") { throw 'Expected one alert for both picks' }
+            $list.Dispose()
             # The second pick rides along with lab-01.
             $order = Drag-FirstCard
             if ($order -ne ($aliases[$pick.order + (4..7)] -join ',')) { throw "Unexpected saved order: $order" }

@@ -38,15 +38,6 @@ pub enum Appearance {
 
 pub use fleetop_core::sounds::AlertSound;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CloseAction {
-    Quit,
-    #[default]
-    #[serde(other)]
-    Hide,
-}
-
 /// Who downloads and installs updates. Checking for them happens either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -127,7 +118,6 @@ pub struct Layout {
     pub pending_note: Option<Draft>,
     pub theme: Appearance,
     pub alert_sound: AlertSound,
-    pub close: CloseAction,
     pub updates: UpdateMode,
     pub window_hotkey: crate::hotkey::Binding,
     pub shortcut_mode: ShortcutMode,
@@ -518,17 +508,26 @@ args 42 1 {args}
     }
 
     #[test]
-    fn closing_hides_to_tray_by_default_and_remembers_quit() {
-        for json in ["{}", r#"{"close":"future"}"#] {
-            let mut layout: Layout = serde_json::from_str(json).unwrap();
-            assert_eq!(layout.close, CloseAction::Hide);
-            layout.close = CloseAction::Quit;
-            let saved = serde_json::to_string(&layout).unwrap();
-            assert_eq!(
-                serde_json::from_str::<Layout>(&saved).unwrap().close,
-                CloseAction::Quit
-            );
-        }
+    fn a_new_session_restores_layout_without_a_close_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        fs::write(&path, r#"{"close":"quit"}"#).unwrap();
+        let mut layout = Layout::open(Some(path.clone()));
+        layout.theme = Appearance::Nord;
+        layout.scale = Scale::Large;
+        layout.mode = Mode::Overview;
+        layout.users_view = true;
+        layout.tile = true;
+        layout.toggle("Training");
+        layout.save();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(saved.get("close").is_none());
+        let restored = Layout::open(Some(path));
+        assert_eq!(restored.theme, Appearance::Nord);
+        assert_eq!(restored.scale, Scale::Large);
+        assert_eq!(restored.mode, Mode::Overview);
+        assert!(restored.users_view && restored.tile);
+        assert!(restored.collapsed.contains("Training"));
     }
 
     #[test]

@@ -1,12 +1,11 @@
 //! The main window: where it is, where it belongs, and how it closes and comes back.
 //!
-//! The app outlives its window. Hiding to the tray removes the window, and showing it
-//! opens another one.
+//! Only a handoff to Peek keeps the session alive after removing the Main window.
 
 use super::Fleetop;
 #[cfg(windows)]
 use crate::peek::native::Native;
-use crate::settings::{CloseAction, Layout};
+use crate::settings::Layout;
 use anyhow::Context as _;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, DisplayId, EmptyView, Entity,
@@ -80,16 +79,28 @@ impl Fleetop {
         self.reopen_settings(window, cx);
     }
 
-    /// Hides the main window to the tray, or quits.
+    /// Toggle away and custom close buttons follow the native close policy.
     pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing(window, cx) {
             window.remove_window();
         }
     }
 
-    /// What closing needs while the window is still there.
-    /// Without a tray the app quits anyway once its last window closes.
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.prepare_close(window, cx) {
+            return false;
+        }
+        cx.quit();
+        true
+    }
+
+    pub fn handoff_to_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prepare_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.finish_note(cx) {
             return false;
         }
@@ -97,9 +108,6 @@ impl Fleetop {
         self.main.last_display = window.display(cx).map(|display| display.id());
         self.save_window_size(window);
         self.suspend_settings(window, cx);
-        if self.layout.close == CloseAction::Quit && !self.peek.showing() {
-            cx.quit();
-        }
         true
     }
 

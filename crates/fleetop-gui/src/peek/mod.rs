@@ -98,7 +98,7 @@ impl Peek {
             let view = cx.entity();
             cx.defer(move |cx| {
                 let _ = main.update(cx, |_, window, cx| {
-                    view.update(cx, |app, cx| app.hide(window, cx));
+                    view.update(cx, |app, cx| app.handoff_to_peek(window, cx));
                 });
             });
         }

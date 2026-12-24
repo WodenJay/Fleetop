@@ -1,7 +1,6 @@
-use super::choice;
 use crate::{
     app::Fleetop,
-    settings::{CloseAction, ShortcutMode},
+    settings::ShortcutMode,
     ui::{dp, palette, row},
 };
 use gpui_kit::{
@@ -36,18 +35,6 @@ pub(super) fn page(
             });
         },
     );
-    let close = choice(
-        view.clone(),
-        "close",
-        &[
-            (CloseAction::Hide, None, "Hide to tray"),
-            (CloseAction::Quit, None, "Quit"),
-        ],
-        |app| app.layout.close,
-        |app, close, _, cx| {
-            app.edit_preferences(|layout| layout.close = close, cx);
-        },
-    );
     SettingPage::new("General")
         .icon(IconName::SlidersHorizontal)
         .resettable(false)
@@ -57,13 +44,12 @@ pub(super) fn page(
                     SettingItem::new("Start automatically", autostart)
                         .description("Start monitoring in the background when you sign in."),
                 )
-                .item(SettingItem::new("When closing the window", close))
                 .item(
                     SettingItem::new(
                         "Show or hide Fleetop",
                         hotkey(view.clone(), panel.recorder.clone()),
                     )
-                    .description("A global shortcut that works even when the window is closed."),
+                    .description("Monitoring and this global shortcut stay active when you close the window."),
                 )
                 .item(
                     SettingItem::new("Shortcut mode", shortcut_mode(view))
