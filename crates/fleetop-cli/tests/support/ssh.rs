@@ -14,17 +14,19 @@ fn main() {
     assert!(script.contains("@fleetop:end"));
     let mut log = fs::File::options().create(true).append(true).open(root.join(format!("{alias}.sessions"))).unwrap();
     writeln!(log, "collector").unwrap();
-    if alias == "offline" { eprintln!("Connection refused"); return; }
+    let smoke = env::var_os("FLEETOP_UI_SMOKE").is_some();
+    if alias == "offline" || (smoke && !root.join(format!("{alias}.sample")).exists()) { eprintln!("Connection refused"); return; }
     let mut tick = 0;
     let mut last = String::new();
     while root.exists() {
         thread::sleep(Duration::from_millis(40));
         let value = fs::read_to_string(root.join(format!("{alias}.sample"))).unwrap_or_default();
-        if last == value || value.is_empty() { continue; }
+        if (last == value && !smoke) || value.is_empty() { continue; }
         last = value;
         if last.starts_with("@fleetop:") {
             println!("{}", last);
             io::stdout().flush().unwrap();
+            if smoke { thread::sleep(Duration::from_secs(1)); }
             continue;
         }
         let Ok(mib) = last.parse::<u64>() else { continue; };

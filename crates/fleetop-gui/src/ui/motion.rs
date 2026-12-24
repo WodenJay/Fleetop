@@ -152,7 +152,7 @@ impl Motion {
         })
     }
 
-    pub(super) fn invalidate(&mut self, alias: &str) {
+    pub(crate) fn invalidate(&mut self, alias: &str) {
         self.hosts.remove(alias);
     }
 

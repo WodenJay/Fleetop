@@ -3,8 +3,11 @@ pub use ignored::IgnoreRule;
 pub(crate) mod window;
 
 use crate::model::Snapshot;
-use fleetop_core::settings::{self, Organization};
 pub use fleetop_core::settings::{PINNED, UNREACHABLE};
+use fleetop_core::{
+    daemon::{Client, Settings},
+    settings::{self, Organization},
+};
 use gpui_kit::{Bounds, Pixels, Point, Size};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -126,6 +129,10 @@ pub struct Layout {
     #[serde(skip)]
     file: Option<settings::SettingsFile>,
     #[serde(skip)]
+    revision: Option<u64>,
+    #[serde(skip)]
+    remote: bool,
+    #[serde(skip)]
     pub error: Option<String>,
     #[serde(skip)]
     drafts: HashMap<String, String>,
@@ -182,26 +189,64 @@ impl Layout {
         }
     }
 
-    pub fn load_failed(&self) -> bool {
-        self.file.is_none() && self.error.is_some()
+    pub fn attach(&mut self) -> bool {
+        self.remote = self.file.take().is_some();
+        self.remote
+    }
+
+    pub fn accept(&mut self, revision: u64, settings: Settings) -> bool {
+        // The subscription can already have queued a frame when our write returns.
+        if self.revision.is_some_and(|current| current > revision) {
+            return false;
+        }
+        self.revision = Some(revision);
+        self.organization = settings.organization;
+        self.ignored = settings.ignored;
+        true
     }
 
     pub fn save(&mut self) {
-        if let Some(mut file) = self.file.take() {
+        self.persist(false);
+    }
+
+    fn persist(&mut self, shared: bool) {
+        if !self.remote {
+            let Some(mut file) = self.file.take() else {
+                return;
+            };
             self.error = file
                 .save(self)
                 .err()
                 .map(|e| format!("Could not save settings: {e}"));
             self.file = Some(file);
+            return;
         }
+        let mut save = || -> std::io::Result<()> {
+            let mut client = Client::connect()?
+                .ok_or_else(|| std::io::Error::other("Fleetop is disconnected."))?;
+            if shared {
+                let revision = self
+                    .revision
+                    .ok_or_else(|| std::io::Error::other("Still connecting to Fleetop."))?;
+                self.revision = Some(client.commit_layout(revision, self)?);
+                Ok(())
+            } else {
+                client.save_preferences(self)
+            }
+        };
+        self.error = save()
+            .err()
+            .map(|e| format!("Could not save settings: {e}"));
     }
 
     pub fn commit(&mut self, edit: impl FnOnce(&mut Self)) {
         let previous = self.organization.clone();
+        let ignored = self.ignored.clone();
         edit(self);
-        self.save();
+        self.persist(self.organization != previous || self.ignored != ignored);
         if self.error.is_some() {
             self.organization = previous;
+            self.ignored = ignored;
         }
     }
 
@@ -315,6 +360,24 @@ args 42 1 {args}
         assert!(!saved.matches(job));
         layout.set_ignored("lab", &rule, false);
         assert!(layout.ignored("lab").is_empty());
+    }
+
+    #[test]
+    fn dashboard_updates_leave_local_preferences_and_drafts_alone() {
+        let mut layout = Layout {
+            mode: Mode::Overview,
+            ..Default::default()
+        };
+        layout.drafts.insert("train".into(), "draft".into());
+        let mut settings = fleetop_core::daemon::Settings::default();
+        settings.organization.rename("train", "Training");
+        settings.organization.set_note("train", "external", 1);
+        assert!(layout.accept(2, settings));
+        assert!(!layout.accept(1, Default::default()));
+        assert_eq!(layout.mode, Mode::Overview);
+        assert_eq!(layout.display_name("train"), "Training");
+        assert_eq!(layout.note("train").unwrap().text, "external");
+        assert_eq!(layout.note_input("train").unwrap(), "draft");
     }
 
     #[test]

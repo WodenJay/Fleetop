@@ -1,55 +1,20 @@
 use super::Fleetop;
 use crate::{
     model::{Confirmation, Snapshot},
-    monitor,
-    settings::{IgnoreRule, Layout, Section},
+    settings::{Layout, Section},
 };
-use gpui_kit::{AppContext, Context, Task};
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
-
-pub(crate) struct Sessions<T> {
-    sections: Vec<Section>,
-    // Keep the handle after retry exhaustion: regrouping must not restart the host.
-    tasks: HashMap<String, T>,
-    alerts: HashMap<String, Confirmation>,
-}
+use fleetop_core::daemon::Client;
+use gpui_kit::Context;
+use std::collections::HashMap;
 
 #[derive(Default)]
-struct Outcome {
-    retry_at: Option<Instant>,
-    alert_fired: bool,
+pub(crate) struct Sessions {
+    sections: Vec<Section>,
+    alerts: HashMap<String, Confirmation>,
+    pub(crate) error: Option<String>,
 }
 
-impl<T> Default for Sessions<T> {
-    fn default() -> Self {
-        Self {
-            sections: Vec::new(),
-            tasks: HashMap::new(),
-            alerts: HashMap::new(),
-        }
-    }
-}
-
-impl<T> Sessions<T> {
-    pub(crate) fn set_ignored(
-        &mut self,
-        layout: &mut Layout,
-        alias: &str,
-        rule: &IgnoreRule,
-        ignored: bool,
-    ) {
-        layout.set_ignored(alias, rule, ignored);
-        if let Some(host) = self.host_mut(alias) {
-            host.apply_rules(layout.ignored(alias));
-        }
-        if let Some(alert) = self.alerts.get_mut(alias) {
-            *alert = Confirmation::default();
-        }
-    }
-
+impl Sessions {
     pub(crate) fn sections(&self) -> &[Section] {
         &self.sections
     }
@@ -76,174 +41,151 @@ impl<T> Sessions<T> {
         aliases
     }
 
-    /// Arms the alerts that were armed before an update, as far as the servers remain.
     pub(super) fn resume_alerts(&mut self, aliases: Vec<String>) {
         for alias in aliases {
-            if self.tasks.contains_key(&alias) {
+            if self.hosts().any(|host| host.alias == alias) {
                 self.set_alert(&alias, true);
             }
         }
     }
 
-    fn take_ready_alert(&mut self, alias: &str, reading: Option<&Snapshot>) -> bool {
-        if self
-            .alerts
-            .get_mut(alias)
-            .is_some_and(|alert| alert.observe(reading))
-        {
-            self.alerts.remove(alias);
-            return true;
+    pub(crate) fn reset_confirmation(&mut self, alias: &str) {
+        if let Some(alert) = self.alerts.get_mut(alias) {
+            *alert = Confirmation::default();
         }
-        false
     }
 
-    pub(super) fn sync(
-        &mut self,
-        aliases: &[String],
-        layout: &mut Layout,
-        mut start: impl FnMut(&str) -> T,
-    ) {
-        if layout.load_failed() {
-            return;
-        }
-        self.tasks.retain(|alias, _| !layout.hidden.contains(alias));
-        self.alerts
-            .retain(|alias, _| self.tasks.contains_key(alias));
-        let mut hosts: Vec<_> = self
+    fn replace(&mut self, hosts: Vec<Snapshot>, layout: &mut Layout) -> bool {
+        let mut fired = false;
+        self.alerts.retain(|alias, alert| {
+            let Some(host) = hosts.iter().find(|h| &h.alias == alias) else {
+                return false;
+            };
+            // A preference edit or another server's sample can repeat this reading.
+            let previous = self
+                .sections
+                .iter()
+                .flat_map(|s| &s.hosts)
+                .find(|h| &h.alias == alias);
+            if host.live()
+                && previous.is_some_and(|old| old.live() && old.last_seen == host.last_seen)
+            {
+                return true;
+            }
+            let ready = alert.observe(Some(host));
+            fired |= ready;
+            !ready
+        });
+        self.sections = layout.regroup(hosts);
+        fired
+    }
+
+    pub(super) fn regroup(&mut self, layout: &mut Layout) {
+        let hosts = self
             .sections
             .drain(..)
             .flat_map(|s| s.hosts)
-            .filter(|h| self.tasks.contains_key(&h.alias))
+            .filter(|host| !layout.hidden.contains(&host.alias))
             .collect();
-        for alias in aliases {
-            if !layout.hidden.contains(alias) && !self.tasks.contains_key(alias) {
-                self.tasks.insert(alias.clone(), start(alias));
-                hosts.push(Snapshot {
-                    alias: alias.clone(),
-                    ..Default::default()
-                });
-            }
-        }
+        self.alerts
+            .retain(|alias, _| !layout.hidden.contains(alias));
         self.sections = layout.regroup(hosts);
     }
 
-    fn host_mut(&mut self, alias: &str) -> Option<&mut Snapshot> {
-        self.sections
-            .iter_mut()
-            .flat_map(|s| &mut s.hosts)
-            .find(|h| h.alias == alias)
-    }
-
-    pub(super) fn retry(&mut self, alias: &str, start: impl FnOnce(&str) -> T) -> bool {
-        if !self
-            .host_mut(alias)
-            .and_then(|host| host.failure.as_mut())
-            .is_some_and(|failure| failure.retry_now())
-        {
-            return false;
-        }
-        self.tasks.insert(alias.into(), start(alias));
-        true
-    }
-
-    fn retryable(&self) -> impl Iterator<Item = &Snapshot> {
-        self.hosts()
-            .filter(|h| h.failure.as_ref().is_some_and(|f| f.can_retry_now()))
-    }
-
     pub(crate) fn can_retry_any(&self) -> bool {
-        self.retryable().next().is_some()
-    }
-
-    pub(super) fn retry_all(&mut self, mut start: impl FnMut(&str) -> T) {
-        let aliases: Vec<_> = self.retryable().map(|h| h.alias.clone()).collect();
-        for alias in aliases {
-            self.retry(&alias, &mut start);
-        }
-    }
-
-    fn update(
-        &mut self,
-        layout: &mut Layout,
-        alias: &str,
-        mut update: Result<Snapshot, String>,
-    ) -> Outcome {
-        if let Ok(reading) = &mut update {
-            reading.apply_rules(layout.ignored(alias));
-        }
-        let alert_fired = self.take_ready_alert(alias, update.as_ref().ok());
-        let Some(host) = self.host_mut(alias) else {
-            return Outcome::default();
-        };
-        let moved = host.failure.is_some() != update.is_err();
-        let retry_at = match update {
-            Ok(reading) => {
-                host.observe(reading);
-                None
-            }
-            Err(error) => host.fail(error),
-        };
-        if moved {
-            let hosts = self.sections.drain(..).flat_map(|s| s.hosts).collect();
-            self.sections = layout.regroup(hosts);
-        }
-        Outcome {
-            retry_at,
-            alert_fired,
-        }
+        self.hosts()
+            .any(|h| h.failure.as_ref().is_some_and(|f| f.can_retry_now()))
     }
 }
 
 impl Fleetop {
-    pub(super) fn start(alias: &str, cx: &mut Context<Self>) -> Task<()> {
-        let name = alias.to_owned();
-        cx.spawn(async move |this, cx| {
-            loop {
-                let (tx, rx) = async_channel::bounded(1);
-                let worker = cx.background_spawn(monitor::run(name.clone(), tx));
-                while let Ok(reading) = rx.recv().await {
-                    if this
-                        .update(cx, |app, cx| {
-                            if app
-                                .sessions
-                                .update(&mut app.layout, &name, Ok(reading))
-                                .alert_fired
-                            {
-                                crate::sounds::play(app.layout.alert_sound);
-                            }
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        return;
+    pub(super) fn subscribe(alerts: Vec<String>, cx: &mut Context<Self>) {
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let run = || -> std::io::Result<()> {
+                let mut client = Client::start()?;
+                let mut feed = client.dashboard();
+                while !tx.is_closed() {
+                    let frame = feed.next_frame()?;
+                    if tx.send_blocking(Ok(frame)).is_err() {
+                        break;
                     }
                 }
-                let Err(error) = worker.await else { return };
-                eprintln!("Monitoring {name:?} failed: {error:?}");
-                let message = monitor::failure_message(&error);
-                let Ok(Some(retry_at)) = this.update(cx, |app, cx| {
-                    let outcome = app
-                        .sessions
-                        .update(&mut app.layout, &name, Err(message.into()));
-                    cx.notify();
-                    outcome.retry_at
-                }) else {
-                    return;
-                };
-                while Instant::now() < retry_at {
-                    cx.background_executor()
-                        .timer(
-                            retry_at
-                                .saturating_duration_since(Instant::now())
-                                .min(Duration::from_secs(1)),
-                        )
-                        .await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        return;
-                    }
+                Ok(())
+            };
+            if let Err(error) = run() {
+                let _ = tx.send_blocking(Err(error));
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let mut alerts = Some(alerts);
+            while let Ok(result) = rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        match result {
+                            Ok(frame) => {
+                                for alias in &frame.aliases {
+                                    if app.layout.ignored(alias)
+                                        != frame
+                                            .settings
+                                            .ignored
+                                            .get(alias)
+                                            .map_or(&[][..], Vec::as_slice)
+                                    {
+                                        app.sessions.reset_confirmation(alias);
+                                        app.motion.invalidate(alias);
+                                    }
+                                }
+                                if !app.layout.accept(frame.settings_revision, frame.settings) {
+                                    return;
+                                }
+                                app.aliases = frame.aliases;
+                                app.motion.retain_visible(&app.layout);
+                                app.selection.retain_visible(&app.layout);
+                                if app.sessions.replace(frame.hosts, &mut app.layout)
+                                    && crate::UI_SMOKE.get().is_none()
+                                {
+                                    crate::sounds::play(app.layout.alert_sound);
+                                }
+                                if let Some(alerts) = alerts.take() {
+                                    app.sessions.resume_alerts(alerts);
+                                }
+                            }
+                            Err(error) => {
+                                app.sessions.error =
+                                    Some(format!("Cannot connect to Fleetop: {error}"));
+                                app.sessions.sections.clear();
+                            }
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
                 }
             }
         })
+        .detach();
+    }
+
+    pub fn retry(&mut self, alias: &str, cx: &mut Context<Self>) {
+        self.reconnect(vec![alias.to_owned()], cx);
+    }
+
+    pub fn retry_all(&mut self, cx: &mut Context<Self>) {
+        self.reconnect(vec![], cx);
+    }
+
+    fn reconnect(&mut self, aliases: Vec<String>, cx: &mut Context<Self>) {
+        let result = Client::connect().and_then(|client| {
+            client
+                .ok_or_else(|| std::io::Error::other("Fleetop is disconnected."))?
+                .reconnect(aliases)
+        });
+        if let Err(error) = result {
+            self.sessions.error = Some(format!("Could not reconnect: {error}"));
+            cx.notify();
+        }
     }
 }
 

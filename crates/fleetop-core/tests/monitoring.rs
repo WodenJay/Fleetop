@@ -11,6 +11,59 @@ fn sample(frame: &[u8]) -> Snapshot {
 }
 
 #[test]
+fn trends_keep_real_gaps_and_follow_physical_devices_for_sixty_seconds() {
+    use fleetop_core::model::{DeviceId, Gpu, Memory};
+    let mut host = Snapshot::default();
+    for t in (0..=62).chain([65]) {
+        let mut gpus = vec![Gpu {
+            utilization: Some(90),
+            ..Default::default()
+        }];
+        if t != 61 {
+            gpus.push(Gpu {
+                id: DeviceId {
+                    physical: "2".into(),
+                    ..Default::default()
+                },
+                utilization: Some(t),
+                memory: Memory {
+                    used_mib: (t != 62).then_some(500),
+                    total_mib: Some(2000),
+                },
+                ..Default::default()
+            });
+        }
+        if t == 65 {
+            gpus.reverse();
+        }
+        host.observe(Snapshot {
+            last_seen: Some(time::OffsetDateTime::from_unix_timestamp(t.into()).unwrap()),
+            cpu_percent: Some(t),
+            gpus,
+            ..Default::default()
+        });
+    }
+    assert_eq!(host.cpu_history.len(), 58);
+    assert_eq!(host.cpu_history[0].value, Some(6.));
+    let device = &host.gpus[0];
+    assert_eq!(
+        device.utilization_history[54..]
+            .iter()
+            .map(|s| s.value)
+            .collect::<Vec<_>>(),
+        [Some(60.), None, Some(62.), Some(65.)]
+    );
+    assert_eq!(
+        device.memory_history[54..]
+            .iter()
+            .map(|s| s.value)
+            .collect::<Vec<_>>(),
+        [Some(25.), None, None, Some(25.)]
+    );
+    assert_eq!(host.gpus[1].utilization_history[55].value, Some(90.));
+}
+
+#[test]
 fn rules_change_personal_counts_and_share_only_for_exact_arguments_and_user() {
     let mut host = sample(
         b"@fleetop:gpu

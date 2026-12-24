@@ -6,6 +6,12 @@ use std::{
 
 pub(crate) fn current<T: Default + serde::de::DeserializeOwned>()
 -> std::io::Result<(Vec<String>, T)> {
+    let (aliases, _, settings) = open()?;
+    Ok((aliases, settings))
+}
+
+pub(crate) fn open<T: Default + serde::de::DeserializeOwned>()
+-> std::io::Result<(Vec<String>, crate::settings::SettingsFile, T)> {
     use crate::settings;
     let (aliases, path) = if let Some(home) = std::env::var_os("FLEETOP_HOME") {
         let home = PathBuf::from(home);
@@ -19,10 +25,10 @@ pub(crate) fn current<T: Default + serde::de::DeserializeOwned>()
             settings::path().ok_or_else(|| std::io::Error::other("No settings directory"))?,
         )
     };
-    let settings = settings::load(&path).map_err(|e| {
+    let (file, settings) = settings::SettingsFile::open(&path).map_err(|e| {
         std::io::Error::other(format!("Cannot load settings from {}: {e}", path.display()))
     })?;
-    Ok((aliases, settings))
+    Ok((aliases, file, settings))
 }
 
 pub fn discover() -> Vec<String> {

@@ -188,7 +188,8 @@ impl Fleetop {
                         .child(PINNED),
                 )
             }))
-            .children(self.layout.error.clone());
+            .children(self.layout.error.clone())
+            .children(self.sessions.error.clone());
         let show_empty_groups =
             !filter.active() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
         let columns = ((cards_width + 8.) / (194. + 8.)).floor().max(1.) as u16;
