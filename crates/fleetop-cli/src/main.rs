@@ -1,3 +1,4 @@
+mod alert;
 mod daemon;
 mod devices;
 mod free;
@@ -25,6 +26,7 @@ Commands:
   reconnect  Retry failed SSH connections
   devices    List accelerators, users and hardware readings
   free       List confirmed free accelerators
+  alert      List, add or remove availability alerts
   ps         List jobs using accelerators
   ignore     Ignore an exact command selected by live PID
   unignore   Remove a saved rule by ID
@@ -138,6 +140,7 @@ fn main() -> ExitCode {
                             | "devices"
                             | "free"
                             | "ps"
+                            | "alert"
                             | "note"
                             | "ignore"
                             | "unignore"
@@ -171,6 +174,7 @@ fn main() -> ExitCode {
         "ignore" | "unignore" => return rules::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
+        "alert" => return alert::run(options, args, errors),
         "note" => return note::run(options, args, errors),
         "hide" | "unhide" => return visibility::run(command, options, args, errors),
         "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),

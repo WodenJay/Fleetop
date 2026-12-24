@@ -10,7 +10,7 @@ use gpui_kit::Context;
 pub(crate) struct Sessions {
     run_id: Option<u64>,
     sections: Vec<Section>,
-    alerts: Vec<Alert>,
+    pub(crate) alerts: Vec<Alert>,
     pub(crate) error: Option<String>,
 }
 
