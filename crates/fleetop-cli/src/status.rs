@@ -1,6 +1,7 @@
 use crate::{
     Options,
     output::{self, Error},
+    watch,
 };
 use fleetop_core::{
     daemon::{Client, State, Status},
@@ -16,6 +17,7 @@ Arguments:
   ALIAS...          Unhidden SSH aliases (default: all unhidden servers)
 
 Options:
+{watch_help}
   --require-match   Exit with code 5 instead of 0 when no servers match
   --json            Print complete results as JSON
   --wide            Show full table values without truncation
@@ -28,13 +30,17 @@ used by your SSH login on each server.
 
 Examples:
   fleetop status
-  fleetop status train eval --json";
+  fleetop status train eval --json
+  fleetop status --watch --interval 0.5 --count 10";
 
 pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> ExitCode {
     let mut aliases = vec![];
     let mut require_match = false;
-    for arg in args {
+    let mut watch = watch::Watch::default();
+    let mut args = args.into_iter().peekable();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
+            _ if watch.flag(&arg, &mut args, &mut errors) => (),
             _ if options.flag(&arg) => (),
             "--require-match" => require_match = true,
             _ if arg.starts_with('-') => {
@@ -43,6 +49,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             _ => aliases.push(arg),
         }
     }
+    watch.validate(&mut errors);
     if !options.help && !aliases.is_empty() {
         match Client::inventory() {
             Ok((inventory, settings)) => {
@@ -73,25 +80,35 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         return output::failure("status", options.json, 2, &errors);
     }
     if options.help {
-        println!("{HELP}");
+        println!("{}", HELP.replace("{watch_help}", watch::HELP));
         return ExitCode::SUCCESS;
     }
-    let status = match Client::start().and_then(|mut c| c.status(&aliases)) {
-        Ok(data) => data,
-        Err(e) => {
-            return output::failure(
-                "status",
-                options.json,
-                1,
-                &[Error {
-                    code: "daemon_error",
-                    vendor: None,
-                    message: e.to_string(),
-                    alias: None,
-                }],
-            );
-        }
+    let display = |status: &Status| report(&options, status, require_match);
+    let result = if watch.enabled {
+        watch.run(aliases, options.json, display)
+    } else {
+        Client::start()
+            .and_then(|mut c| c.status(&aliases))
+            .map(|status| display(&status))
     };
+    match result {
+        Ok(code) => code,
+        Err(e) => output::failure(
+            "status",
+            options.json,
+            1,
+            &[Error {
+                code: "daemon_error",
+                vendor: None,
+                message: e.to_string(),
+                alias: None,
+            }],
+        ),
+    }
+}
+
+fn report(options: &Options, status: &Status, require_match: bool) -> ExitCode {
+    let mut errors = vec![];
     for row in &status.servers {
         if let Some(message) = &row.error {
             errors.push(Error {
@@ -131,7 +148,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     if options.json {
         output::report("status", outcome, status, &errors);
     } else {
-        render(&options, &status);
+        render(options, status);
         for error in errors {
             eprintln!("{}", error.message);
         }
@@ -148,6 +165,7 @@ fn render(options: &Options, status: &Status) {
             let state = match s.state {
                 State::Online => "Online",
                 State::Connecting => "Connecting",
+                State::Unreachable if s.retries_exhausted => "Retries exhausted",
                 State::Unreachable => "Unreachable",
             };
             let devices = s

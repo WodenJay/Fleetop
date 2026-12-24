@@ -22,6 +22,7 @@ fn main() {
         let value = fs::read_to_string(root.join(format!("{alias}.sample"))).unwrap_or_default();
         if last == value || value.is_empty() { continue; }
         last = value;
+        if last == "disconnect" { eprintln!("Connection lost"); return; }
         if last.starts_with("@fleetop:") {
             println!("{}", last);
             io::stdout().flush().unwrap();

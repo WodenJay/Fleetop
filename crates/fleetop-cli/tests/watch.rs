@@ -1,0 +1,197 @@
+#[allow(dead_code)]
+mod support;
+use serde_json::Value;
+use std::{
+    io::{BufRead, BufReader},
+    process::Stdio,
+    time::{Duration, Instant},
+};
+use support::Fleet;
+
+#[test]
+fn independent_watches_repeat_complete_frames_and_share_collection() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    let mut slow = fleet
+        .cli(&["status", "--watch", "--count", "2", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(slow.stdout.take().unwrap()).lines();
+    let mut read = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+    let first = read();
+    let start = Instant::now();
+    assert_eq!(first["data"]["servers"][0]["memory"]["total_mib"], 1024);
+    let fast = fleet
+        .cli(&["status", "--watch", "--interval=0.05", "--count", "3"])
+        .output()
+        .unwrap();
+    assert!(fast.status.success() && fast.stderr.is_empty());
+    let text = String::from_utf8(fast.stdout).unwrap();
+    assert!(!text.contains('\x1b'));
+    for field in ["Alias", "train", "1 online", "1 free"] {
+        assert_eq!(text.matches(field).count(), 3, "{text}");
+    }
+    assert!(start.elapsed() >= Duration::from_millis(90));
+    fleet.sample("train", 2048);
+    let second = read();
+    assert!(start.elapsed() >= Duration::from_millis(850));
+    assert_eq!(second["data"]["servers"][0]["memory"]["total_mib"], 2048);
+    assert_eq!(second["data"]["summary"]["online"], 1);
+    assert!(lines.next().is_none());
+    let result = slow.wait_with_output().unwrap();
+    assert!(result.status.success() && result.stderr.is_empty());
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
+fn watch_follows_ssh_recovery_but_does_not_revive_exhausted_servers() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train offline", "{}");
+    fleet.sample("train", 1024);
+    let mut watch = fleet
+        .cli(&[
+            "status",
+            "--watch",
+            "--json",
+            "--interval",
+            "0.05",
+            "--count",
+            "35",
+        ])
+        .env("FLEETOP_TEST_RETRY_MS", "300")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut frames = BufReader::new(watch.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    let first = frames.next().unwrap();
+    assert_eq!(first["status"], "partial");
+    fleet.frame("train", "disconnect");
+    let outage = frames.find(|f| f["status"] == "error").unwrap();
+    assert_eq!(outage["data"]["summary"]["online"], 0);
+    fleet.sample("train", 4096);
+    let recovered = frames.last().unwrap();
+    assert_eq!(recovered["status"], "partial");
+    assert_eq!(recovered["data"]["servers"][0]["memory"]["total_mib"], 4096);
+    assert_eq!(recovered["data"]["servers"][1]["retries_exhausted"], true);
+    let output = watch.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stderr.is_empty());
+    assert_eq!(fleet.sessions("train"), 2);
+    assert_eq!(fleet.sessions("offline"), 3);
+}
+
+#[cfg(windows)]
+fn interrupt(pid: u32) {
+    use std::{os::windows::process::CommandExt, process::Command};
+    // Only the helper attaches to the watch's private, windowless console.
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .creation_flags(0x08000000)
+            .args(["--exact", "send_interrupt", "--ignored"])
+            .env("WATCH_PID", pid.to_string())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[cfg(windows)]
+#[ignore = "helper process for interrupting one private console"]
+#[test]
+fn send_interrupt() {
+    use windows_sys::Win32::System::Console::*;
+    let pid = std::env::var("WATCH_PID").unwrap().parse().unwrap();
+    // SAFETY: this process has no shared console. Ignore its own broadcast.
+    unsafe {
+        FreeConsole();
+        assert_ne!(AttachConsole(pid), 0);
+        assert_ne!(SetConsoleCtrlHandler(None, 1), 0);
+        assert_ne!(GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0), 0);
+        let mut clients = [0; 4];
+        let start = Instant::now();
+        while GetConsoleProcessList(clients.as_mut_ptr(), 4) > 1
+            && start.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn interrupt(pid: u32) {
+    // SAFETY: pid belongs to the child we have not yet reaped.
+    assert_eq!(unsafe { libc::kill(pid as _, libc::SIGINT) }, 0);
+}
+
+#[test]
+fn interrupt_only_ends_the_selected_watch() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    let mut watch = fleet
+        .cli(&["status", "--watch", "--json", "--count", "5"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(watch.stdout.as_mut().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    assert!(first.contains("train"));
+    let mut other = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut stream = other.subscribe(vec![]);
+    assert_eq!(
+        stream.next_status().unwrap().servers[0].memory.total_mib,
+        Some(1024)
+    );
+    interrupt(watch.id());
+    assert_eq!(watch.wait().unwrap().code(), Some(130));
+    fleet.sample("train", 4096);
+    assert_eq!(
+        stream.next_status().unwrap().servers[0].memory.total_mib,
+        Some(4096)
+    );
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
+fn watch_reports_invalid_inputs_and_mode_conflicts_together() {
+    let fleet = Fleet::new();
+    let result = fleet.json(
+        &["status", "--interval", "NaN", "--count", "0", "missing"],
+        2,
+    );
+    let messages = result["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["message"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    for option in ["--interval", "--count"] {
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains(option) && m.contains("--watch")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains(option) && m.contains("positive"))
+        );
+    }
+    assert!(messages.iter().any(|m| m.contains("missing")));
+    assert_eq!(
+        fleet.json(&["daemon", "status"], 0)["data"]["running"],
+        false
+    );
+}
