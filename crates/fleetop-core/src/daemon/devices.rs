@@ -93,11 +93,10 @@ pub(super) struct DeviceData {
 }
 
 impl DeviceData {
-    pub(super) fn new(host: &Snapshot) -> Self {
+    pub(super) fn new(host: &Snapshot, devices: &[&Gpu]) -> Self {
         Self {
             diagnostics: host.diagnostics.clone(),
-            details: host
-                .gpus
+            details: devices
                 .iter()
                 .map(|gpu| DeviceDetails::new(host, gpu))
                 .collect(),

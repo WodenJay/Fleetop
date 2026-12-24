@@ -109,6 +109,9 @@ args 1 777 2f62696e2f72756e0073656372657400
     assert!(!response.to_string().contains("secret"));
     let status = fleet.json(&["status", "--by-user"], 0).to_string();
     assert!(!status.contains("secret") && !status.contains("jobs"));
+    let searched = fleet.json(&["ps", "--search", "SeCrEt"], 0);
+    assert_eq!(searched["data"]["jobs"], json!([train]));
+    assert!(!searched.to_string().contains("secret"));
     let scoped = fleet.json(&["ps", "--group", "Lab", "--pinned"], 0);
     assert_eq!(scoped["data"]["jobs"], json!([train]));
     let devices = fleet.json(&["devices", "train"], 0).to_string();

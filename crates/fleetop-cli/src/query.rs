@@ -56,6 +56,7 @@ pub fn run(
     let mut watch = watch::Watch::default();
     let mut query = StatusOptions::default();
     let mut ps = crate::ps::Flags::default();
+    query.device_rows = matches!(command, "devices" | "free");
     let mut timeout = None;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
@@ -88,12 +89,22 @@ pub fn run(
             "--by-group" if command == "status" => flags.by_group = true,
             "--share" if command == "free" => flags.share = true,
             "--pinned" => query.scope.pinned = true,
-            "--group" => match args
+            "--search" | "--group" | "--model" => match args
                 .next_if(|s| !s.starts_with('-'))
                 .filter(|s| !s.trim().is_empty())
             {
-                Some(name) => query.scope.groups.push(name),
-                None => errors.push(Error::input("--group needs a non-empty value.")),
+                Some(name) if arg == "--group" => query.scope.groups.push(name),
+                Some(text) => {
+                    let field = match arg.as_str() {
+                        "--search" => &mut query.filter.search,
+                        "--model" if query.device_rows => &mut query.filter.model,
+                        _ => { errors.push(Error::input(format!("Unknown option: {arg}"))); continue; }
+                    };
+                    if field.replace(text).is_some() {
+                        errors.push(Error::input(format!("Use {arg} only once.")));
+                    }
+                }
+                None => errors.push(Error::input(format!("{arg} needs a non-empty value."))),
             },
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))

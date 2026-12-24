@@ -1,5 +1,6 @@
 use super::Info;
 use crate::{
+    filter::{Filter, Selection},
     model::{Diagnostic, Measurement, Memory, Occupancy, Snapshot, Vendor},
     monitor,
     settings::{GroupScope, Organization, SettingsFile},
@@ -18,6 +19,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StatusOptions {
     pub scope: GroupScope,
+    pub filter: Filter,
+    pub device_rows: bool,
     pub fresh: bool,
     pub timeout: Duration,
     pub jobs: Jobs,
@@ -27,6 +30,8 @@ impl Default for StatusOptions {
     fn default() -> Self {
         Self {
             scope: GroupScope::default(),
+            filter: Filter::default(),
+            device_rows: false,
             fresh: false,
             timeout: Duration::from_secs(15),
             jobs: Jobs::None,
@@ -42,7 +47,7 @@ pub enum Jobs {
 }
 
 impl Jobs {
-    fn collect(self, host: &Snapshot) -> Option<Vec<Job>> {
+    fn collect(self, host: &Snapshot, selection: &Selection) -> Option<Vec<Job>> {
         if self == Self::None {
             return None;
         }
@@ -60,6 +65,7 @@ impl Jobs {
         Some(
             processes
                 .iter()
+                .filter(|p| selection.process(p))
                 .map(|p| Job {
                     pid: p.pid,
                     user: p.user.clone(),
@@ -161,6 +167,8 @@ impl Server {
         eligible: bool,
         timed_out: bool,
         jobs: Jobs,
+        selection: &Selection,
+        devices: &[&crate::model::Gpu],
     ) -> Self {
         let mut row = Self {
             alias: host.alias.clone(),
@@ -189,7 +197,7 @@ impl Server {
             row.state = State::Online;
             row.cpu_percent = host.cpu_percent;
             row.memory = host.ram.clone();
-            row.jobs = jobs.collect(host);
+            row.jobs = jobs.collect(host, selection);
             row.diagnostics = host
                 .diagnostics
                 .iter()
@@ -211,8 +219,7 @@ impl Server {
                 })
                 .cloned()
                 .collect();
-            row.devices = host
-                .gpus
+            row.devices = devices
                 .iter()
                 .map(|gpu| Device {
                     vendor: gpu.id.vendor,
@@ -777,28 +784,33 @@ impl Readings {
         requested: Option<OffsetDateTime>,
         timed_out: bool,
     ) -> (u64, Status) {
-        let hosts = self.selected(aliases, options);
         let now = OffsetDateTime::now_utc();
         let current = |h: &Snapshot| eligible(h, now, requested);
         let mut summary = Totals::default();
         let mut groups = BTreeMap::<String, Totals>::new();
-        for host in hosts.clone() {
+        let mut servers = Vec::new();
+        let mut device_data = BTreeMap::new();
+        let mut live = Vec::new();
+        for host in self.selected(aliases, options) {
+            let selection = options.filter.on(host, self.settings.organization.display_name(&host.alias));
+            let eligible = current(host);
+            if eligible && !options.device_rows && options.jobs == Jobs::None && !selection.server() {
+                continue;
+            }
+            let devices: Vec<_> = host.gpus.iter().filter(|gpu| !options.device_rows || selection.device(gpu)).collect();
+            if eligible {
+                live.push(host);
+                device_data.insert(host.alias.clone(), super::devices::DeviceData::new(host, &devices));
+            }
+            servers.push(Server::status(host, now, eligible, timed_out, options.jobs, &selection, &devices));
             let group = self.settings.organization.original_group(&host.alias);
             let totals = groups.entry(group.to_owned()).or_default();
-            if host.failure.is_some() || current(host) {
+            if host.failure.is_some() || eligible {
                 summary.observe_at(host, now);
                 totals.observe_at(host, now);
             }
         }
-        let users = crate::users::summarize(hosts.clone().filter(|h| current(h)));
-        let device_data = hosts
-            .clone()
-            .filter(|h| current(h))
-            .map(|h| (h.alias.clone(), super::devices::DeviceData::new(h)))
-            .collect();
-        let servers = hosts
-            .map(|h| Server::status(h, now, current(h), timed_out, options.jobs))
-            .collect();
+        let users = crate::users::summarize(live.into_iter());
         (
             self.revision,
             Status {
