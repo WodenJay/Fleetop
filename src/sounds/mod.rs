@@ -9,9 +9,9 @@ thread_local! {
 pub fn play(sound: AlertSound) {
     PREVIEW.set(false);
     let wav: &'static [u8] = match sound {
-        AlertSound::Chime => include_bytes!("sounds/chime.wav"),
-        AlertSound::Marimba => include_bytes!("sounds/marimba.wav"),
-        AlertSound::Glass => include_bytes!("sounds/glass.wav"),
+        AlertSound::Chime => include_bytes!("chime.wav"),
+        AlertSound::Marimba => include_bytes!("marimba.wav"),
+        AlertSound::Glass => include_bytes!("glass.wav"),
     };
     playback(Some(wav));
 }

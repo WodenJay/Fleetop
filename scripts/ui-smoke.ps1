@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|background|peek|tile|drag|search|notes|draft|select runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario tray|background|autostart|peek|tile|drag|search|notes|draft|select runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','background','peek','tile','drag','search','notes','draft','select')][string]$Scenario
+    [ValidateSet('tray','background','autostart','peek','tile','drag','search','notes','draft','select')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
@@ -168,6 +168,29 @@ function Test-Interaction($process) {
     $before = Get-Bounds $window
     switch ($Scenario) {
         'background' { Capture opened }
+        'autostart' {
+            Click 968 24
+            Capture general
+            Click 1058 216
+            Capture enabled
+            $run = "HKCU:\Software\Fleetop-Smoke-$($process.Id)\Software\Microsoft\Windows\CurrentVersion\Run"
+            $command = Get-ItemPropertyValue $run Fleetop
+            if ($command -ne ('"' + $start.FileName + '" --autostart')) { throw "Unexpected startup command: $command" }
+            Click 1053 265
+            Capture quit
+            if ((Get-ItemProperty $run).Fleetop) { throw 'Quit left automatic startup enabled' }
+            Click 980 265
+            Capture restored
+            if ((Get-ItemPropertyValue $run Fleetop) -ne $command) { throw 'Hide to tray did not restore automatic startup' }
+            # Task Manager keeps the command and records a separate veto.
+            $approved = "$(Split-Path $run)\Explorer\StartupApproved\Run"
+            New-Item $approved -Force | Out-Null
+            New-ItemProperty $approved Fleetop -PropertyType Binary -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) | Out-Null
+            Send-Input $window 0x006 0 0
+            Send-Input $window 0x006 1 0
+            Capture disabled
+            if ((Changes restored disabled 1038 200 42 30) -lt 15) { throw 'Switch ignored Windows startup settings' }
+        }
         'tray' {
             $tray = [Shot]::Tray($process.Id)
             foreach ($step in 'close','click','close','relaunch') {
@@ -335,8 +358,9 @@ function Test-Interaction($process) {
 }
 
 $start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", '--ui-smoke')
-$usesTray = $Scenario -in 'tray','background','peek'
+$usesTray = $Scenario -in 'tray','background','autostart','peek'
 if ($usesTray) { $start.Arguments += ' --tray' }
+if ($Scenario -eq 'autostart') { $start.Arguments += ' --autostart' }
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
@@ -359,12 +383,20 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
         } | ConvertTo-Json -Depth 5 | Set-Content "$root\Fleetop\layout.json" -Encoding ASCII
         $p = [Diagnostics.Process]::Start($start)
         try {
-            if ($Scenario -eq 'background') {
-                # An update restarts Fleetop without a window. The tray then opens one.
+            if ($Scenario -in 'background','autostart') {
                 Start-Sleep -Seconds 4
+                if ($Scenario -eq 'autostart') {
+                    if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Duplicate autostart did not exit' }
+                    Start-Sleep -Milliseconds 500
+                }
                 if ($p.HasExited) { throw 'Fleetop exited in the background' }
                 if ([Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Window visible after a background start' }
-                Send-Input ([Shot]::Tray($p.Id)) 6002 0 0x202
+                if ($Scenario -eq 'autostart') {
+                    $start.Arguments = '--ui-smoke --tray'
+                    if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Manual launch did not exit' }
+                } else {
+                    Send-Input ([Shot]::Tray($p.Id)) 6002 0 0x202
+                }
             }
             for ($i = 0; $i -lt 75; $i++) {
                 $p.Refresh()
@@ -378,6 +410,9 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
             Save-Window $p 440 "$root\screenshots\$theme-$scale-narrow.png"
         } finally {
             if (!$p.HasExited -and ($usesTray -or !$p.CloseMainWindow() -or !$p.WaitForExit(5000))) { $p.Kill() }
+            if ($Scenario -eq 'autostart') {
+                Remove-Item "HKCU:\Software\Fleetop-Smoke-$($p.Id)" -Recurse -ErrorAction Ignore
+            }
             $p.Dispose()
         }
     }

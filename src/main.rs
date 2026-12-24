@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod hotkey;
 mod instance;
 mod model;
@@ -9,7 +10,7 @@ mod peek;
 #[cfg(windows)]
 mod process;
 mod settings;
-mod sound;
+mod sounds;
 mod ssh;
 #[cfg(test)]
 mod test_support;
@@ -48,12 +49,16 @@ fn main() {
         }
         _ => {}
     }
+    let autostart = std::env::args_os().skip(1).any(|arg| arg == "--autostart");
     let resume = update::Resume::take();
     let handoff = update::restart_dir();
     let dir = UI_SMOKE.get().cloned().unwrap_or_else(instance::directory);
     let Some(_instance) =
         instance::acquire(&dir, handoff.is_some()).expect("lock Fleetop instance")
     else {
+        if autostart {
+            return;
+        }
         // A relaunch, e.g. double-clicking the app while it sits in the tray.
         #[cfg(windows)]
         // SAFETY: plain Win32 call; lets the running instance take the foreground.
@@ -72,7 +77,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let background = resume.background;
+            let background = autostart || resume.background;
             cx.set_quit_mode(if background {
                 gpui_kit::QuitMode::Explicit
             } else {
@@ -84,6 +89,10 @@ fn main() {
                 .or_else(dirs::config_dir)
                 .map(|dir| dir.join("Fleetop/layout.json"));
             let layout = settings::Layout::open(path);
+            if autostart && !autostart::should_start(&layout) {
+                cx.quit();
+                return;
+            }
             let options = app::window::options(&layout, None, cx);
             let build = move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
                 cx.new(|cx| app::Fleetop::new(layout, resume, window, cx))

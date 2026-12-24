@@ -190,7 +190,7 @@ impl Fleetop {
                                 .update(&mut app.layout, &name, Ok(reading))
                                 .alert_fired
                             {
-                                crate::sound::play(app.layout.alert_sound);
+                                crate::sounds::play(app.layout.alert_sound);
                             }
                             cx.notify();
                         })

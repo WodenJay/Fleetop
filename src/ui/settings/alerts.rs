@@ -1,5 +1,5 @@
 use super::*;
-use crate::{settings::AlertSound, sound};
+use crate::{settings::AlertSound, sounds};
 use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
 use std::time::Duration;
 
@@ -26,10 +26,10 @@ pub(super) fn page(view: WeakEntity<Fleetop>) -> SettingPage {
                             let _ = hover.update(cx, |app, cx| {
                     let Some(panel) = &mut app.settings else { return };
                     if *inside {
-                        sound::stop_preview();
+                        sounds::stop_preview();
                         panel.preview = Some((value, cx.spawn(async move |_, cx| {
                             cx.background_executor().timer(Duration::from_millis(150)).await;
-                            sound::preview(value);
+                            sounds::preview(value);
                         })));
                     } else if matches!(panel.preview, Some((sound, _)) if sound == value) {
                         panel.preview = None;

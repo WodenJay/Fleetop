@@ -20,10 +20,26 @@ const HOLD: &str = "hold";
 
 pub(super) fn page(
     view: WeakEntity<Fleetop>,
-    recorder: FocusHandle,
+    panel: &super::SettingsPanel,
     hiding: bool,
     shortcut: Option<&str>,
 ) -> SettingPage {
+    let switch = view.clone();
+    let checked = panel.autostart;
+    let autostart = SettingField::switch(
+        move |_| checked,
+        move |on, cx| {
+            let _ = switch.update(cx, |app, cx| {
+                if let Some(panel) = &mut app.settings
+                    && app.layout.close == CloseAction::Hide
+                {
+                    crate::autostart::apply(on);
+                    panel.autostart = crate::autostart::preference(&app.layout);
+                    cx.notify();
+                }
+            });
+        },
+    );
     let close = choice(
         view.clone(),
         "close",
@@ -32,18 +48,28 @@ pub(super) fn page(
             (CloseAction::Quit, None, "Quit"),
         ],
         |app| app.layout.close,
-        |app, close, _, cx| app.edit_preferences(|layout| layout.close = close, cx),
+        |app, close, _, cx| {
+            app.edit_preferences(|layout| crate::autostart::change_close(layout, close), cx);
+            if let Some(panel) = &mut app.settings {
+                panel.autostart = crate::autostart::preference(&app.layout);
+            }
+        },
     );
     SettingPage::new("General")
         .icon(IconName::SlidersHorizontal)
         .resettable(false)
         .group(
             SettingGroup::new()
+                .item(
+                    SettingItem::new("Start automatically", autostart)
+                        .description("Start in the background when you sign in. Works only with Hide to tray.")
+                        .disabled(!hiding),
+                )
                 .item(SettingItem::new("When closing the window", close))
                 .item(
                     SettingItem::new(
                         "Show or hide Fleetop",
-                        hotkey(view.clone(), recorder, hiding),
+                        hotkey(view.clone(), panel.recorder.clone(), hiding),
                     )
                     .description("A global shortcut. Works only with Hide to tray.")
                     .disabled(!hiding),

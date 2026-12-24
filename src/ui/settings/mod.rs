@@ -26,6 +26,8 @@ pub(crate) struct SettingsPanel {
     preview: Option<(crate::settings::AlertSound, Task<()>)>,
     template: Entity<InputState>,
     _template_events: Subscription,
+    autostart: bool,
+    _activation: Subscription,
     recorder: FocusHandle,
     recording: bool,
     record_error: Option<&'static str>,
@@ -61,6 +63,15 @@ impl SettingsPanel {
             preview: None,
             template,
             _template_events: events,
+            autostart: crate::autostart::preference(&app.layout),
+            _activation: cx.observe_window_activation(window, |app, window, cx| {
+                if window.is_window_active()
+                    && let Some(panel) = &mut app.settings
+                {
+                    panel.autostart = crate::autostart::preference(&app.layout);
+                    cx.notify();
+                }
+            }),
             recorder,
             recording: false,
             record_error: None,
@@ -145,7 +156,7 @@ impl Fleetop {
                             .searchable(false)
                             .page(general::page(
                                 view.clone(),
-                                panel.recorder.clone(),
+                                panel,
                                 self.layout.close == crate::settings::CloseAction::Hide,
                                 self.layout.window_hotkey.as_deref(),
                             ))
