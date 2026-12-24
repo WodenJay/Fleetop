@@ -112,6 +112,7 @@ enum AlertEdit {
 enum Request {
     Info,
     Update(update::Action),
+    Install(PathBuf),
     Autostart(Option<bool>),
     ShowGui,
     Shortcuts,
@@ -588,7 +589,11 @@ impl Client {
     }
 
     fn finish(mut self, request: Request) -> io::Result<()> {
+        let installing = matches!(request, Request::Install(_));
         send(&mut self.conn, request)?;
+        if installing && !receive::<bool>(&mut self.conn)? {
+            return Err(io::Error::other("Update handoff denied."));
+        }
         let mut error = String::new();
         match self.conn.read_line(&mut error) {
             Ok(0) => Ok(()),
@@ -673,9 +678,19 @@ impl Subscription<'_> {
 }
 
 pub fn entry() {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--fleetop-install")
+    {
+        if let Err(error) = update::install() {
+            eprintln!("Update failed: {error:#}");
+            process::exit(1);
+        }
+        process::exit(0);
+    }
     if matches!(
         env::args_os().nth(1).as_deref().and_then(|a| a.to_str()),
-        Some(ENTRY | "--autostart")
+        Some(ENTRY | "--autostart" | "--fleetop-resume")
     ) {
         // Keep the restart request open until process exit. Releasing it
         // earlier lets its caller reconnect to this run's dying listener.
@@ -698,10 +713,14 @@ fn startup_lock() -> io::Result<std::fs::File> {
 }
 
 fn serve() -> io::Result<Connection> {
-    let guard = startup_lock()?;
+    // During a coordinated replacement the helper holds the startup lock until acknowledgment.
+    let resume = env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--fleetop-resume");
+    let guard = (!resume).then(startup_lock).transpose()?;
     // A delayed recovery process can win the singleton after a deliberate stop.
     let generation = stop_token(None)?;
-    if let Some(expected) = env::args().nth(2) {
+    if !resume && let Some(expected) = env::args().nth(2) {
         check_generation(expected.parse().map_err(io::Error::other)?, generation)?;
     }
     let endpoint = endpoint(home().as_deref())?;
@@ -723,6 +742,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
     let (changes, pending) = async_channel::unbounded();
     let resident = live.clone();
     let clients = Arc::new(AtomicUsize::new(0));
+    live.updates().watch(clients.clone());
     let (stop, stopped) = async_channel::bounded(1);
     thread::spawn(move || {
         loop {
@@ -735,7 +755,14 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
             };
             let (clients, live, stop) = (clients.clone(), live.clone(), stop.clone());
             let changes = changes.clone();
-            clients.fetch_add(1, Ordering::Relaxed);
+            if clients
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                    count.checked_add(1)
+                })
+                .is_err()
+            {
+                continue;
+            }
             thread::spawn(move || {
                 let mut conn = BufReader::new(stream);
                 // A watch must not reuse a pre-request sample after its initial timeout.
@@ -837,6 +864,21 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                                 break;
                             };
                             send(&mut conn, result)
+                        }
+                        Request::Install(work) => {
+                            // Reserve the last connection so a foreground client cannot slip into the handoff.
+                            let reserved = clients
+                                .compare_exchange(1, usize::MAX, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok();
+                            let granted = live.updates().authorize(&work, !reserved);
+                            if send(&mut conn, granted).is_err() || !granted {
+                                if reserved {
+                                    clients.store(1, Ordering::SeqCst);
+                                }
+                                break;
+                            }
+                            let _ = stop.send_blocking(Ok(conn));
+                            return;
                         }
                         Request::Restart | Request::Shutdown => {
                             if matches!(request, Request::Shutdown)

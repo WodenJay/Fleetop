@@ -119,7 +119,10 @@ impl Render for Updates {
                 );
             }
             Phase::Staged if self.status.requested => {
-                lines.push("Update verified. Installation pending.".into());
+                lines.push(
+                    "Close Fleetop and finish active terminal commands to install the update."
+                        .into(),
+                );
             }
             _ if !self.available() => {
                 if self.status.phase == Phase::Current {

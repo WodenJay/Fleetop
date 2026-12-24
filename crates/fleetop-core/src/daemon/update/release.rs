@@ -131,7 +131,13 @@ fn latest() -> Result<Option<Release>> {
     Ok(release.newer().then_some(release))
 }
 
-fn filename(tag: &str, full: bool) -> String {
+pub(super) fn record_attempt(tag: &str) -> Result<()> {
+    let path = cache("attempted-update").context("No update cache")?;
+    remember(&path, tag)?;
+    Ok(())
+}
+
+pub(super) fn filename(tag: &str, full: bool) -> String {
     let name = if full { "fleetop" } else { "fleetop-cli" };
     let ext = if !full && cfg!(unix) {
         "tar.gz"
@@ -247,6 +253,27 @@ fn receive_verified_package(
     }
     package.rewind()?;
     Ok(package)
+}
+
+#[cfg(test)]
+pub(super) fn signed_fixture(path: &Path, full: bool) -> Result<Verified> {
+    use signature::{Ed25519KeyPair, KeyPair};
+    use std::fmt::Write as _;
+    let key = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
+    let name = filename(&format!("v{VERSION}"), full);
+    let mut hash = String::new();
+    for byte in digest::digest(&digest::SHA256, &fs::read(path)?).as_ref() {
+        write!(hash, "{byte:02x}")?;
+    }
+    let sums = format!("{hash}  {name}\n");
+    verify(
+        key.public_key().as_ref(),
+        sums.as_bytes(),
+        key.sign(sums.as_bytes()).as_ref(),
+        name,
+        |_| Ok((fs::File::open(path)?, None)),
+        |_, _| {},
+    )
 }
 
 #[cfg(test)]

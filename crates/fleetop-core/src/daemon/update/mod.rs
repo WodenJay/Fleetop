@@ -1,3 +1,5 @@
+mod install;
+pub(super) use install::run as install;
 mod release;
 #[cfg(test)]
 mod tests;
@@ -5,7 +7,10 @@ mod tests;
 pub use release::{DISTRIBUTION, RELEASES};
 use serde::{Deserialize, Serialize};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -59,7 +64,10 @@ impl Status {
 }
 
 trait Source: Send + Sync {
-    fn automatic(&self, tag: &str) -> bool;
+    fn attempted(&self, _: &str) -> bool {
+        false
+    }
+    fn automatic(&self) -> bool;
     fn latest(&self) -> anyhow::Result<Option<release::Release>>;
     fn download(
         &self,
@@ -70,8 +78,11 @@ trait Source: Send + Sync {
 
 struct Github;
 impl Source for Github {
-    fn automatic(&self, tag: &str) -> bool {
-        DISTRIBUTION && !release::attempted(tag)
+    fn attempted(&self, tag: &str) -> bool {
+        DISTRIBUTION && release::attempted(tag)
+    }
+    fn automatic(&self) -> bool {
+        DISTRIBUTION
     }
     fn latest(&self) -> anyhow::Result<Option<release::Release>> {
         release::check()
@@ -88,6 +99,7 @@ impl Source for Github {
 #[derive(Default)]
 struct State {
     staged: Option<release::Verified>,
+    helper: Option<std::path::PathBuf>,
     requested: bool,
     disabled: bool,
     mode: UpdateMode,
@@ -113,14 +125,29 @@ impl Updates {
     pub(super) fn start(preferences: &serde_json::Map<String, serde_json::Value>) -> Arc<Self> {
         let updates = Self::new(Arc::new(Github), UpdateMode::default());
         updates.configure(preferences);
+        if std::env::args_os()
+            .nth(2)
+            .is_some_and(|arg| arg == "rollback")
+        {
+            updates.state.lock().unwrap().status = Status {
+                phase: Phase::Failed,
+                error: Some(format!(
+                    "Update failed. Fleetop restored version {}.",
+                    crate::VERSION
+                )),
+                ..Default::default()
+            };
+        }
         if super::home().is_some() {
             let mut state = updates.state.lock().unwrap();
             state.disabled = true;
-            state.status = Status {
-                phase: Phase::Failed,
-                error: Some("Updates are disabled in an isolated session.".into()),
-                ..Default::default()
-            };
+            if state.status.error.is_none() {
+                state.status = Status {
+                    phase: Phase::Failed,
+                    error: Some("Updates are disabled in an isolated session.".into()),
+                    ..Default::default()
+                };
+            }
         } else {
             let weak = Arc::downgrade(&updates);
             thread::spawn(move || {
@@ -166,12 +193,89 @@ impl Updates {
             && !state.status.busy()
             && state.staged.is_none()
             && let Some(tag) = state.status.version.clone()
-            && self.source.automatic(&tag)
+            && self.source.automatic()
+            && !self.source.attempted(&tag)
         {
             state.downloading();
             let updates = self.clone();
             thread::spawn(move || updates.download(tag));
         }
+    }
+
+    pub(super) fn watch(self: &Arc<Self>, clients: Arc<AtomicUsize>) {
+        if !DISTRIBUTION || super::home().is_some() {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        thread::spawn(move || {
+            while let Some(updates) = weak.upgrade() {
+                thread::sleep(Duration::from_secs(1));
+                // Wait for the requesting CLI to print its result and release its executable, too.
+                if clients.load(Ordering::SeqCst) == 0
+                    && let Err(error) = updates.install(&clients)
+                {
+                    let mut state = updates.state.lock().unwrap();
+                    state.staged = None;
+                    state.helper = None;
+                    state.fail(
+                        error,
+                        "Could not install the update. Try again or download manually.",
+                    );
+                }
+            }
+        });
+    }
+
+    fn install(&self, clients: &AtomicUsize) -> anyhow::Result<()> {
+        let (package, tag) = {
+            let state = self.state.lock().unwrap();
+            let Some(package) = state.handoff(false) else {
+                return Ok(());
+            };
+            (
+                release::Verified {
+                    file: package.file.try_clone()?,
+                    name: package.name.clone(),
+                },
+                state.status.version.clone().unwrap(),
+            )
+        };
+        release::record_attempt(&tag)?;
+        let (work, mut command) = install::prepare(package, &tag)?;
+        {
+            let mut state = self.state.lock().unwrap();
+            if clients.load(Ordering::SeqCst) != 0 || state.handoff(false).is_none() {
+                return Ok(());
+            }
+            state.helper = Some(work.path().canonicalize()?);
+        }
+        command.stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        let mut helper = crate::process::spawn(&mut command)?;
+        #[cfg(unix)]
+        let mut helper = command.spawn()?;
+        // The helper outlives this process on success. Otherwise we still own the staging directory.
+        helper.wait()?;
+        anyhow::ensure!(
+            self.state.lock().unwrap().helper.take().is_none(),
+            "Installer did not acquire the handoff"
+        );
+        Ok(())
+    }
+
+    pub(super) fn authorize(&self, work: &std::path::Path, busy: bool) -> bool {
+        if let Some(home) = super::home() {
+            return !busy
+                && home
+                    .canonicalize()
+                    .is_ok_and(|home| work.starts_with(home.join("test-install")));
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.helper.as_deref() != Some(work) {
+            return false;
+        }
+        state.helper = None;
+        !busy && state.handoff(false).is_some()
     }
 
     fn scheduled(self: &Arc<Self>) {
@@ -217,10 +321,17 @@ impl Updates {
                 state.status.version = Some(release.tag_name.clone());
                 state.status.notes = release.body;
                 state.status.phase = Phase::Available;
+                if !state.requested && self.source.attempted(&release.tag_name) {
+                    state.status.phase = Phase::Failed;
+                    state.status.error = Some(format!(
+                        "Fleetop {} could not be installed. Version {} is still running. Retry the update manually.",
+                        release.tag_name,
+                        crate::VERSION
+                    ));
+                    return;
+                }
                 if state.requested
-                    || (scheduled
-                        && state.mode == UpdateMode::Automatic
-                        && self.source.automatic(&release.tag_name))
+                    || (scheduled && state.mode == UpdateMode::Automatic && self.source.automatic())
                 {
                     state.downloading();
                     drop(state);

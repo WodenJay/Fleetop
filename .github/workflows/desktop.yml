@@ -62,6 +62,7 @@ jobs:
           export FLEETOP_TEST_FULL="$GITHUB_WORKSPACE/dist/fleetop-$tag-$target.$ext"
           export FLEETOP_TEST_CLI="$GITHUB_WORKSPACE/$archive"
           cargo test --locked -p fleetop-cli --test package
+          cargo test --locked -p fleetop-core --lib daemon::update::install
       - run: cargo test --workspace --locked --all-targets --all-features
       - run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
       - name: Open and resize the X11 window

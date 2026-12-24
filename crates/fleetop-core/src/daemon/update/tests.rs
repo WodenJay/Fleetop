@@ -7,12 +7,16 @@ struct Fixture {
     gate: Option<std::sync::Barrier>,
     full_only: bool,
     corrupted: bool,
+    rolled_back: bool,
     checks: AtomicUsize,
     downloads: AtomicUsize,
 }
 
 impl Source for Fixture {
-    fn automatic(&self, _: &str) -> bool {
+    fn attempted(&self, _: &str) -> bool {
+        self.rolled_back
+    }
+    fn automatic(&self) -> bool {
         true
     }
     fn latest(&self) -> anyhow::Result<Option<release::Release>> {
@@ -85,6 +89,24 @@ fn simultaneous_clients_share_one_check_and_one_verified_package() {
     assert_eq!(updates.request(Action::Stage), status);
     assert_eq!(source.checks.load(Ordering::SeqCst), 1);
     assert_eq!(source.downloads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn rollback_reports_the_failure_and_requires_a_manual_retry() {
+    let source = Arc::new(Fixture {
+        rolled_back: true,
+        ..Default::default()
+    });
+    let updates = Updates::new(source.clone(), UpdateMode::Automatic);
+    updates.scheduled();
+    let failure = finished(&updates);
+    assert_eq!(failure.phase, Phase::Failed);
+    assert!(failure.error.as_deref().unwrap().contains("Retry"));
+    updates.retry_download();
+    assert_eq!(finished(&updates), failure);
+    assert_eq!(source.downloads.load(Ordering::SeqCst), 0);
+    updates.request(Action::Stage);
+    assert_eq!(finished(&updates).phase, Phase::Staged);
 }
 
 #[test]

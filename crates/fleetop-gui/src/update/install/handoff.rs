@@ -1,10 +1,9 @@
 use serde::{Deserialize, Serialize};
-#[cfg(unix)]
-use std::io;
+#[cfg(windows)]
+use std::thread;
 use std::{
     fs,
     path::{Path, PathBuf},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -110,34 +109,6 @@ impl Handoff {
             });
         }
     }
-}
-
-#[cfg(unix)]
-pub(super) fn launch(path: &Path, work: &Path) -> io::Result<()> {
-    use std::os::unix::process::CommandExt;
-    let mut child = super::command(path)
-        .process_group(0)
-        .env(HANDOFF, work.file_name().unwrap())
-        .spawn()?;
-    let ready = work.join("ready");
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(45) {
-        if let Some(status) = child.try_wait()? {
-            return Err(io::Error::other(format!(
-                "New app exited before opening a window: {status}"
-            )));
-        }
-        if ready.exists() {
-            let _ = fs::remove_file(ready);
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    // The AppImage runtime can fork Fleetop. Stop both before rolling back.
-    // SAFETY: this unreaped child leads its own process group.
-    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-    let _ = child.wait();
-    Err(io::ErrorKind::TimedOut.into())
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use fleetop_core::daemon::{
 };
 use std::process::ExitCode;
 
-const HELP: &str = "Check for or stage a verified update for all installed Fleetop components.
+const HELP: &str = "Check for or install a verified update for all installed Fleetop components.
 
 Usage: fleetop update [OPTIONS]
 
@@ -46,7 +46,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                     output::line(format!("Fleetop {version} is available."));
                 } else {
                     output::line(format!(
-                        "Fleetop {version} verified and staged. Installation pending."
+                        "Fleetop {version} verified. Installation starts when the desktop and active commands close."
                     ));
                 }
             } else {
@@ -74,6 +74,9 @@ fn request(check: bool) -> Result<Status, String> {
     let mut action = if check { Action::Check } else { Action::Stage };
     loop {
         let status = client.update(action).map_err(disconnected)?;
+        if let Some(error) = status.error {
+            return Err(error);
+        }
         if check && status.version.is_some() {
             return Ok(Status {
                 phase: Phase::Available,
@@ -81,9 +84,6 @@ fn request(check: bool) -> Result<Status, String> {
                 notes: status.notes,
                 ..Default::default()
             });
-        }
-        if let Some(error) = status.error {
-            return Err(error);
         }
         if matches!(status.phase, Phase::Current | Phase::Staged) {
             return Ok(status);

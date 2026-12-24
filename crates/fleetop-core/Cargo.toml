@@ -34,6 +34,7 @@ time = { version = "0.3", features = ["formatting", "serde"] }
 [target.'cfg(windows)'.dependencies]
 blocking = "1"
 windows-registry = "0.6"
+zip = { version = "4", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]

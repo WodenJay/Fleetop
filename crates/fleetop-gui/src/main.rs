@@ -98,14 +98,6 @@ fn main() {
             println!("fleetop-gui {}", fleetop_core::VERSION);
             return;
         }
-        #[cfg(unix)]
-        Some("--install-update") => {
-            if let Err(err) = update::run_helper() {
-                eprintln!("Update failed: {err:#}");
-                std::process::exit(1);
-            }
-            return;
-        }
         _ => {}
     }
     let shortcut = std::env::args_os().any(|arg| arg == "--shortcut");

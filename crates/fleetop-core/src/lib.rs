@@ -1,3 +1,11 @@
+// The packaged updater and CLI suites share one interrupt-safe fixture owner.
+#[cfg(test)]
+#[allow(dead_code)]
+mod support {
+    use crate::daemon::Client;
+    include!("../tests/support/mod.rs");
+}
+
 pub mod daemon;
 pub mod filter;
 pub mod inventory;
