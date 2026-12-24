@@ -30,11 +30,8 @@ pub(super) fn page(
         move |_| checked,
         move |on, cx| {
             let _ = switch.update(cx, |app, cx| {
-                if let Some(panel) = &mut app.settings
-                    && app.layout.close == CloseAction::Hide
-                {
-                    crate::autostart::apply(on);
-                    panel.autostart = crate::autostart::preference(&app.layout);
+                if let Some(panel) = &mut app.settings {
+                    panel.autostart = super::autostart(Some(on));
                     cx.notify();
                 }
             });
@@ -49,10 +46,7 @@ pub(super) fn page(
         ],
         |app| app.layout.close,
         |app, close, _, cx| {
-            app.edit_preferences(|layout| crate::autostart::change_close(layout, close), cx);
-            if let Some(panel) = &mut app.settings {
-                panel.autostart = crate::autostart::preference(&app.layout);
-            }
+            app.edit_preferences(|layout| layout.close = close, cx);
         },
     );
     SettingPage::new("General")
@@ -62,8 +56,7 @@ pub(super) fn page(
             SettingGroup::new()
                 .item(
                     SettingItem::new("Start automatically", autostart)
-                        .description("Start in the background when you sign in. Works only with Hide to tray.")
-                        .disabled(!hiding),
+                        .description("Start monitoring in the background when you sign in."),
                 )
                 .item(SettingItem::new("When closing the window", close))
                 .item(

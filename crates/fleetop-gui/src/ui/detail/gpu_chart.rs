@@ -126,7 +126,7 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
     ];
     panel(p)
         .when(mine, |d| d.border_color(rgb(p.mine)).bg(rgb(p.highlight)))
-        .when(qualified, |panel| {
+        .when(qualified || crate::ui::mixed_models(host), |panel| {
             panel.child(
                 row()
                     .gap(dp(6.))

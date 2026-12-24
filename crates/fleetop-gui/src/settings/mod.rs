@@ -128,7 +128,6 @@ pub struct Layout {
     pub theme: Appearance,
     pub alert_sound: AlertSound,
     pub close: CloseAction,
-    pub paused_autostart: bool,
     pub updates: UpdateMode,
     pub window_hotkey: crate::hotkey::Binding,
     pub shortcut_mode: ShortcutMode,

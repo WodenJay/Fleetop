@@ -117,7 +117,10 @@ pub(super) fn deliver(alias: &str, sound: AlertSound) {
         return;
     }
     sounds::play(sound);
-    let message = format!("A device is free on {alias}.");
+    notify(format!("A device is free on {alias}."));
+}
+
+pub(super) fn notify(message: String) {
     let _ = std::thread::Builder::new().spawn(move || {
         let _ = notify_rust::Notification::new()
             .summary("Fleetop")

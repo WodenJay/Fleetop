@@ -17,9 +17,18 @@ pub struct Totals {
 
 impl Totals {
     pub(crate) fn observe_at(&mut self, host: &Snapshot, now: time::OffsetDateTime) {
+        self.observe_filtered_at(host, now, &crate::filter::Filter::default());
+    }
+
+    fn observe_filtered_at(
+        &mut self,
+        host: &Snapshot,
+        now: time::OffsetDateTime,
+        filter: &crate::filter::Filter,
+    ) {
         if host.live_at(now) {
             self.online += 1;
-            self.count_devices(host);
+            self.count_matching(host, filter);
         } else if host.failure.is_some() {
             self.unreachable += 1;
         }
@@ -27,12 +36,13 @@ impl Totals {
 
     pub fn observe_devices(&mut self, host: &Snapshot) {
         if host.live() {
-            self.count_devices(host);
+            self.count_matching(host, &crate::filter::Filter::default());
         }
     }
 
-    fn count_devices(&mut self, host: &Snapshot) {
-        for gpu in &host.gpus {
+    fn count_matching(&mut self, host: &Snapshot, filter: &crate::filter::Filter) {
+        let selection = filter.on(host, "");
+        for gpu in host.gpus.iter().filter(|gpu| selection.device(gpu)) {
             let group = self.vendors.entry(gpu.id.vendor).or_default();
             group.devices += 1;
             group.free += usize::from(gpu.idle());
@@ -54,6 +64,18 @@ impl Totals {
 
 pub fn totals<'a>(hosts: impl Iterator<Item = &'a Snapshot>) -> Totals {
     totals_at(hosts, time::OffsetDateTime::now_utc())
+}
+
+pub fn filtered_totals<'a>(
+    hosts: impl Iterator<Item = &'a Snapshot>,
+    filter: &crate::filter::Filter,
+) -> Totals {
+    let mut counts = Totals::default();
+    let now = time::OffsetDateTime::now_utc();
+    for host in hosts {
+        counts.observe_filtered_at(host, now, filter);
+    }
+    counts
 }
 
 pub(crate) fn totals_at<'a>(
@@ -112,16 +134,24 @@ impl crate::daemon::Status {
 }
 
 pub fn available_gpus<'a>(hosts: impl IntoIterator<Item = &'a Snapshot>) -> Option<String> {
+    filtered_available_gpus(hosts, &crate::filter::Filter::default())
+}
+
+pub fn filtered_available_gpus<'a>(
+    hosts: impl IntoIterator<Item = &'a Snapshot>,
+    filter: &crate::filter::Filter,
+) -> Option<String> {
     let hosts: Vec<_> = hosts
         .into_iter()
         .filter(|h| h.live())
         .filter_map(|h| {
+            let selection = filter.on(h, "");
             FreeServer::new(
                 &h.alias,
                 h.vendor_labels(),
                 h.gpus
                     .iter()
-                    .filter(|g| g.idle())
+                    .filter(|g| g.idle() && selection.device(g))
                     .map(|g| (g.id.vendor, g.index.as_str())),
             )
         })

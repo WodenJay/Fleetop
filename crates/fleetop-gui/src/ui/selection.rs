@@ -1,5 +1,4 @@
 use crate::{app::Fleetop, settings::Layout};
-use fleetop_core::summary::available_gpus;
 use gpui_kit::{
     component::{
         Icon, IconName, Sizable, WindowExt,
@@ -99,7 +98,7 @@ impl Fleetop {
             .sessions
             .hosts()
             .filter(|host| self.selection.contains(&host.alias));
-        let text = available_gpus(selected);
+        let text = self.filter(cx).copy(selected, &self.layout);
         self.selection.copied = Some((text.is_some(), Instant::now()));
         if let Some(text) = text {
             // The UI harness checks a file instead of overwriting the user's clipboard.
@@ -223,8 +222,9 @@ impl Fleetop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Selection, available_gpus};
+    use super::Selection;
     use crate::model::{Gpu, Snapshot};
+    use fleetop_core::summary::available_gpus;
 
     fn host(alias: &str, idle: &[bool]) -> Snapshot {
         let gpus = idle
