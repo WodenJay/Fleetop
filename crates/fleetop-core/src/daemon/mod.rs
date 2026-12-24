@@ -10,7 +10,9 @@ mod local;
 mod devices;
 pub use devices::{DeviceDetails, DeviceUser};
 mod live;
-pub use live::{Dashboard, Device, Server, Settings, State, Status, StatusOptions};
+pub use live::{
+    Dashboard, Device, Job, JobDevice, Jobs, Server, Settings, State, Status, StatusOptions,
+};
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{

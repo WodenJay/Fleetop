@@ -2,6 +2,7 @@ mod daemon;
 mod devices;
 mod hosts;
 mod output;
+mod ps;
 mod query;
 mod watch;
 
@@ -16,6 +17,7 @@ Commands:
   daemon     Start, restart or check background monitoring
   status     Show live server and accelerator usage
   devices    List accelerators, users and hardware readings
+  ps         List jobs using accelerators
   hosts      List configured SSH aliases, including hidden servers
   help       Show this guide
 
@@ -72,7 +74,7 @@ fn main() -> ExitCode {
             Ok(arg)
                 if matches!(
                     command.as_deref(),
-                    Some("hosts" | "daemon" | "status" | "devices")
+                    Some("hosts" | "daemon" | "status" | "devices" | "ps")
                 ) =>
             {
                 args.push(arg)
@@ -91,7 +93,7 @@ fn main() -> ExitCode {
         errors.push(Error::input("Use --version alone."));
     }
     match command {
-        "status" | "devices" => return query::run(command, options, args, errors),
+        "status" | "devices" | "ps" => return query::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "" | "help" => (),
