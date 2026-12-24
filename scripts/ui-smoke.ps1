@@ -751,6 +751,22 @@ function Test-Interaction($process) {
             if (!$list.WaitForExit(5000) -or $list.ExitCode -or $records.Count -ne 1 -or
                 ($records[0].targets -join ',') -ne "lab-01,$($pick.gpus.Split(':')[0])") { throw 'Expected one alert for both picks' }
             $list.Dispose()
+            $point = Move-Pointer 90 190
+            Send-Input $window 0x204 2 $point
+            Send-Input $window 0x205 0 $point
+            Wait-Frames $window 300
+            Click 150 291
+            Capture selected-conditions
+            Click 550 259
+            Wait-Frames $window 200
+            foreach ($ch in 'H100'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Click 700 430
+            Wait-Frames $window 400
+            $list = [Diagnostics.Process]::Start($cli)
+            $custom = ($list.StandardOutput.ReadToEnd() | ConvertFrom-Json).data.alerts[1]
+            if (!$list.WaitForExit(5000) -or $list.ExitCode -or $custom.condition.matching.model -ne 'H100' -or
+                ($custom.targets -join ',') -ne ($records[0].targets -join ',')) { throw 'Custom alert lost selected hosts' }
+            $list.Dispose()
             # The second pick rides along with lab-01.
             $order = Drag-FirstCard
             if ($order -ne ($aliases[$pick.order + (4..7)] -join ',')) { throw "Unexpected saved order: $order" }

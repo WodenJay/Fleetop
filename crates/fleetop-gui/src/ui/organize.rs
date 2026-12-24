@@ -126,6 +126,12 @@ pub(super) fn menu(
                 .separator();
         }
         let pinned = layout.pinned(&alias);
+        let selection = &entity.read(cx).selection;
+        let custom = if selection.len() > 1 && selection.contains(&alias) {
+            "Custom alert for selection…"
+        } else {
+            "Custom availability alert…"
+        };
         let action = |label: &str, change: Change| {
             let view = view.clone();
             let alias = alias.clone();
@@ -146,7 +152,7 @@ pub(super) fn menu(
                 },
                 Change::Alert(!armed),
             ))
-            .item(action("Custom availability alert…", Change::CustomAlert))
+            .item(action(custom, Change::CustomAlert))
             .separator()
             .item(action(
                 if pinned { "Unpin" } else { "Pin to top" },
@@ -230,7 +236,14 @@ impl Change {
                     window.push_notification(Notification::error(terminal::open_error(e)), cx);
                 }
             }
-            Self::CustomAlert => custom_alert(alias.to_owned(), window, cx),
+            Self::CustomAlert => {
+                let targets = if app.selection.contains(alias) {
+                    app.selection.targets()
+                } else {
+                    vec![alias.to_owned()]
+                };
+                custom_alert(targets, window, cx);
+            }
             Self::Alert(armed) => {
                 let result = fleetop_core::daemon::Client::connect().and_then(|client| {
                     client
@@ -288,7 +301,7 @@ impl Change {
     }
 }
 
-fn custom_alert(alias: String, window: &mut Window, cx: &mut Context<Fleetop>) {
+fn custom_alert(targets: Vec<String>, window: &mut Window, cx: &mut Context<Fleetop>) {
     use fleetop_core::{
         daemon::{Client, Condition},
         filter::{Filter, memory_mib, vendor},
@@ -309,10 +322,15 @@ fn custom_alert(alias: String, window: &mut Window, cx: &mut Context<Fleetop>) {
         )
     });
     window.open_alert_dialog(cx, move |dialog, _, _| {
-        let alias = alias.clone();
+        let label = if targets.len() == 1 {
+            targets[0].clone()
+        } else {
+            format!("{} selected hosts", targets.len())
+        };
+        let targets = targets.clone();
         let inputs = fields.clone();
         dialog
-            .title(format!("Availability alert · {alias}"))
+            .title(format!("Availability alert · {label}"))
             .description("Leave any field blank to skip that condition.")
             .children(fields.iter().map(|(label, input)| {
                 div()
@@ -361,7 +379,7 @@ fn custom_alert(alias: String, window: &mut Window, cx: &mut Context<Fleetop>) {
                     Client::connect()
                         .map_err(|e| e.to_string())?
                         .ok_or("Fleetop is disconnected.")?
-                        .add_alert(vec![alias.clone()], Condition::from_filter(filter))
+                        .add_alert(targets.clone(), Condition::from_filter(filter))
                         .map_err(|e| e.to_string())?;
                     Ok(())
                 };
