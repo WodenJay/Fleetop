@@ -83,6 +83,7 @@ impl Frame {
 fn metrics(host: &Snapshot) -> Snapshot {
     Snapshot {
         last_seen: host.last_seen,
+        destination: host.destination,
         ssh_user: host.ssh_user.clone(),
         cpu_percent: host.cpu_percent,
         load: host.load,
@@ -165,7 +166,11 @@ impl Motion {
             self.hosts.remove(&host.alias);
             return false;
         }
-        let Some(t) = self.hosts.get_mut(&host.alias) else {
+        let Some(t) = self
+            .hosts
+            .get_mut(&host.alias)
+            .filter(|t| t.shown.metrics.destination == host.destination)
+        else {
             self.hosts.insert(
                 host.alias.clone(),
                 Transition {

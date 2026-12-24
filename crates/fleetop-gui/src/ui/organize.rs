@@ -1,9 +1,4 @@
-use crate::{
-    app::Fleetop,
-    settings::{PINNED, UNREACHABLE},
-    ssh::terminal,
-    ui::dp,
-};
+use crate::{app::Fleetop, settings::PINNED, ssh::terminal, ui::dp};
 use gpui_kit::{
     component::{
         Icon, IconName, Sizable, WindowExt,
@@ -273,50 +268,134 @@ impl Change {
                 },
                 cx,
             ),
-            Self::Move(group) => app.edit_layout(|layout| layout.place(alias, group, None), cx),
-            Self::Rename => prompt(alias, Some(app.layout.display_name(alias)), window, cx),
+            Self::Move(group) => {
+                group_edit(app, window, cx, |org| {
+                    org.move_to_group(group, &[alias.into()])
+                });
+            }
+            Self::Rename => prompt(
+                Prompt::Host(alias.into(), app.layout.display_name(alias).into()),
+                window,
+                cx,
+            ),
             Self::Note => app.edit_note(alias, window, cx),
             Self::ClearNote => app.clear_note(alias, cx),
-            Self::NewGroup => prompt(alias, None, window, cx),
+            Self::NewGroup => prompt(Prompt::Create(Some(alias.into())), window, cx),
         }
     }
 }
 
-fn prompt(alias: &str, current: Option<&str>, window: &mut Window, cx: &mut Context<Fleetop>) {
-    let alias = alias.to_owned();
-    let rename = current.is_some();
-    let input = cx.new(|cx| {
-        InputState::new(window, cx).default_value(current.unwrap_or_default().to_owned())
-    });
+fn group_edit(
+    app: &mut Fleetop,
+    window: &mut Window,
+    cx: &mut Context<Fleetop>,
+    edit: impl FnOnce(&mut fleetop_core::settings::Organization) -> Result<(), String>,
+) -> bool {
+    let mut next = (*app.layout).clone();
+    if let Err(message) = edit(&mut next) {
+        window.push_notification(Notification::error(message), cx);
+        return false;
+    }
+    app.edit_layout(|layout| **layout = next, cx);
+    app.layout.error.is_none()
+}
+
+pub(super) fn group_menu(name: &str, cx: &Context<Fleetop>) -> impl IntoElement + use<> {
+    let view = cx.weak_entity();
+    let name = name.to_owned();
+    Button::new("group-actions")
+        .xsmall()
+        .ghost()
+        .icon(IconName::Ellipsis)
+        .tooltip("Group actions")
+        .dropdown_menu(move |menu, _, _| {
+            let item = |label: &'static str, action: Prompt| {
+                let view = view.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |_, cx| prompt(action.clone(), window, cx));
+                })
+            };
+            if name == "Hosts" {
+                menu.item(item("New group…", Prompt::Create(None)))
+            } else {
+                menu.item(item("Rename group…", Prompt::Rename(name.clone())))
+                    .item(item("Remove group…", Prompt::Remove(name.clone())))
+            }
+        })
+        .anchor(Anchor::TopRight)
+}
+
+#[derive(Clone)]
+enum Prompt {
+    Host(String, String),
+    Create(Option<String>),
+    Rename(String),
+    Remove(String),
+}
+
+fn prompt(action: Prompt, window: &mut Window, cx: &mut Context<Fleetop>) {
+    let (title, description, current, ok) = match &action {
+        Prompt::Host(alias, current) => (
+            "Rename host",
+            format!("Leave empty to use {alias}."),
+            current.clone(),
+            "Save",
+        ),
+        Prompt::Create(alias) => (
+            "New group",
+            alias.as_ref().map_or_else(
+                || "Choose a unique group name.".into(),
+                |a| format!("Move {a} into this group."),
+            ),
+            String::new(),
+            "Create",
+        ),
+        Prompt::Rename(group) => (
+            "Rename group",
+            format!("Choose a new name for {group}."),
+            group.clone(),
+            "Save",
+        ),
+        Prompt::Remove(group) => (
+            "Remove group?",
+            format!("Move all members of {group} to Hosts and keep their settings."),
+            String::new(),
+            "Remove",
+        ),
+    };
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
     let view = cx.entity().downgrade();
     window.open_alert_dialog(cx, move |dialog, _, _| {
-        let alias = alias.clone();
+        let action = action.clone();
         let view = view.clone();
         let input = input.clone();
         dialog
-            .title(if rename { "Rename host" } else { "New group" })
-            .description(if rename {
-                format!("Leave empty to use {alias}.")
-            } else {
-                format!("Move {alias} into this group. Pinned and Unreachable are reserved.")
+            .title(title)
+            .description(description.clone())
+            .when(!matches!(action, Prompt::Remove(_)), |dialog| {
+                dialog.child(Input::new(&input))
             })
-            .child(Input::new(&input))
             .show_cancel(true)
-            .ok_text(if rename { "Save" } else { "Create" })
-            .on_ok(move |_, _, cx| {
+            .ok_text(ok)
+            .on_ok(move |_, window, cx| {
                 let text = input.read(cx).value();
-                let name = text.trim();
-                if !rename && matches!(name, "" | PINNED | UNREACHABLE) {
-                    return false;
-                }
-                let _ = view.update(cx, |app, cx| {
-                    if rename {
-                        app.edit_preferences(|layout| layout.rename(&alias, name), cx);
-                    } else {
-                        app.edit_layout(|layout| layout.place(&alias, name, None), cx);
+                let name = text.as_ref();
+                view.update(cx, |app, cx| {
+                    if let Prompt::Host(alias, _) = &action {
+                        app.edit_preferences(|layout| layout.rename(alias, name), cx);
+                        return app.layout.error.is_none();
                     }
-                });
-                true
+                    group_edit(app, window, cx, |org| match &action {
+                        Prompt::Create(Some(alias)) => org.new_group_for(alias, name),
+                        Prompt::Create(None) => org.create_group(name),
+                        Prompt::Rename(group) => org
+                            .rename_group(group, name)
+                            .map_err(|errors| errors.join("\n")),
+                        Prompt::Remove(group) => org.remove_group(group),
+                        Prompt::Host(..) => unreachable!(),
+                    })
+                })
+                .unwrap_or(false)
             })
     });
 }

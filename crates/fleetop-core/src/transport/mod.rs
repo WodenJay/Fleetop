@@ -63,11 +63,13 @@ fn command(alias: &str, resolve: bool) -> std::process::Command {
         "ServerAliveInterval=5",
         "-o",
         "ServerAliveCountMax=2",
+        "-o",
+        "RemoteCommand=none",
     ]);
     if resolve {
         cmd.args(["-G", "--", alias]);
     } else {
-        cmd.args(["-o", "RemoteCommand=none", "--", alias, "sh", "-s"]);
+        cmd.args(["--", alias, "sh", "-s"]);
     }
     cmd
 }
@@ -159,11 +161,14 @@ async fn config_output(mut cmd: Command) -> io::Result<std::process::Output> {
     cmd.output().await
 }
 
-pub async fn run(
-    alias: &str,
-    script: &str,
-    consume: impl AsyncFnOnce(String, ChildStdout) -> io::Result<()>,
-) -> io::Result<()> {
+pub(crate) struct Resolved {
+    pub fingerprint: [u8; 32],
+    user: String,
+    #[cfg(windows)]
+    executable: Option<std::ffi::OsString>,
+}
+
+pub(crate) async fn resolve(alias: &str) -> io::Result<Resolved> {
     let resolved = connecting(config_output(cancellable(command(alias, true)))).await?;
     #[cfg(windows)]
     let (config, executable) = resolved;
@@ -175,8 +180,21 @@ pub async fn run(
             String::from_utf8_lossy(&config.stderr).trim(),
         ));
     }
-    let user = login(&config.stdout)?;
-    drop(config); // Don't retain ssh -G output for the lifetime of the session.
+    // Compare all effective options without retaining credentials or proxy commands.
+    Ok(Resolved {
+        fingerprint: crate::inventory::fingerprint(&config.stdout),
+        user: login(&config.stdout)?,
+        #[cfg(windows)]
+        executable,
+    })
+}
+
+pub async fn run(
+    alias: &str,
+    resolved: Resolved,
+    script: &str,
+    consume: impl AsyncFnOnce(String, ChildStdout) -> io::Result<()>,
+) -> io::Result<()> {
     let cmd = command(alias, false);
     #[cfg(target_os = "macos")]
     let (cmd, _guard) = {
@@ -187,7 +205,7 @@ pub async fn run(
     let mut monitor = spawn_monitor(
         cancellable(cmd),
         #[cfg(windows)]
-        executable,
+        resolved.executable,
     )?;
     with_diagnostics(monitor.stderr, async move {
         connecting(async move {
@@ -198,7 +216,7 @@ pub async fn run(
             monitor.input.close().await
         })
         .await?;
-        consume(user, monitor.output).await
+        consume(resolved.user, monitor.output).await
     })
     .await
 }
