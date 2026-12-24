@@ -11,7 +11,7 @@ mod alerts;
 mod autostart;
 pub mod shortcut;
 mod tray;
-pub use alerts::{Alert, AlertDevice, Condition, Trigger};
+pub use alerts::{Alert, AlertDevice, AlertTarget, Condition, Trigger};
 pub use tray::show as open_gui;
 mod devices;
 pub use devices::{DeviceDetails, DeviceUser};
@@ -95,7 +95,7 @@ pub struct Info {
 #[derive(Serialize, Deserialize)]
 enum AlertEdit {
     Set {
-        targets: Vec<String>,
+        targets: AlertTarget,
         armed: bool,
         condition: Condition,
     },
@@ -234,8 +234,9 @@ impl Client {
             .settings
             .organization
             .register(aliases.iter().map(String::as_str));
+        let previous = document.settings.organization.clone();
         edit(&aliases, &mut document.settings)?;
-        document.cancel_hidden();
+        document.reconcile_alerts(Some(&previous));
         file.save(&document)
     }
 
@@ -391,7 +392,7 @@ impl Client {
 
     pub fn add_alert(
         &mut self,
-        targets: Vec<String>,
+        targets: AlertTarget,
         condition: Condition,
     ) -> io::Result<Option<Alert>> {
         self.edit_alert(AlertEdit::Set {
@@ -411,7 +412,7 @@ impl Client {
         armed: bool,
     ) -> io::Result<Option<Alert>> {
         self.edit_alert(AlertEdit::Set {
-            targets,
+            targets: AlertTarget::Fixed(targets),
             armed,
             condition: Condition::AnyFree,
         })
