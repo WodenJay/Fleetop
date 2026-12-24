@@ -11,7 +11,8 @@ mod devices;
 pub use devices::{DeviceDetails, DeviceUser};
 mod live;
 pub use live::{
-    Dashboard, Device, Outcome, Reconnect, Server, Settings, State, Status, StatusOptions,
+    Dashboard, Device, Job, JobDevice, Jobs, Outcome, Reconnect, Server, Settings, State, Status,
+    StatusOptions,
 };
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};

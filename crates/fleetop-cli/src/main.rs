@@ -2,6 +2,7 @@ mod daemon;
 mod devices;
 mod hosts;
 mod output;
+mod ps;
 mod query;
 mod reconnect;
 mod watch;
@@ -18,6 +19,7 @@ Commands:
   status     Show live server and accelerator usage
   reconnect  Retry failed SSH connections
   devices    List accelerators, users and hardware readings
+  ps         List jobs using accelerators
   hosts      List configured SSH aliases, including hidden servers
   help       Show this guide
 
@@ -115,7 +117,7 @@ fn main() -> ExitCode {
             Ok(arg)
                 if matches!(
                     command.as_deref(),
-                    Some("hosts" | "daemon" | "status" | "devices" | "reconnect")
+                    Some("hosts" | "daemon" | "status" | "devices" | "ps" | "reconnect")
                 ) =>
             {
                 args.push(arg)
@@ -135,7 +137,7 @@ fn main() -> ExitCode {
     }
     match command {
         "reconnect" => return reconnect::run(options, args, errors),
-        "status" | "devices" => return query::run(command, options, args, errors),
+        "status" | "devices" | "ps" => return query::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "" | "help" => (),

@@ -4,7 +4,7 @@ use crate::{
     watch,
 };
 use fleetop_core::{
-    daemon::{Client, State, Status, StatusOptions},
+    daemon::{Client, Server, State, Status, StatusOptions},
     model::Occupancy,
 };
 use std::{process::ExitCode, time::Duration};
@@ -50,12 +50,14 @@ pub fn run(
     let mut by_user = false;
     let mut watch = watch::Watch::default();
     let mut query = StatusOptions::default();
+    let mut ps = crate::ps::Flags::default();
     let mut timeout = None;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             _ if watch.flag(&arg, &mut args, &mut errors) => (),
             _ if options.flag(&arg) => (),
+            _ if command == "ps" && ps.flag(&arg, &mut args, &mut errors) => (),
             "--require-match" => require_match = true,
             "--fresh" => query.fresh = true,
             "--timeout" => {
@@ -78,8 +80,8 @@ pub fn run(
                 }
             }
             "--by-user" if command == "status" => by_user = true,
-            "--pinned" if command == "devices" => query.pinned = true,
-            "--group" if command == "devices" => {
+            "--pinned" if matches!(command, "devices" | "ps") => query.pinned = true,
+            "--group" if matches!(command, "devices" | "ps") => {
                 if let Some(name) = args.next_if(|s| !s.starts_with('-') && !s.trim().is_empty()) {
                     query.groups.push(name);
                 } else {
@@ -102,12 +104,22 @@ pub fn run(
     if options.help {
         let help = match command {
             "devices" => crate::devices::HELP,
+            "ps" => crate::ps::HELP,
             _ => HELP,
         };
         println!("{}", help.replace("{watch_help}", watch::HELP));
         return ExitCode::SUCCESS;
     }
-    let display = |status: &Status| report(command, &options, status, require_match, by_user);
+    if command == "ps" {
+        query.jobs = ps.jobs();
+    }
+    let display = |status: &Status| {
+        if command == "ps" {
+            ps.report(&options, status, require_match)
+        } else {
+            report(command, &options, status, require_match, by_user)
+        }
+    };
     let result = if watch.enabled {
         watch.run(aliases, query, options.json, display)
     } else {
@@ -141,26 +153,7 @@ fn report(
     let mut errors = vec![];
     let mut usable = false;
     for row in &status.servers {
-        if let Some(message) = &row.error {
-            errors.push(Error {
-                vendor: None,
-                code: if row.state == State::Unreachable {
-                    "unreachable"
-                } else {
-                    "timeout"
-                },
-                alias: Some(row.alias.clone()),
-                message: if command == "devices" && row.state == State::Unreachable {
-                    format!(
-                        "{}: {message} {}",
-                        row.alias,
-                        retry_label(row.retry_in_seconds)
-                    )
-                } else {
-                    format!("{}: {message}", row.alias)
-                },
-            });
-        }
+        errors.extend(connection_error(row));
         let diagnostics = if command == "devices" {
             status.device_diagnostics(&row.alias)
         } else {
@@ -240,6 +233,24 @@ fn render_users(options: &Options, status: &Status) {
         ["User", "Servers", "Devices", "Processes", "Memory MiB"],
         rows.iter().map(|r| r.each_ref().map(Option::as_deref)),
     );
+}
+
+pub(super) fn connection_error(row: &Server) -> Option<Error> {
+    let message = row.error.as_ref()?;
+    let mut message = format!("{}: {message}", row.alias);
+    let code = if row.state == State::Unreachable {
+        message.push(' ');
+        message.push_str(&retry_label(row.retry_in_seconds));
+        "unreachable"
+    } else {
+        "timeout"
+    };
+    Some(Error {
+        code,
+        message,
+        alias: Some(row.alias.clone()),
+        vendor: None,
+    })
 }
 
 fn retry_label(seconds: Option<u64>) -> String {
