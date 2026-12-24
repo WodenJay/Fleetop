@@ -56,6 +56,7 @@ pub(super) struct Table {
     descending: bool,
     expanded: HashSet<Identity>,
     pub(super) ignored: bool,
+    pub(super) show_ignored: bool,
 }
 
 impl Table {
@@ -72,15 +73,15 @@ impl Table {
             self.expanded.insert(id);
         }
     }
-    fn rows<'a>(&self, jobs: &'a [Process]) -> Vec<(&'a Process, bool)> {
-        let mut rows: Vec<_> = jobs
-            .iter()
-            .map(|p| (p, self.expanded.contains(&p.identity())))
+    fn rows<'a>(&self, host: &'a Snapshot) -> Vec<(&'a Process, bool, bool)> {
+        let mut rows: Vec<_> = host
+            .jobs(self.show_ignored)
+            .map(|(p, ignored)| (p, self.expanded.contains(&p.identity()), ignored))
             .collect();
         fn device_key(d: &crate::model::DeviceUsage) -> (crate::model::Vendor, Option<u32>, &str) {
             (d.id.vendor, d.index.parse().ok(), &d.index)
         }
-        rows.sort_by(|(a, _), (b, _)| {
+        rows.sort_by(|(a, ..), (b, ..)| {
             let order = match self.column {
                 Column::User => a.user.cmp(&b.user),
                 Column::Pid => a.pid.cmp(&b.pid),
@@ -200,6 +201,7 @@ impl Table {
                     )
                     .child(ignored::render(host, rules, users, width, cx));
             }
+            title = title.child(ignored::toggle(self.show_ignored, cx));
         }
         let Some(jobs) = host.processes.as_deref() else {
             return div().child(title).child(
@@ -211,7 +213,8 @@ impl Table {
         if rules.is_empty() {
             title = title.child(process_count(host, jobs.len()));
         }
-        if jobs.is_empty() {
+        let rows = self.rows(host);
+        if rows.is_empty() {
             return div()
                 .child(title)
                 .child(panel(colors).text_color(rgb(colors.muted)).child(
@@ -264,11 +267,14 @@ impl Table {
             .w(dp(width.max(820.)))
             .overflow_hidden()
             .child(header)
-            .children(
-                self.rows(jobs)
-                    .into_iter()
-                    .map(|(p, open)| process(p, open, host, users, cx)),
-            );
+            .children(rows.into_iter().map(|(p, open, ignored)| {
+                let rule = if ignored {
+                    rules.iter().find(|rule| rule.matches(p))
+                } else {
+                    None
+                };
+                process(p, open, rule, host, users, cx)
+            }));
         div()
             .child(title.child(if qualified {
                 "Click a row for the full command and memory by device"
@@ -282,6 +288,7 @@ impl Table {
 fn process(
     p: &Process,
     open: bool,
+    rule: Option<&IgnoreRule>,
     host: &Snapshot,
     users: &metrics::UserColors,
     cx: &Context<Fleetop>,
@@ -317,7 +324,11 @@ fn process(
             ),
         )
         .child(cell(5).child(p.runtime_secs.map_or_else(|| "—".into(), duration)))
-        .child(cell(6).child(command.clone()));
+        .child(cell(6).child(if rule.is_some() {
+            format!("Ignored · {command}")
+        } else {
+            command.clone()
+        }));
     div()
         .id(("process", p.pid as usize))
         .cursor_pointer()
@@ -346,9 +357,19 @@ fn process(
                             .text_color(rgb(colors.secondary))
                             .children(p.device_labels(host, true))
                             .child(div().flex_1())
-                            .when_some(IgnoreRule::from_process(p), |r, rule| {
-                                r.child(ignored::action(p.pid as usize, rule, true, cx))
-                            }),
+                            .when_some(
+                                rule.cloned().or_else(|| {
+                                    host.live().then(|| IgnoreRule::from_process(p)).flatten()
+                                }),
+                                |r, action| {
+                                    r.child(ignored::action(
+                                        p.pid as usize,
+                                        action,
+                                        rule.is_none(),
+                                        cx,
+                                    ))
+                                },
+                            ),
                     ),
             )
         })
@@ -424,6 +445,22 @@ job 0 10 -
     }
 
     #[test]
+    fn showing_ignored_jobs_keeps_usage_and_sort_order_without_counting_them() {
+        let mut host = crate::monitor::sample_frame(b"@fleetop:gpu\n0,H100,0,90,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\njob 0 42 80\njob 0 43 10\nps 42 lee 2 30\nargs 42 1 7800\n@fleetop:end\n");
+        let rule = super::IgnoreRule::from_process(&host.processes.as_ref().unwrap()[0]).unwrap();
+        host.apply_rules(&[rule]);
+        let mut table = Table::default();
+        table.sort_by(Column::Memory);
+        assert_eq!(table.rows(&host).len(), 1);
+        table.show_ignored = true;
+        let rows = table.rows(&host);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0.memory_mib(), Some(80));
+        assert!(rows[0].2 && !rows[1].2);
+        assert!(!host.gpus[0].used_by("lee"));
+    }
+
+    #[test]
     fn sorting_uses_combined_memory_and_expansion_groups_physical_devices() {
         let host = crate::monitor::sample_frame(
             b"@fleetop:gpu
@@ -442,16 +479,15 @@ ps 33 lee 90.0 300
 ",
         );
         assert_eq!(super::process_count(&host, 2), "2 running");
-        let jobs = host.processes.unwrap();
         let mut table = Table::default();
         table.sort_by(Column::Memory);
-        let rows = table.rows(&jobs);
+        let rows = table.rows(&host);
         assert_eq!(rows[0].0.pid, 33);
         assert_eq!(rows[0].0.devices.len(), 2);
         assert_eq!(rows[0].0.devices[0].mib, Some(300));
         table.toggle(rows[0].0.identity());
         table.sort_by(Column::Memory);
-        let rows = table.rows(&jobs);
+        let rows = table.rows(&host);
         assert_eq!(rows[0].0.pid, 9);
         assert!(rows[1].1);
     }
@@ -469,9 +505,12 @@ ps 33 lee 90.0 300
         table.toggle(jobs[0].identity());
         let order = |jobs: &[Process]| {
             table
-                .rows(jobs)
+                .rows(&super::Snapshot {
+                    processes: Some(jobs.to_vec()),
+                    ..Default::default()
+                })
                 .into_iter()
-                .map(|(p, open)| (p.pid, open))
+                .map(|(p, open, _)| (p.pid, open))
                 .collect::<Vec<_>>()
         };
         assert_eq!(order(&jobs), [(7, false), (12, false), (19, true)]);

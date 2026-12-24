@@ -19,7 +19,7 @@ pub const HELP: &str = "List jobs using accelerators, one row per server and PID
 Usage: fleetop ps [OPTIONS] [ALIAS...]
 
 Arguments:
-  ALIAS...          Unhidden SSH aliases (default: all unhidden servers)
+  ALIAS...          SSH aliases (default: all unhidden servers)
 
 Options:
 {watch_help}
@@ -28,18 +28,23 @@ Options:
   --fresh           Wait for a sample completed after this request
   --timeout SEC     Maximum wait across servers, positive seconds (default: 15)
                     Both options apply to the first round of a watch.
+  --all             Include and mark ignored jobs without changing counts
+  --ignored         List rule IDs and current status instead of jobs;
+                    incompatible with --all and --sort. Only running matches
+                    can show arguments with --full-command.
   --sort FIELD      Ascending: user, pid, device (default), command
                     Descending: memory, cpu, runtime
   --full-command    Reveal available arguments, which may contain secrets
-  --require-match   Exit 5 instead of 0 when no jobs match
+  --require-match   Exit 5 instead of 0 when no jobs or rules match
   --json            Print complete results as JSON
   --wide            Show untruncated values without changing disclosure
   --no-color        Disable terminal color (also set NO_COLOR)
   -h, --help        Show this guide
 
 Starts monitoring all unhidden servers. Reuses live samples up to 3 seconds old.
-Ignored jobs are omitted. Only program names are shown by default, including
-in JSON and watches. Missing readings appear as an em dash or null.
+Explicit hidden aliases are monitored temporarily. By default, ignored jobs
+and command arguments are omitted, including in JSON and watches. Missing
+readings appear as an em dash or null.
 
 Examples:
   fleetop ps train eval --wide
@@ -47,6 +52,8 @@ Examples:
 
 #[derive(Default)]
 pub struct Flags {
+    all: bool,
+    ignored: bool,
     full_command: bool,
     sort: Option<String>,
 }
@@ -59,6 +66,8 @@ impl Flags {
         errors: &mut Vec<Error>,
     ) -> bool {
         match arg {
+            "--ignored" => self.ignored = true,
+            "--all" => self.all = true,
             "--full-command" => self.full_command = true,
             "--sort" => {
                 let value = args.next_if(|v| !v.starts_with('-')).unwrap_or_default();
@@ -78,11 +87,20 @@ impl Flags {
         true
     }
 
-    pub fn jobs(&self) -> Jobs {
-        if self.full_command {
-            Jobs::FullCommand
-        } else {
-            Jobs::Programs
+    pub fn jobs(&self, errors: &mut Vec<Error>) -> Jobs {
+        if self.ignored {
+            if self.all || self.sort.is_some() {
+                errors.push(Error::input(
+                    "Do not combine --ignored with --all or --sort.",
+                ));
+            }
+            return Jobs::Rules {
+                full_command: self.full_command,
+            };
+        }
+        Jobs::List {
+            all: self.all,
+            full_command: self.full_command,
         }
     }
 
@@ -131,10 +149,12 @@ impl Flags {
             }
         }
         self.sort(&mut jobs);
+        let rules: Vec<_> = status.servers.iter().flat_map(|s| &s.rules).collect();
+        usable |= !rules.is_empty();
         let (outcome, code) = if errors.is_empty() {
             (
                 "success",
-                if require_match && jobs.is_empty() {
+                if require_match && jobs.is_empty() && rules.is_empty() {
                     5
                 } else {
                     0
@@ -149,11 +169,44 @@ impl Flags {
             output::report(
                 "ps",
                 outcome,
-                serde_json::json!({"jobs": usable.then_some(&jobs), "servers": servers}),
+                if self.ignored {
+                    serde_json::json!({"rules": rules, "servers": servers})
+                } else {
+                    serde_json::json!({"jobs": usable.then_some(&jobs), "servers": servers})
+                },
                 &errors,
             );
         } else {
-            self.render(options, &jobs);
+            if self.ignored {
+                output::table(
+                    options,
+                    [
+                        "Server",
+                        "Rule ID",
+                        "User",
+                        "Program",
+                        "Status",
+                        "Live command",
+                    ],
+                    rules.iter().map(|rule| {
+                        let state = match rule.status.as_str() {
+                            "running" => "Running",
+                            "not_running" => "Not running",
+                            _ => "Unknown",
+                        };
+                        [
+                            Some(rule.alias.as_str()),
+                            Some(&rule.id),
+                            Some(&rule.user),
+                            Some(&rule.program),
+                            Some(state),
+                            rule.command.as_deref(),
+                        ]
+                    }),
+                );
+            } else {
+                self.render(options, &jobs);
+            }
             for error in errors {
                 eprintln!("{}", error.message);
             }
@@ -211,7 +264,11 @@ impl Flags {
                     job.memory_mib.map(|n| n.to_string()),
                     job.cpu_percent.map(|n| format!("{n}%")),
                     job.runtime_seconds.map(|n| n.to_string()),
-                    command(job).map(str::to_owned),
+                    if job.ignored == Some(true) {
+                        Some(format!("[ignored] {}", command(job).unwrap_or("—")))
+                    } else {
+                        command(job).map(str::to_owned)
+                    },
                 ]
             })
             .collect();

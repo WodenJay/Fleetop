@@ -296,6 +296,20 @@ impl Client {
             .map(drop)
     }
 
+    pub fn ignore(alias: String, pid: u32) -> io::Result<()> {
+        let mut client = Self::start()?;
+        let mut lease = client.subscribe(vec![alias.clone()]);
+        lease.next_status()?;
+        lease
+            .client
+            .change(live::Change::Ignore { alias, pid })
+            .map(drop)
+    }
+
+    pub fn unignore(alias: String, id: String) -> io::Result<()> {
+        Self::edit(|_, settings| settings.unignore(&alias, &id))
+    }
+
     pub fn reconnect(&mut self, aliases: Vec<String>) -> io::Result<()> {
         self.request_reconnect(aliases, false).map(drop)
     }
