@@ -54,8 +54,8 @@ impl Table {
                 Column::Gpu => a
                     .devices
                     .iter()
-                    .map(|d| d.index)
-                    .cmp(b.devices.iter().map(|d| d.index)),
+                    .map(|d| (&d.id.vendor, &d.index))
+                    .cmp(b.devices.iter().map(|d| (&d.id.vendor, &d.index))),
                 Column::Memory => a.memory_mib().cmp(&b.memory_mib()),
                 Column::Cpu => a
                     .cpu_percent

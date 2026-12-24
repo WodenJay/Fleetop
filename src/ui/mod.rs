@@ -15,10 +15,7 @@ pub(crate) mod theme;
 mod titlebar;
 pub(crate) mod updates;
 
-use crate::{
-    app::Fleetop,
-    model::{GpuIssue, Snapshot},
-};
+use crate::{app::Fleetop, model::Snapshot};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
 use filter::Filter;
@@ -105,14 +102,21 @@ fn status(host: &Snapshot, p: Colors) -> Option<Div> {
                 }),
         );
     }
-    let label = match host.gpu_issue {
-        Some(GpuIssue::MissingTool) => "nvidia-smi not found",
-        Some(GpuIssue::Driver) => "NVIDIA driver or GPU query failed",
-        Some(GpuIssue::NoDevices) => "No GPUs detected",
-        None if !host.live() => "Connecting…",
-        None => return None,
-    };
-    Some(message.child(label))
+    if !host.vendor_errors.is_empty() {
+        let names = host
+            .vendor_errors
+            .iter()
+            .map(|v| v.label())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Some(message.child(format!("{names} query failed")));
+    }
+    if !host.live() {
+        return Some(message.child("Connecting…"));
+    }
+    host.gpus
+        .is_empty()
+        .then(|| message.child("No accelerators detected"))
 }
 
 struct TileTransition {

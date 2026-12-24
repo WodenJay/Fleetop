@@ -69,7 +69,7 @@ fn reading(view: &GpuDisplay) -> String {
 /// Time since each owner's oldest process on this GPU started. Owners are only
 /// named when they share it, as the reading above already names a sole owner.
 fn runtime(view: &GpuDisplay) -> Option<String> {
-    let index = view.frame.index;
+    let id = &view.frame.id;
     let times: Vec<_> = view
         .owners
         .iter()
@@ -80,7 +80,7 @@ fn runtime(view: &GpuDisplay) -> Option<String> {
                 .iter()
                 .flatten()
                 .filter(|job| job.user.as_ref() == Some(&owner.user))
-                .filter(|job| job.devices.iter().any(|d| d.index == index))
+                .filter(|job| job.devices.iter().any(|d| &d.id == id))
                 .filter_map(|job| job.runtime_secs)
                 .max()?;
             Some(if view.owners.len() > 1 {
@@ -115,12 +115,15 @@ fn slot(
     let p = palette(cx);
     let entity = cx.weak_entity();
     let alias = host.alias.clone();
-    let index = view.frame.index;
+    let id = view.frame.id.clone();
     let scale = app.layout.scale.factor();
     let fading = app.motion.fading(host, &view);
     let opacity = fading.as_ref().map_or(1., |(_, alpha)| 1. - alpha);
     row()
-        .id(("gpu", index as usize))
+        .id(SharedString::from(format!(
+            "gpu:{:?}:{}",
+            id.vendor, id.physical
+        )))
         .relative()
         .justify_center()
         .h(dp(21.))
@@ -131,6 +134,7 @@ fn slot(
         .tooltip(move |window, cx| {
             let entity = entity.clone();
             let alias = alias.clone();
+            let id = id.clone();
             Tooltip::element(move |_, cx| {
                 let muted = rgb(palette(cx).muted);
                 let lines = entity.upgrade().and_then(|entity| {
@@ -138,7 +142,7 @@ fn slot(
                     let host = crate::ui::dashboard::find_host(app.sessions.sections(), &alias)?;
                     app.motion
                         .gpus(host)
-                        .find(|gpu| gpu.frame.index == index)
+                        .find(|gpu| gpu.frame.id == id)
                         .map(|gpu| (reading(&gpu), runtime(&gpu)))
                 });
                 div().when_some(lines, |tip, (reading, runtime)| {

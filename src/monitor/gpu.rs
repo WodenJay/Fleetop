@@ -1,11 +1,54 @@
-use crate::model::{Gpu, Memory};
+use crate::model::{DeviceId, Gpu, Memory, Snapshot, Vendor};
 
-pub(super) fn conditions(gpus: &mut [Gpu], row: &str) {
+// Stage inventory until the query succeeds. A tool can print usable-looking
+// rows before exiting with an error, including during a driver reset.
+#[derive(Default)]
+pub(super) struct Inventory {
+    pub vendor: Vendor,
+    devices: Vec<Gpu>,
+    malformed: bool,
+    no_devices: bool,
+}
+
+impl Inventory {
+    pub fn read(&mut self, row: &str) {
+        if row.trim().is_empty() {
+            return;
+        }
+        if self.vendor == Vendor::Nvidia && row.trim() == "No devices were found" {
+            self.no_devices = true;
+        } else if let Some(gpu) = device(self.vendor, row)
+            && !self
+                .devices
+                .iter()
+                .any(|g| g.id == gpu.id || g.index == gpu.index)
+        {
+            self.devices.push(gpu);
+        } else {
+            self.malformed = true;
+        }
+    }
+
+    pub fn finish(&mut self, host: &mut Snapshot, status: &str) {
+        if !self.malformed && !self.no_devices && status == "0" {
+            host.gpus.append(&mut self.devices);
+        } else if status != "127"
+            && !(self.no_devices && self.devices.is_empty() && !self.malformed)
+        {
+            host.vendor_errors.push(self.vendor);
+        }
+    }
+}
+
+pub(super) fn conditions(gpus: &mut [Gpu], vendor: Vendor, row: &str) {
     let mut fields = row.split(',').map(str::trim);
-    let Some(index) = fields.next().and_then(|s| s.parse::<u32>().ok()) else {
+    let Some(index) = fields.next() else {
         return;
     };
-    let Some(gpu) = gpus.iter_mut().find(|g| g.index == index) else {
+    let Some(gpu) = gpus
+        .iter_mut()
+        .find(|g| g.id.vendor == vendor && g.index == index)
+    else {
         return;
     };
     let watts = |s: &str| s.parse::<f32>().ok().filter(|n| n.is_finite() && *n >= 0.);
@@ -18,10 +61,17 @@ pub(super) fn conditions(gpus: &mut [Gpu], row: &str) {
 }
 
 // The physical --query-gpu output has one row per device, including MIG hosts.
-pub(super) fn device(row: &str) -> Option<Gpu> {
+fn device(vendor: Vendor, row: &str) -> Option<Gpu> {
     let mut fields = row.split(',').map(str::trim);
-    Some(Gpu {
-        index: fields.next()?.parse().ok()?,
+    let index = fields.next()?;
+    if index.is_empty()
+        || index.contains(char::is_whitespace)
+        || (vendor == Vendor::Nvidia && index.parse::<u32>().is_err())
+    {
+        return None;
+    }
+    let mut gpu = Gpu {
+        index: index.into(),
         model: match fields.next()? {
             "" | "N/A" | "[N/A]" | "[Not Supported]" => "—",
             model => model,
@@ -34,5 +84,14 @@ pub(super) fn device(row: &str) -> Option<Gpu> {
         },
         mig_enabled: fields.next() == Some("Enabled"),
         ..Default::default()
-    })
+    };
+    let physical = fields.next().unwrap_or(index);
+    if physical.is_empty() || fields.next().is_some() {
+        return None;
+    }
+    gpu.id = DeviceId {
+        vendor,
+        physical: physical.into(),
+    };
+    Some(gpu)
 }

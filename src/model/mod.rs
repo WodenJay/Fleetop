@@ -40,18 +40,37 @@ fn exhausted_host_stays_stopped_until_manual_retry() {
     assert!(host.fail("offline".into()).is_none());
 }
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum GpuIssue {
-    MissingTool,
-    Driver,
-    NoDevices,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Vendor {
+    #[default]
+    Nvidia,
+    Amd,
+    Ascend,
+    Tpu,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DeviceId {
+    pub vendor: Vendor,
+    pub physical: String,
+}
+
+impl Vendor {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nvidia => "NVIDIA",
+            Self::Amd => "AMD",
+            Self::Ascend => "Ascend",
+            Self::Tpu => "TPU",
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct Snapshot {
     pub last_seen: Option<OffsetDateTime>,
     pub failure: Option<Failure>,
-    pub gpu_issue: Option<GpuIssue>,
+    pub vendor_errors: Vec<Vendor>,
     pub alias: String,
     pub ssh_user: String,
     pub cpu_percent: Option<u8>,
@@ -79,13 +98,16 @@ pub struct Process {
 }
 
 pub struct DeviceUsage {
-    pub index: u32,
+    pub id: DeviceId,
+    pub index: String,
     pub mib: Option<u64>,
 }
 
 impl Process {
     pub fn memory_mib(&self) -> Option<u64> {
-        self.devices.iter().map(|device| device.mib).sum()
+        self.devices
+            .iter()
+            .try_fold(0u64, |sum, d| sum.checked_add(d.mib?))
     }
 }
 
@@ -97,7 +119,9 @@ pub struct Memory {
 
 #[derive(Clone, Default)]
 pub struct Gpu {
-    pub index: u32,
+    pub id: DeviceId,
+    /// Current local identifier, e.g. card:chip. Not a history key.
+    pub index: String,
     pub model: String,
     pub mig_enabled: bool,
     pub utilization: Option<u8>,
@@ -157,7 +181,7 @@ impl Snapshot {
                 .processes
                 .iter()
                 .flatten()
-                .any(|job| job.devices.iter().any(|d| d.index == gpu.index))
+                .any(|job| job.devices.iter().any(|d| d.id == gpu.id))
     }
 
     pub fn gpus_used_by_login(&self) -> usize {

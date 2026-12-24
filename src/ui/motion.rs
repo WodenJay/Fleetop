@@ -112,6 +112,8 @@ fn metrics(host: &Snapshot) -> Snapshot {
             .gpus
             .iter()
             .map(|gpu| Gpu {
+                id: gpu.id.clone(),
+                index: gpu.index.clone(),
                 model: gpu.model.clone(),
                 memory: gpu.memory.clone(),
                 allocations: gpu.allocations.clone(),
@@ -141,7 +143,7 @@ impl Motion {
         // Each transition starts in the latest observation's device order. Only
         // numeric readings interpolate; the frame has no process information.
         host.gpus.iter().zip(&shown.gpus).map(move |(gpu, frame)| {
-            debug_assert_eq!(gpu.index, frame.index);
+            debug_assert_eq!(gpu.id, frame.id);
             GpuDisplay::new(frame, gpu, host, &self.users, Occupancy::state(host, gpu))
         })
     }
@@ -158,7 +160,7 @@ impl Motion {
             .gpus
             .iter()
             .zip(&t.from.occupancy)
-            .find(|(g, _)| g.index == view.frame.index && g.model == view.frame.model)?;
+            .find(|(g, _)| g.id == view.frame.id && g.model == view.frame.model)?;
         (matches!(
             (before, view.occupancy),
             (Occupancy::Taken, Occupancy::Free) | (Occupancy::Free, Occupancy::Taken)
@@ -194,12 +196,12 @@ impl Motion {
         };
         // A timestamp alone cannot distinguish two device lists after a clock reset.
         if host.last_seen != t.shown.metrics.last_seen
-            || host.gpus.iter().map(|g| (g.index, &g.model)).ne(t
+            || host.gpus.iter().map(|g| (&g.id, &g.index, &g.model)).ne(t
                 .shown
                 .metrics
                 .gpus
                 .iter()
-                .map(|g| (g.index, &g.model)))
+                .map(|g| (&g.id, &g.index, &g.model)))
         {
             t.from = std::mem::replace(&mut t.shown, Frame::capture(host));
             t.started = now;
@@ -235,7 +237,7 @@ impl Motion {
             let Some(prev) = old
                 .gpus
                 .iter()
-                .find(|g| g.index == gpu.index && g.model == gpu.model)
+                .find(|g| g.id == gpu.id && g.model == gpu.model)
             else {
                 continue;
             };
@@ -349,7 +351,7 @@ mod tests {
         motion.update(&host, now);
         motion.update(&host, now + Duration::from_millis(350));
         let view = motion.gpus(&host).nth(1).unwrap();
-        assert_eq!(view.frame.index, 0);
+        assert_eq!(view.frame.index, "0");
         assert_eq!(view.frame.utilization, Some(10));
         assert!(view.owners.is_empty());
         assert_eq!(view.fallback, Some("Unknown"));
@@ -376,7 +378,7 @@ mod tests {
         host.gpus[0].allocations.as_mut().unwrap()[0].user = "sam".into();
         motion.update(&host, now);
         let first = motion.gpus(&host).next().unwrap();
-        assert_eq!(first.frame.index, 1);
+        assert_eq!(first.frame.index, "1");
         assert_eq!(first.owners[0].user, "sam");
         assert_eq!(first.frame.utilization, Some(40));
     }

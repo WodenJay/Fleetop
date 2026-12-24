@@ -272,13 +272,21 @@ fn charts_retain_sixty_seconds_by_device_across_missing_readings() {
     };
     for t in (0..=62).chain([65]) {
         let mut gpus = vec![Gpu {
-            index: 1,
+            id: crate::model::DeviceId {
+                physical: "1".into(),
+                ..Default::default()
+            },
+            index: "1".into(),
             utilization: Some(90),
             ..Default::default()
         }];
         if t != 61 {
             gpus.push(Gpu {
-                index: 2,
+                id: crate::model::DeviceId {
+                    physical: "2".into(),
+                    ..Default::default()
+                },
+                index: "2".into(),
                 utilization: Some(t),
                 memory: Memory {
                     used_mib: (t != 62).then_some(500),

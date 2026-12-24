@@ -1,23 +1,27 @@
-use crate::model::{Allocation, DeviceUsage, Process, Snapshot};
+use crate::model::{Allocation, DeviceId, DeviceUsage, Gpu, Process, Snapshot, Vendor};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Rows {
-    complete: BTreeSet<u32>,
+    complete: BTreeSet<DeviceId>,
     jobs: BTreeMap<u32, Process>,
 }
 
 impl Rows {
-    pub(super) fn read(&mut self, line: &str) {
+    pub(super) fn read(&mut self, gpus: &[Gpu], vendor: Vendor, line: &str) {
+        let device = |index: &str| {
+            gpus.iter()
+                .find(|g| g.id.vendor == vendor && g.index == index)
+        };
         let fields: Vec<_> = line.split_ascii_whitespace().collect();
         match fields.as_slice() {
             ["gpu", index] => {
-                if let Ok(index) = index.parse() {
-                    self.complete.insert(index);
+                if let Some(gpu) = device(index) {
+                    self.complete.insert(gpu.id.clone());
                 }
             }
             ["job", index, pid, mib] => {
-                let (Ok(index), Ok(pid)) = (index.parse(), pid.parse()) else {
+                let (Some(gpu), Ok(pid)) = (device(index), pid.parse()) else {
                     return;
                 };
                 let job = self.jobs.entry(pid).or_insert_with(|| Process {
@@ -26,10 +30,18 @@ impl Rows {
                 });
                 // Multiple MIG instances can belong to one PID on one device.
                 let mib = mib.parse().ok();
-                if let Some(device) = job.devices.iter_mut().find(|d| d.index == index) {
-                    device.mib = device.mib.zip(mib).and_then(|(a, b)| a.checked_add(b));
+                if let Some(device) = job.devices.iter_mut().find(|d| d.id == gpu.id) {
+                    if gpu.mig_enabled {
+                        device.mib = device.mib.zip(mib).and_then(|(a, b)| a.checked_add(b));
+                    } else if device.mib != mib {
+                        device.mib = None;
+                    }
                 } else {
-                    job.devices.push(DeviceUsage { index, mib });
+                    job.devices.push(DeviceUsage {
+                        id: gpu.id.clone(),
+                        index: gpu.index.clone(),
+                        mib,
+                    });
                 }
             }
             ["ps", pid, user, cpu, elapsed] if let Some(job) = self.job(pid) => {
@@ -52,14 +64,14 @@ impl Rows {
     pub(super) fn apply(&mut self, host: &mut Snapshot) {
         self.jobs.retain(|_, job| {
             job.devices
-                .retain(|d| host.gpus.iter().any(|g| g.index == d.index));
+                .retain(|d| host.gpus.iter().any(|g| g.id == d.id));
             !job.devices.is_empty()
         });
         for gpu in &mut host.gpus {
             let mut users = BTreeMap::<String, u64>::new();
-            let mut empty = self.complete.contains(&gpu.index);
+            let mut empty = self.complete.contains(&gpu.id);
             for job in self.jobs.values() {
-                for device in job.devices.iter().filter(|d| d.index == gpu.index) {
+                for device in job.devices.iter().filter(|d| d.id == gpu.id) {
                     empty = false;
                     if let Some(user) = &job.user {
                         *users.entry(user.clone()).or_default() += device.mib.unwrap_or_default();
@@ -76,7 +88,7 @@ impl Rows {
             }
         }
         if !self.jobs.is_empty()
-            || (!host.gpus.is_empty() && host.gpus.iter().all(|g| self.complete.contains(&g.index)))
+            || (!host.gpus.is_empty() && host.gpus.iter().all(|g| self.complete.contains(&g.id)))
         {
             host.processes = Some(std::mem::take(&mut self.jobs).into_values().collect());
         }

@@ -1,4 +1,4 @@
-use super::Snapshot;
+use super::{DeviceId, Snapshot};
 
 use time::{Duration, OffsetDateTime};
 
@@ -14,7 +14,7 @@ impl Sample {
 
 // Retain trends through a missing device or driver error, without counting stale GPUs.
 pub struct AbsentChart {
-    index: u32,
+    id: DeviceId,
     utilization: Vec<Sample>,
     memory: Vec<Sample>,
 }
@@ -35,12 +35,12 @@ impl Snapshot {
 
         let mut charts = std::mem::take(&mut self.absent_charts);
         charts.extend(self.gpus.drain(..).map(|gpu| AbsentChart {
-            index: gpu.index,
+            id: gpu.id,
             utilization: gpu.utilization_history,
             memory: gpu.memory_history,
         }));
         for gpu in &mut next.gpus {
-            if let Some(i) = charts.iter().position(|c| c.index == gpu.index) {
+            if let Some(i) = charts.iter().position(|c| c.id == gpu.id) {
                 let chart = charts.swap_remove(i);
                 gpu.utilization_history = chart.utilization;
                 gpu.memory_history = chart.memory;

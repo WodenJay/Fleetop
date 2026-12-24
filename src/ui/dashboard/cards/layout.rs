@@ -44,7 +44,7 @@ pub(super) fn height_key(host: &Snapshot, width: f32, mode: Mode, subtitle: bool
         && (mode == Mode::Overview || !subtitle)
         && host.last_seen.is_none()
         && host.failure.is_none()
-        && host.gpu_issue.is_none()
+        && host.vendor_errors.is_empty()
     {
         return HeightKey::Connecting;
     }
@@ -61,7 +61,7 @@ pub(super) fn height_key(host: &Snapshot, width: f32, mode: Mode, subtitle: bool
             metrics: host.last_seen.is_some(),
         };
     }
-    let wrap_usage = width < basis(count, width) || host.gpus.iter().any(|gpu| gpu.index >= 10);
+    let wrap_usage = width < basis(count, width) || host.gpus.iter().any(|gpu| gpu.index.len() > 1);
     if wrap_usage
         || host.gpus.iter().any(|gpu| {
             gpu.mig_enabled
@@ -127,7 +127,7 @@ mod tests {
             height_key(&host, 180., Mode::Cards, true).separate_grid(),
             Some(true)
         );
-        host.gpus[0].index = 123;
+        host.gpus[0].index = "123".into();
         assert_eq!(cards_height_key(&host).separate_grid(), Some(true));
     }
 
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn empty_overview_measures_only_wrapping_messages() {
         let mut host = Snapshot {
-            gpu_issue: Some(crate::model::GpuIssue::Driver),
+            vendor_errors: vec![crate::model::Vendor::Nvidia],
             ..Default::default()
         };
         assert_eq!(

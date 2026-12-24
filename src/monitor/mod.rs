@@ -2,7 +2,10 @@ mod gpu;
 mod process;
 mod system;
 
-use crate::{model::Snapshot, ssh};
+use crate::{
+    model::{Snapshot, Vendor},
+    ssh,
+};
 use async_channel::Sender;
 use async_io::Timer;
 use futures_lite::future;
@@ -88,7 +91,7 @@ async fn read_frames(
     let mut system = system::System::default();
     let mut previous = None;
     let mut section = Section::Ignore;
-    let mut gpu_output = false;
+    let mut inventory = gpu::Inventory::default();
     // Only a complete sample proves the remote collector is still advancing.
     while let Some(line) = future::or(
         async {
@@ -104,29 +107,29 @@ async fn read_frames(
     {
         let line = line?;
         match line.as_str() {
+            "@fleetop:source amd" | "@fleetop:source ascend" | "@fleetop:source tpu" => {
+                inventory = gpu::Inventory::default();
+                inventory.vendor = match line.as_str() {
+                    "@fleetop:source amd" => Vendor::Amd,
+                    "@fleetop:source ascend" => Vendor::Ascend,
+                    _ => Vendor::Tpu,
+                };
+                section = Section::Gpu;
+            }
             "@fleetop:gpu" => {
+                inventory = gpu::Inventory::default();
                 section = Section::Gpu;
                 processes = process::Rows::default();
                 system = system::System::default();
-                gpu_output = false;
                 frame = Some(Snapshot {
                     alias: alias.into(),
                     ssh_user: user.into(),
                     ..Default::default()
                 })
             }
-            marker if marker.starts_with("@fleetop:gpu-status ") => {
+            marker if let Some(status) = marker.strip_prefix("@fleetop:gpu-status ") => {
                 if let Some(host) = &mut frame {
-                    use crate::model::GpuIssue::*;
-                    host.gpu_issue = match marker.split_whitespace().nth(1) {
-                        Some("127") => Some(MissingTool),
-                        Some("0") if !host.gpus.is_empty() => None,
-                        Some("0") if !gpu_output => Some(NoDevices),
-                        _ => Some(host.gpu_issue.unwrap_or(Driver)),
-                    };
-                    if host.gpu_issue.is_some() {
-                        host.gpus.clear();
-                    }
+                    inventory.finish(host, status);
                 }
                 section = Section::Ignore;
             }
@@ -146,10 +149,14 @@ async fn read_frames(
             "@fleetop:conditions" => section = Section::Conditions,
             "@fleetop:system" => section = Section::System,
             marker if marker.starts_with("@fleetop:") => section = Section::Ignore,
-            _ if section == Section::Process => processes.read(&line),
+            _ if section == Section::Process => {
+                if let Some(host) = &frame {
+                    processes.read(&host.gpus, inventory.vendor, &line);
+                }
+            }
             _ if section == Section::Conditions => {
                 if let Some(host) = &mut frame {
-                    gpu::conditions(&mut host.gpus, &line);
+                    gpu::conditions(&mut host.gpus, inventory.vendor, &line);
                 }
             }
             _ if section == Section::System => {
@@ -157,18 +164,8 @@ async fn read_frames(
                     system.read(host, &line);
                 }
             }
-            _ => {
-                if section == Section::Gpu
-                    && let Some(host) = &mut frame
-                {
-                    gpu_output |= !line.trim().is_empty();
-                    if line.trim() == "No devices were found" {
-                        host.gpu_issue = Some(crate::model::GpuIssue::NoDevices);
-                    } else if let Some(device) = gpu::device(&line) {
-                        host.gpus.push(device);
-                    }
-                }
-            }
+            _ if section == Section::Gpu => inventory.read(&line),
+            _ => {}
         }
     }
     Ok(())
@@ -241,6 +238,90 @@ esac
     }
 
     #[test]
+    fn a_failed_source_breaks_only_its_own_chart_and_recovers_after_renumbering() {
+        let mut host = Snapshot::default();
+        for (sample, status) in [
+            ("0, A, 80, 40, 100, -, x\n1, B, 55, 20, 100, -, y", 0),
+            ("0, A, 0, 0, 100, -, x", 137),
+            ("0, A, 0, 0, 100, -, x\nmalformed", 0),
+            ("0, B, 60, 20, 100, -, y\n1, A, 40, 20, 100, -, x", 0),
+        ] {
+            host.observe(sample_frame(
+                format!(
+                    "@fleetop:gpu
+0, T4, 25, 40, 100
+@fleetop:gpu-status 0
+@fleetop:source amd
+{sample}
+@fleetop:gpu-status {status}
+@fleetop:process
+gpu 0
+@fleetop:system
+cores 8
+@fleetop:end\n"
+                )
+                .as_bytes(),
+            ));
+            assert!(host.live());
+            assert_eq!(host.cores, Some(8));
+            assert_eq!(host.free_gpus(), 0);
+            if status != 0 || sample.contains("malformed") {
+                assert_eq!(host.gpus.len(), 1);
+                assert_eq!(host.gpus[0].model, "T4");
+                assert_eq!(host.vendor_errors, [Vendor::Amd]);
+            }
+        }
+        assert!(host.vendor_errors.is_empty());
+        assert_eq!(host.gpus[0].utilization_history.len(), 4);
+        assert_eq!(host.gpus[1].utilization_history[0].value, Some(55.));
+        assert_eq!(
+            host.gpus[2]
+                .utilization_history
+                .iter()
+                .map(|s| s.value)
+                .collect::<Vec<_>>(),
+            [Some(80.), None, None, Some(40.)]
+        );
+    }
+
+    #[test]
+    fn mixed_devices_keep_jobs_and_memory_on_their_physical_chip() {
+        let host = sample_frame(
+            b"@fleetop:gpu
+0, T4, 0, 40, 16000
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 42 40
+gpu 0
+@fleetop:source amd
+0, MI250X, 80, 300, 64000, -, die-a
+1, MI250X, -, -, -, -, die-b
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 42 -
+job 0 57 300
+gpu 0
+gpu 1
+ps 42 lee 1 30
+ps 57 sam 2 20
+@fleetop:system
+cores 8
+@fleetop:end\n",
+        );
+        assert_eq!(host.gpus.len(), 3);
+        assert_eq!(host.cores, Some(8));
+        assert_eq!(host.gpus_used_by_login(), 2);
+        assert!(!host.gpus[0].used_by("sam"));
+        assert!(host.gpus[1].used_by("sam"));
+        assert_eq!(host.gpus[2].memory.used_mib, None);
+        assert_eq!(host.gpus[2].utilization, None);
+        let jobs = host.processes.unwrap();
+        assert_eq!(jobs[0].devices.len(), 2);
+        assert_eq!(jobs[0].memory_mib(), None);
+        assert_eq!(jobs[1].memory_mib(), Some(300));
+    }
+
+    #[test]
     fn shared_gpus_join_linux_metadata_once_per_gpu_pid() {
         let output = b"@fleetop:gpu
 0, NVIDIA T4, 0, 500, 16384, Disabled
@@ -277,7 +358,7 @@ cores 8
         assert_eq!(job.runtime_secs, Some(900));
         assert_eq!(job.memory_mib(), Some(500));
         assert_eq!(job.devices[0].mib, Some(300));
-        assert_eq!(job.devices[1].index, 1);
+        assert_eq!(job.devices[1].index, "1");
     }
 
     #[test]
@@ -438,19 +519,13 @@ users lee sam sam
 
     #[test]
     fn collection_failures_are_live_observations_not_empty_devices() {
-        use crate::model::GpuIssue;
         let output = b"@fleetop:gpu\nsh: nvidia-smi: not found\n@fleetop:gpu-status 127\n@fleetop:end\n@fleetop:gpu\nFailed to initialize NVML\n@fleetop:gpu-status 9\n@fleetop:end\n@fleetop:gpu\nNo devices were found\n@fleetop:gpu-status 6\n@fleetop:end\n@fleetop:gpu\n@fleetop:gpu-status 0\n@fleetop:end\n";
         let (tx, rx) = async_channel::bounded(4);
         block_on(stream("lab", "lee", &output[..], tx)).unwrap();
-        for expected in [
-            GpuIssue::MissingTool,
-            GpuIssue::Driver,
-            GpuIssue::NoDevices,
-            GpuIssue::NoDevices,
-        ] {
+        for expected in [vec![], vec![Vendor::Nvidia], vec![], vec![]] {
             let host = rx.try_recv().unwrap();
             assert!(host.live());
-            assert_eq!(host.gpu_issue, Some(expected));
+            assert_eq!(host.vendor_errors, expected);
         }
     }
 
@@ -486,7 +561,7 @@ users lee sam sam
         assert_eq!(first.ssh_user, "lee");
         assert_eq!(first.gpus.len(), 2);
         let gpu = &first.gpus[0];
-        assert_eq!(gpu.index, 2);
+        assert_eq!(gpu.index, "2");
         assert_eq!(gpu.model, "NVIDIA A100");
         assert!(gpu.mig_enabled);
         assert_eq!(gpu.utilization, None);

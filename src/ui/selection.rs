@@ -211,7 +211,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, &idle)| Gpu {
-                index: i as u32,
+                index: i.to_string(),
                 utilization: Some(if idle { 0 } else { 60 }),
                 allocations: Some(vec![]),
                 ..Default::default()
