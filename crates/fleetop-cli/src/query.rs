@@ -188,7 +188,7 @@ fn report(
         by_group,
         share,
     } = *flags;
-    let mut errors = vec![];
+    let mut errors = Error::removed(status);
     let mut usable = false;
     for row in &status.servers {
         errors.extend(connection_error(row));

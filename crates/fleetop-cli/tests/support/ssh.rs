@@ -4,12 +4,20 @@ use std::{env, fs, io::{self, Read, Write}, path::PathBuf, thread, time::Duratio
 fn main() {
     let root = PathBuf::from(env::var_os("FLEETOP_HOME").unwrap());
     let args: Vec<_> = env::args().collect();
+    let alias = &args[args.iter().position(|arg| arg == "--").unwrap() + 1];
     if args.iter().any(|arg| arg == "-G") {
-        let user = if args.last().is_some_and(|alias| alias == "pat-login") { "pat" } else { "lee" };
-        println!("user {user}");
+        let mut log = fs::File::options().create(true).append(true).open(root.join(format!("{alias}.resolutions"))).unwrap();
+        writeln!(log, "resolved").unwrap();
+        let config = fs::read_to_string(root.join(format!(".ssh/{alias}.conf"))).unwrap_or_default();
+        for line in config.lines().filter(|line| line.starts_with("hostname ") || line.starts_with("user ") || line.starts_with("port ")) {
+            println!("{line}");
+        }
+        if !config.lines().any(|l| l.starts_with("user ")) {
+            let user = if alias == "pat-login" { "pat" } else { "lee" };
+            println!("user {user}");
+        }
         return;
     }
-    let alias = &args[args.iter().position(|arg| arg == "--").unwrap() + 1];
     let mut script = String::new();
     io::stdin().read_to_string(&mut script).unwrap();
     assert!(script.contains("@fleetop:end"));

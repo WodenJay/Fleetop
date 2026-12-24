@@ -1,10 +1,12 @@
 use super::{Alert, Info, alerts};
 use crate::{
     filter::{Filter, Selection},
+    inventory::{self, Sources},
     model::{Diagnostic, Measurement, Memory, Occupancy, Snapshot, Vendor},
     monitor,
     settings::{GroupScope, Organization, SettingsFile},
     summary::Totals,
+    transport,
 };
 use async_executor::LocalExecutor;
 use serde::{Deserialize, Serialize};
@@ -124,6 +126,7 @@ pub struct JobDevice {
 #[derive(Serialize, Deserialize)]
 pub struct Status {
     pub servers: Vec<Server>,
+    pub removed: Vec<String>,
     pub(super) device_data: std::collections::BTreeMap<String, super::devices::DeviceData>,
     pub summary: Totals,
     pub users: BTreeMap<String, crate::users::Usage>,
@@ -355,9 +358,11 @@ pub(super) enum Change {
         armed: bool,
     },
     #[serde(skip)]
+    Discover,
+    #[serde(skip)]
     Lease {
-        acquire: Vec<String>,
-        release: Vec<String>,
+        client: std::thread::ThreadId,
+        aliases: Vec<String>,
     },
 }
 
@@ -389,8 +394,10 @@ struct Readings {
     document: Document,
     file: SettingsFile,
     confirmations: HashMap<String, crate::model::Confirmation>,
+    sources: Sources,
+    destinations: HashMap<String, [u8; 32]>,
     settings_revision: u64,
-    leases: HashMap<String, usize>,
+    leases: HashMap<std::thread::ThreadId, Vec<String>>,
     hosts: Vec<Snapshot>,
     retries: HashMap<String, Retry>,
     revision: u64,
@@ -425,23 +432,20 @@ impl Settings {
 pub(super) struct Live {
     run_id: u64,
     started: Instant,
-    aliases: Vec<String>,
     readings: Mutex<Readings>,
     changed: Condvar,
 }
 
 impl Live {
-    pub fn start(aliases: Vec<String>, file: SettingsFile, mut document: Document) -> Arc<Self> {
+    pub fn start(sources: Sources, file: SettingsFile, mut document: Document) -> Arc<Self> {
         document.cancel_hidden();
-        document
-            .settings
-            .organization
-            .register(aliases.iter().map(String::as_str));
         let run_id = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         let mut readings = Readings {
             document,
             file,
             confirmations: HashMap::new(),
+            sources,
+            destinations: HashMap::new(),
             // A write queued before replacement must not match the new run.
             settings_revision: run_id,
             leases: HashMap::new(),
@@ -449,11 +453,10 @@ impl Live {
             hosts: Vec::new(),
             revision: 0,
         };
-        readings.reconcile(&aliases);
+        readings.reconcile();
         Arc::new(Self {
             run_id,
             started: Instant::now(),
-            aliases,
             readings: Mutex::new(readings),
             changed: Condvar::new(),
         })
@@ -465,22 +468,86 @@ impl Live {
         pending: async_channel::Receiver<Pending>,
     ) {
         let mut tasks = HashMap::new();
+        let mut resolved = HashMap::new();
+        let mut tick = async_io::Timer::interval(Duration::from_secs(1));
         loop {
             {
                 let readings = self.readings.lock().unwrap();
-                tasks.retain(|alias, _| readings.hosts.iter().any(|h| &h.alias == alias));
+                tasks.retain(|alias, _| {
+                    !resolved.contains_key(alias)
+                        && readings.hosts.iter().any(|h| &h.alias == alias)
+                });
                 for host in &readings.hosts {
                     tasks.entry(host.alias.clone()).or_insert_with(|| {
-                        executor.spawn(self.clone().collect(host.alias.clone()))
+                        executor.spawn(
+                            self.clone()
+                                .collect(host.alias.clone(), resolved.remove(&host.alias)),
+                        )
                     });
                 }
             }
-            let Ok((change, reply)) = pending.recv().await else {
-                return;
-            };
-            let result = self.change(change);
-            let _ = reply.try_send(result.map_err(|e| e.to_string()));
+            let event = futures_lite::future::or(
+                async {
+                    (&mut tick).await;
+                    None
+                },
+                async { Some(pending.recv().await) },
+            )
+            .await;
+            match event {
+                None => self.discover(executor, &mut resolved).await,
+                Some(Ok((Change::Discover, reply))) => {
+                    self.discover(executor, &mut resolved).await;
+                    let _ = reply.try_send(Ok(self.readings.lock().unwrap().settings_revision));
+                }
+                Some(Err(_)) => return,
+                Some(Ok((change, reply))) => {
+                    let result = self.change(change);
+                    let _ = reply.try_send(result.map_err(|e| e.to_string()));
+                }
+            }
         }
+    }
+
+    async fn discover(
+        &self,
+        executor: &LocalExecutor<'_>,
+        resolved: &mut HashMap<String, transport::Resolved>,
+    ) {
+        let sources = inventory::scan();
+        // Only run OpenSSH when the expanded file set or its contents changed.
+        let checks: Vec<_> = {
+            let r = self.readings.lock().unwrap();
+            if sources == r.sources {
+                return;
+            }
+            r.hosts
+                .iter()
+                .filter(|h| sources.aliases.contains(&h.alias))
+                .map(|h| {
+                    let alias = h.alias.clone();
+                    executor.spawn(async move {
+                        let result = transport::resolve(&alias).await;
+                        (alias, result)
+                    })
+                })
+                .collect()
+        };
+        for check in checks {
+            let (alias, result) = check.await;
+            if let Ok(config) = result {
+                resolved.insert(alias, config);
+            }
+        }
+        let mut r = self.readings.lock().unwrap();
+        resolved.retain(|alias, config| r.retarget(alias, config.fingerprint));
+        if sources.aliases != r.sources.aliases {
+            r.settings_revision += 1;
+        }
+        r.sources = sources;
+        r.reconcile();
+        r.revision += 1;
+        self.changed.notify_all();
     }
 
     fn change(&self, change: Change) -> io::Result<u64> {
@@ -501,10 +568,11 @@ impl Live {
                 );
             }
             r.settings_revision += 1;
-            r.reconcile(&self.aliases);
+            r.reconcile();
             Ok(())
         };
         match change {
+            Change::Discover => unreachable!(),
             Change::Ignore { alias, pid } => {
                 let (job, ignored) = r
                     .hosts
@@ -529,7 +597,7 @@ impl Live {
                 return Ok(r.settings_revision);
             }
             Change::Alert { alias, armed } => {
-                if !self.aliases.contains(&alias)
+                if !r.sources.aliases.contains(&alias)
                     || r.document.settings.organization.hidden.contains(&alias)
                 {
                     return Err(io::Error::other(
@@ -558,19 +626,13 @@ impl Live {
                 }
                 commit(&mut r, *settings, preferences)?;
             }
-            Change::Lease { acquire, release } => {
-                for alias in release {
-                    if let Some(count) = r.leases.get_mut(&alias) {
-                        *count -= 1;
-                        if *count == 0 {
-                            r.leases.remove(&alias);
-                        }
-                    }
+            Change::Lease { client, aliases } => {
+                if aliases.is_empty() {
+                    r.leases.remove(&client);
+                } else {
+                    r.leases.insert(client, aliases);
                 }
-                for alias in acquire {
-                    *r.leases.entry(alias).or_default() += 1;
-                }
-                r.reconcile(&self.aliases);
+                r.reconcile();
                 return Ok(r.settings_revision);
             }
         }
@@ -637,16 +699,31 @@ impl Live {
         rows
     }
 
-    async fn collect(self: Arc<Self>, alias: String) {
+    async fn collect(self: Arc<Self>, alias: String, mut resolved: Option<transport::Resolved>) {
         let mut attempt: Option<mpsc::Sender<Result<(), String>>> = None;
         loop {
             let (send, recv) = async_channel::bounded(1);
-            let (result, _) = futures_lite::future::zip(monitor::run(alias.clone(), send), async {
+            let connect = async {
+                let config = match resolved.take() {
+                    Some(config) => config,
+                    None => transport::resolve(&alias).await?,
+                };
+                {
+                    let mut r = self.readings.lock().unwrap();
+                    if r.retarget(&alias, config.fingerprint) {
+                        r.revision += 1;
+                        self.changed.notify_all();
+                    }
+                }
+                monitor::run(alias.clone(), config, send).await
+            };
+            let (result, _) = futures_lite::future::zip(connect, async {
                 while let Ok(mut sample) = recv.recv().await {
                     self.update(&alias, |host, settings, _| {
                         if let Some(rules) = settings.ignored.get(&alias) {
                             sample.apply_rules(rules);
                         }
+                        sample.destination = host.destination;
                         host.observe(sample);
                     });
                     if let Some(reply) = attempt.take() {
@@ -728,10 +805,10 @@ impl Live {
         result
     }
 
-    pub fn inventory(&self) -> (&[String], Settings, u64) {
+    pub fn inventory(&self) -> (Vec<String>, Settings, u64) {
         let r = self.readings.lock().unwrap();
         (
-            &self.aliases,
+            r.sources.aliases.clone(),
             r.document.settings.clone(),
             r.settings_revision,
         )
@@ -749,7 +826,7 @@ impl Live {
             Dashboard {
                 run_id: self.run_id,
                 hosts: readings.scoped(&[]).cloned().collect(),
-                aliases: self.aliases.clone(),
+                aliases: readings.sources.aliases.clone(),
                 alerts: readings.document.alerts.clone(),
                 settings: readings.document.settings.clone(),
                 settings_revision: readings.settings_revision,
@@ -880,24 +957,69 @@ impl Readings {
         Ok(())
     }
 
-    fn reconcile(&mut self, aliases: &[String]) {
+    fn retarget(&mut self, alias: &str, fingerprint: [u8; 32]) -> bool {
+        let previous = self.destinations.insert(alias.to_owned(), fingerprint);
+        if previous == Some(fingerprint) {
+            return false;
+        }
+        let Some(host) = self.hosts.iter_mut().find(|h| h.alias == alias) else {
+            return false;
+        };
+        if previous.is_none() && host.failure.is_none() {
+            return false;
+        }
+        self.confirmations.remove(alias);
+        self.retries.remove(alias);
+        *host = Snapshot {
+            alias: alias.to_owned(),
+            destination: self.revision + 1,
+            ..Default::default()
+        };
+        true
+    }
+
+    fn reconcile(&mut self) {
+        let aliases = &self.sources.aliases;
+        self.document
+            .settings
+            .organization
+            .register(aliases.iter().map(String::as_str));
+        // Deletion ends the old subscription even if the alias is later re-added.
+        for leased in self.leases.values_mut() {
+            leased.retain(|alias| aliases.contains(alias));
+        }
         let needed = |alias: &String| {
             !self.document.settings.organization.hidden.contains(alias)
-                || self.leases.contains_key(alias)
+                || self.leases.values().any(|leased| leased.contains(alias))
         };
-        self.hosts.retain(|h| needed(&h.alias));
-        self.retries.retain(|alias, _| needed(alias));
+        self.hosts
+            .retain(|h| aliases.contains(&h.alias) && needed(&h.alias));
+        self.confirmations
+            .retain(|alias, _| aliases.contains(alias) && needed(alias));
+        self.destinations
+            .retain(|alias, _| aliases.contains(alias) && needed(alias));
+        self.retries
+            .retain(|alias, _| aliases.contains(alias) && needed(alias));
         for alias in aliases.iter().filter(|alias| needed(alias)) {
             if !self.hosts.iter().any(|h| h.alias == *alias) {
                 self.hosts.push(Snapshot {
                     alias: alias.clone(),
+                    destination: self.revision + 1,
                     ..Default::default()
                 });
             }
         }
     }
 
+    fn leased(&self) -> &[String] {
+        // Each IPC connection owns one worker thread and at most one subscription.
+        self.leases
+            .get(&std::thread::current().id())
+            .map_or(&[], Vec::as_slice)
+    }
+
     fn scoped(&self, aliases: &[String]) -> impl Iterator<Item = &Snapshot> + Clone {
+        let leased = self.leased();
         self.hosts.iter().filter(move |h| {
             if aliases.is_empty() {
                 !self
@@ -907,7 +1029,7 @@ impl Readings {
                     .hidden
                     .contains(&h.alias)
             } else {
-                aliases.contains(&h.alias)
+                leased.contains(&h.alias)
             }
         })
     }
@@ -918,8 +1040,7 @@ impl Readings {
         options: &StatusOptions,
     ) -> impl Iterator<Item = &Snapshot> + Clone {
         let layout = &self.document.settings.organization;
-        self.hosts
-            .iter()
+        self.scoped(aliases)
             .filter(move |h| options.selects(aliases, layout, &h.alias))
     }
 
@@ -930,6 +1051,12 @@ impl Readings {
         requested: Option<OffsetDateTime>,
         timed_out: bool,
     ) -> (u64, Status) {
+        let leased = self.leased();
+        let removed = aliases
+            .iter()
+            .filter(|a| !leased.contains(a))
+            .cloned()
+            .collect();
         let now = OffsetDateTime::now_utc();
         let mut summary = Totals::default();
         let mut groups = BTreeMap::<String, Totals>::new();
@@ -1010,6 +1137,7 @@ impl Readings {
             self.revision,
             Status {
                 servers,
+                removed,
                 device_data,
                 summary,
                 users,

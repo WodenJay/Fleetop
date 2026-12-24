@@ -108,9 +108,9 @@ impl Flags {
 
     pub fn report(&self, options: &Options, status: &Status, require_match: bool) -> ExitCode {
         let mut jobs = vec![];
-        let mut errors = vec![];
+        let mut errors = Error::removed(status);
         let mut servers = vec![];
-        let mut usable = status.servers.is_empty();
+        let mut usable = status.servers.is_empty() && errors.is_empty();
         for server in &status.servers {
             let before = errors.len();
             errors.extend(crate::query::connection_error(server));

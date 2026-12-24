@@ -9,6 +9,192 @@ use std::{
 use support::Fleet;
 
 #[test]
+fn nested_includes_update_inventory_and_live_scopes() {
+    use std::fs;
+    let fleet = Fleet::new();
+    fleet.configure(
+        "Host train",
+        r#"{"groups":[{"name":"Lab","aliases":["eval","private"]}],"hidden":["private"]}"#,
+    );
+    let system = fleet.0.path().join("system");
+    fs::create_dir(&system).unwrap();
+    fs::write(system.join("ssh_config"), "Include nested").unwrap();
+    fs::write(system.join("nested"), "Include *.conf").unwrap();
+    let included = system.join("lab.conf");
+    fleet.sample("train", 1024);
+    fleet.sample("eval", 2048);
+    fleet.json(&["status"], 0);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut watch = client.subscribe(vec![]);
+    assert_eq!(watch.next_status().unwrap().servers.len(), 1);
+    let mut second = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut options = fleetop_core::daemon::StatusOptions::default();
+    options.scope.groups.push("Lab".into());
+    let mut lab = second.subscribe(vec![]).with_options(options);
+    assert!(lab.next_status().unwrap().servers.is_empty());
+    fs::write(&included, "Host eval private").unwrap();
+    fleet.wait_for("eval-2048");
+    assert_eq!(
+        fleet.json(&["hosts"], 0)["data"].as_array().unwrap().len(),
+        3
+    );
+    let frame = watch.refresh().unwrap();
+    assert_eq!(frame.servers.len(), 2);
+    assert_eq!(frame.servers[1].alias, "eval");
+    assert_eq!(fleet.sessions("private"), 0);
+    let group = lab.refresh().unwrap();
+    assert_eq!(group.servers.len(), 1);
+    assert_eq!(group.servers[0].alias, "eval");
+    fs::remove_file(included).unwrap();
+    assert_eq!(
+        fleet.json(&["hosts"], 0)["data"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(watch.refresh().unwrap().servers.len(), 1);
+    assert!(lab.refresh().unwrap().servers.is_empty());
+    assert_eq!(fleet.sessions("train"), 1);
+    assert_eq!(fleet.sessions("eval"), 1);
+}
+
+#[test]
+fn retarget_drops_history_without_restarting_neighbors() {
+    use std::fs;
+    let fleet = Fleet::new();
+    fleet.configure(
+        "Include *.conf\nHost stable offline",
+        r#"{"names":{"train":"Lab"},"pins":["train"]}"#,
+    );
+    let config = fleet.0.path().join(".ssh/train.conf");
+    fs::write(&config, "Host train\nhostname old").unwrap();
+    fleet.sample("train", 1024);
+    fleet.sample("stable", 4096);
+    fleet
+        .cli(&["daemon", "start"])
+        .env("FLEETOP_TEST_RETRY_MS", "50")
+        .output()
+        .unwrap();
+    fleet.json(&["status", "train"], 0);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut feed = client.dashboard();
+    let mut train = || {
+        let frame = feed.next_frame().unwrap();
+        frame
+            .hosts
+            .into_iter()
+            .find(|s| s.alias == "train")
+            .unwrap()
+    };
+    let first = train();
+    assert_eq!(first.ram.total_mib, Some(1024));
+    fleet.sample("train", 2048);
+    let mut confirmation = fleetop_core::model::Confirmation::default();
+    let mut before = train();
+    let start = Instant::now();
+    while before.ram.total_mib != Some(2048) {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        before = train();
+    }
+    assert_eq!(before.cpu_history.len(), 2);
+    assert!(!confirmation.observe(Some(&before)));
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(fleet.sessions("offline"), 3);
+    assert_eq!(
+        fs::read_to_string(fleet.0.path().join("stable.resolutions"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    let config_row = || fleet.json(&["hosts", "train"], 0)["data"][0].clone();
+    for options in ["hostname new", "hostname new\nuser bob"] {
+        fs::write(&config, format!("Host train\n{options}")).unwrap();
+        let row = config_row();
+        assert_eq!(row["display_name"], "Lab");
+        assert_eq!(row["pinned"], true);
+        fleet.json(&["status", "train"], 0);
+        let current = train();
+        assert!(!confirmation.observe(Some(&current)));
+        assert_eq!(current.cpu_history.len(), 1);
+        assert_eq!(current.gpus[0].memory_history.len(), 1);
+        assert_eq!(
+            current.ssh_user,
+            if options.contains("bob") {
+                "bob"
+            } else {
+                "lee"
+            }
+        );
+    }
+    fs::write(&config, "Host train\nhostname new\nuser bob\n# comment").unwrap();
+    config_row();
+    assert_eq!(fleet.sessions("train"), 3);
+    assert!(!fleet.0.path().join("train.overlap").exists());
+    assert_eq!(fleet.sessions("stable"), 1);
+    assert_eq!(fleet.sessions("offline"), 3);
+}
+
+#[test]
+fn explicit_watch_keeps_hidden_alias_until_ssh_removal() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train eval", "{}");
+    fleet.sample("train", 1024);
+    fleet.sample("eval", 2048);
+    let mut watch = fleet
+        .cli(&[
+            "status",
+            "train",
+            "eval",
+            "--watch",
+            "--json",
+            "--interval",
+            "0.1",
+            "--count",
+            "18",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut frames = BufReader::new(watch.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    assert_eq!(frames.next().unwrap()["status"], "success");
+    fleet.json(&["hide", "eval"], 0);
+    assert_eq!(
+        fleet.json(&["status"], 0)["data"]["servers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        frames.next().unwrap()["data"]["servers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let config = fleet.0.path().join(".ssh/config");
+    std::fs::write(&config, "Host train").unwrap();
+    fleet.json(&["hosts"], 0);
+    let removed = frames.find(|frame| frame["status"] == "partial").unwrap();
+    assert_eq!(removed["errors"][0]["alias"], "eval");
+    assert_eq!(removed["errors"][0]["code"], "alias_removed");
+    assert_eq!(removed["data"]["servers"].as_array().unwrap().len(), 1);
+    std::fs::write(config, "Host train eval").unwrap();
+    fleet.json(&["hosts"], 0);
+    assert_eq!(frames.last().unwrap()["status"], "partial");
+    assert_eq!(watch.wait().unwrap().code(), Some(3));
+    assert_eq!(fleet.sessions("eval"), 1);
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
 fn intentional_shutdown_ends_existing_clients_without_relaunching() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
