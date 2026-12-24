@@ -14,5 +14,6 @@
 
 ## Agent skills
 
+- Feature design and domain terminology: see `docs/agents/domain.md`.
 - Issue tracker: GitHub Issues in `WodenJay/Fleetop`. See `docs/agents/issue-tracker.md`.
 - Triage labels: Use the default triage labels. See `docs/agents/triage-labels.md`.
