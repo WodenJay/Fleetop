@@ -106,18 +106,8 @@ pub(super) fn run(
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-        #[link(name = "CoreGraphics", kind = "framework")]
-        unsafe extern "C" {
-            fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
-            fn CFRelease(value: *const std::ffi::c_void);
-        }
-        // SAFETY: a null result means there is no window server session. Release the owned copy.
-        unsafe {
-            let session = CGSessionCopyCurrentDictionary();
-            if session.is_null() {
-                return monitor();
-            }
-            CFRelease(session);
+        if !desktop_available() {
+            return monitor();
         }
         let app = NSApplication::sharedApplication(objc2::MainThreadMarker::new().unwrap());
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -130,6 +120,46 @@ pub(super) fn run(
         });
         app.run();
         Err(io::Error::other("Desktop session ended"))
+    }
+}
+
+pub(super) fn desktop_available() -> bool {
+    #[cfg(target_os = "linux")]
+    return ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()));
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::StationsAndDesktops::*;
+        let mut flags = USEROBJECTFLAGS::default();
+        // SAFETY: borrowed process station, writable buffer sized for UOI_FLAGS.
+        unsafe {
+            GetUserObjectInformationW(
+                GetProcessWindowStation(),
+                UOI_FLAGS,
+                (&raw mut flags).cast(),
+                std::mem::size_of_val(&flags) as u32,
+                std::ptr::null_mut(),
+            ) != 0
+                && flags.dwFlags & windows_sys::Win32::UI::WindowsAndMessaging::WSF_VISIBLE as u32 != 0
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGSessionCopyCurrentDictionary() -> *const std::ffi::c_void;
+            fn CFRelease(value: *const std::ffi::c_void);
+        }
+        // SAFETY: a null result means there is no window server session. Release the owned copy.
+        unsafe {
+            let session = CGSessionCopyCurrentDictionary();
+            if session.is_null() {
+                return false;
+            }
+            CFRelease(session);
+            true
+        }
     }
 }
 

@@ -37,6 +37,7 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
         }
         let mut old = Owned(
             cmd.env("FLEETOP_HOME", home)
+                .env("FLEETOP_TEST_FENCED", "1")
                 .arg("--fleetop-resident")
                 .spawn()?,
         );
@@ -79,7 +80,12 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             fs::remove_file(home.join(format!("{alias}-1024")))?;
             let version = if reject { "0.0.0" } else { crate::VERSION };
             let mut command = set.helper(work.path(), &set.resident(bin), version)?;
-            let mut helper = Owned(command.env("FLEETOP_HOME", home).spawn()?);
+            let mut helper = Owned(
+                command
+                    .env("FLEETOP_HOME", home)
+                    .env("FLEETOP_TEST_FENCED", "1")
+                    .spawn()?,
+            );
             let result = helper.0.wait()?;
             assert_eq!(result.success(), !reject);
             assert!(!work.path().exists());
@@ -125,7 +131,12 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             fs::remove_file(work.path().join("fleetop-gui.exe"))?;
             let size = set.resident(bin).metadata()?.len();
             let mut command = set.helper(work.path(), &set.resident(bin), crate::VERSION)?;
-            let mut helper = Owned(command.env("FLEETOP_HOME", home).spawn()?);
+            let mut helper = Owned(
+                command
+                    .env("FLEETOP_HOME", home)
+                    .env("FLEETOP_TEST_FENCED", "1")
+                    .spawn()?,
+            );
             assert!(!helper.0.wait()?.success());
             assert!(!work.path().exists());
             assert_eq!(set.resident(bin).metadata()?.len(), size);
@@ -134,6 +145,33 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
         }
         connect()?.shutdown()?;
     }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn version_only_gui_cannot_acknowledge_startup() -> Result<()> {
+    let fleet = Fleet::new();
+    let bin = fleet.0.path();
+    let source = bin.join("stub.rs");
+    fs::write(
+        &source,
+        r#"#![windows_subsystem = "windows"]
+fn main() { println!("{} 1", std::env::current_exe().unwrap().file_stem().unwrap().to_str().unwrap()); }"#,
+    )?;
+    assert!(
+        crate::support::command("rustc")
+            .arg(source)
+            .arg("-o")
+            .arg(bin.join("fleetop.exe"))
+            .status()?
+            .success()
+    );
+    fs::copy(bin.join("fleetop.exe"), bin.join("fleetop-gui.exe"))?;
+    Installation::package(false).verify(bin, "1", true)?;
+    let full = Installation::package(true);
+    full.verify(bin, "1", false)?;
+    assert!(full.verify(bin, "1", true).is_err());
     Ok(())
 }
 

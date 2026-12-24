@@ -32,9 +32,12 @@ fn request(action: Action) -> Status {
 }
 
 impl Updates {
-    pub fn new(rolled_back: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(rolled_back: bool, attached: bool, cx: &mut Context<Self>) -> Self {
         let (requests, rx) = async_channel::bounded(1);
         cx.spawn(async move |this, cx| {
+            if !attached {
+                return;
+            }
             let mut action = Action::Status;
             loop {
                 let status = cx.background_spawn(async move { request(action) }).await;

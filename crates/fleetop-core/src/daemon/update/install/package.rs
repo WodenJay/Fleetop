@@ -115,10 +115,18 @@ impl Installation {
     }
 
     pub(super) fn check(&self, bin: &Path, version: &str) -> Result<()> {
+        self.verify(bin, version, false)
+    }
+
+    pub(super) fn verify(&self, bin: &Path, version: &str, startup: bool) -> Result<()> {
         let check = |path: &Path, name: &str| -> Result<()> {
             use std::io::Read;
             let mut cmd = self.command(path);
             cmd.arg("--version").stdout(std::process::Stdio::piped());
+            let probe = startup && name == "fleetop-gui";
+            if probe {
+                cmd.arg("--check-startup");
+            }
             #[cfg(windows)]
             let child = crate::process::spawn(&mut cmd)?;
             #[cfg(unix)]
@@ -130,9 +138,10 @@ impl Installation {
             helper::wait(|| !matches!(child.0.try_wait(), Ok(None)))?;
             let mut output = String::new();
             child.0.stdout.take().unwrap().read_to_string(&mut output)?;
+            let expected = if probe { " ready" } else { "" };
             ensure!(
-                child.0.wait()?.success() && output.trim() == format!("{name} {version}"),
-                "Invalid {name} version"
+                child.0.wait()?.success() && output.trim() == format!("{name} {version}{expected}"),
+                "{name} validation failed"
             );
             Ok(())
         };

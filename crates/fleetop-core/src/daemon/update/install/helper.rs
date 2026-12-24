@@ -98,7 +98,7 @@ impl Installation {
         let result = if info.version != version || child.0.try_wait()?.is_some() {
             Err(anyhow::anyhow!("Resident rejected update"))
         } else {
-            self.check(bin, version)
+            self.verify(bin, version, !rollback && daemon::tray::desktop_available())
         };
         if result.is_err() {
             // A responsive but rejected release must drain SSH and its AppImage runtime first.

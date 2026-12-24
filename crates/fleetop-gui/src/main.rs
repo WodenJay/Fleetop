@@ -29,6 +29,27 @@ fn ci_smoke() -> bool {
     cfg!(unix) && std::env::args_os().nth(2).is_some_and(|arg| arg == "--ci")
 }
 
+// Never acquire the instance lock, activate another window or attach to settings.
+fn check_startup() {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+            let opening = app::window::open_background(cx, |window, cx| {
+                cx.new(|cx| app::Fleetop::new(Default::default(), Default::default(), window, cx))
+            });
+            cx.spawn(async move |cx| {
+                match opening.await {
+                    Ok(_) => println!("fleetop-gui {} ready", fleetop_core::VERSION),
+                    Err(error) => eprintln!("Desktop startup failed: {error:#}"),
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+}
+
 fn main() {
     fleetop_core::daemon::entry();
     match std::env::args_os()
@@ -95,7 +116,14 @@ fn main() {
             UI_SMOKE.set(root).unwrap();
         }
         Some("--version") => {
-            println!("fleetop-gui {}", fleetop_core::VERSION);
+            if std::env::args_os()
+                .nth(2)
+                .is_some_and(|arg| arg == "--check-startup")
+            {
+                check_startup();
+            } else {
+                println!("fleetop-gui {}", fleetop_core::VERSION);
+            }
             return;
         }
         _ => {}

@@ -41,7 +41,9 @@ impl Fleetop {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::watch_close(window, cx);
-        let updates = cx.new(|cx| crate::ui::updates::Updates::new(resume.error.is_some(), cx));
+        let attached = layout.attach();
+        let updates =
+            cx.new(|cx| crate::ui::updates::Updates::new(resume.error.is_some(), attached, cx));
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| {
             InputState::new(window, cx)
@@ -64,7 +66,7 @@ impl Fleetop {
             std::future::ready(())
         })
         .detach();
-        if layout.attach() {
+        if attached {
             Self::subscribe(cx);
         }
         crate::ui::theme::restyle(&layout, window, cx);
