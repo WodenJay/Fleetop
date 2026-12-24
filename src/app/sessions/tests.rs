@@ -35,28 +35,37 @@ fn gpu_alert_requires_two_consecutive_free_samples_and_fires_once() {
     let mut sessions = Sessions::<()>::default();
     let mut layout = Layout::default();
     sessions.sync(&["a".into()], &mut layout, |_| ());
-    let free = || {
+    let sample = |index, utilization, allocations| {
         Ok(Snapshot {
             alias: "a".into(),
             gpus: vec![crate::model::Gpu {
-                utilization: Some(0),
-                allocations: Some(vec![]),
+                index,
+                utilization,
+                allocations,
                 ..Default::default()
             }],
             ..Default::default()
         })
     };
+    let free = || sample(0, None, Some(vec![]));
     assert!(!sessions.update(&mut layout, "a", free()).alert_fired);
     sessions.set_alert("a", true);
-    let busy = Ok(Snapshot {
-        alias: "a".into(),
-        ..Default::default()
-    });
-    for reading in [free(), busy, free(), Err("offline".into()), free()] {
+    let unknown = sample(0, Some(0), None);
+    let busy = sample(0, Some(1), Some(vec![]));
+    for reading in [
+        free(),
+        unknown,
+        free(),
+        busy,
+        free(),
+        Err("offline".into()),
+        free(),
+    ] {
         assert!(!sessions.update(&mut layout, "a", reading).alert_fired);
         assert!(sessions.alert_armed("a"));
     }
-    assert!(sessions.update(&mut layout, "a", free()).alert_fired);
+    let other_free = sample(1, Some(0), Some(vec![]));
+    assert!(sessions.update(&mut layout, "a", other_free).alert_fired);
     assert!(!sessions.alert_armed("a"));
     sessions.set_alert("a", false);
     assert!(!sessions.alert_armed("a"));
@@ -152,7 +161,7 @@ fn totals_follow_shared_devices_outages_and_visibility() {
         totals(sessions.hosts()),
         Totals {
             mine: 0,
-            free: 1,
+            free: 2,
             ..live
         }
     );

@@ -366,9 +366,10 @@ cores 8
         let output = b"@fleetop:gpu
 0, NVIDIA T4, 0, 500, 16384, Disabled
 1, NVIDIA T4, 0, 200, 16384, Disabled
-2, NVIDIA T4, 0, 100, 16384, Disabled
-3, NVIDIA T4, 0, 0, 16384, Disabled
-4, NVIDIA T4, 0, 0, 16384, Disabled
+2, NVIDIA T4, N/A, 100, 16384, Disabled
+3, NVIDIA T4, N/A, 0, 16384, Disabled
+4, NVIDIA T4, N/A, 0, 16384, Disabled
+5, NVIDIA T4, 1, 0, 16384, Disabled
 @fleetop:gpu-status 0
 @fleetop:process
 job 0 42 300
@@ -379,6 +380,7 @@ gpu 1
 job 2 57 -
 gpu 2
 gpu 3
+gpu 5
 ps 42 lee 0.0 230
 args 42 19 610a40666c6565746f703a656e640aff00
 @fleetop:end
@@ -401,7 +403,9 @@ args 42 19 610a40666c6565746f703a656e640aff00
             host.gpus[1].memory_by_user().collect::<Vec<_>>(),
             [(None, 200)]
         );
-        assert_eq!(host.gpus_in_use(), 3);
+        assert_eq!(host.gpus_in_use(), 4);
+        assert_eq!(host.free_gpus(), 1);
+        assert_eq!(host.gpus[3].utilization, None);
         assert!(!host.gpus[2].idle());
         assert!(host.gpus[3].idle());
         assert!(!host.gpus[4].idle());
