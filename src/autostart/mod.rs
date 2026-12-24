@@ -20,7 +20,7 @@ fn status() -> io::Result<Status> {
     }
 }
 
-pub fn should_start(layout: &Layout) -> bool {
+pub fn allows_autostart(layout: &Layout) -> bool {
     layout.close == CloseAction::Hide
 }
 
@@ -40,7 +40,7 @@ pub fn change_close(layout: &mut Layout, close: CloseAction) {
     match close {
         CloseAction::Quit => {
             layout.paused_autostart = matches!(current, Ok(Status::On));
-            if layout.paused_autostart {
+            if matches!(current, Ok(Status::On | Status::Blocked)) {
                 apply(false);
             }
         }
@@ -86,6 +86,6 @@ mod tests {
         layout.save();
         let loaded = Layout::open(Some(path));
         assert!(preference(&loaded));
-        assert!(!should_start(&loaded));
+        assert!(!allows_autostart(&loaded));
     }
 }

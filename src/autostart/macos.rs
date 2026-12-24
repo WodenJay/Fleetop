@@ -31,6 +31,14 @@ fn plist(exe: &str) -> String {
     )
 }
 
+fn disabled(overrides: &str) -> bool {
+    overrides.lines().any(|line| {
+        line.split_once("=>").is_some_and(|(name, value)| {
+            name.trim().trim_matches('"') == LABEL && matches!(value.trim(), "true" | "disabled")
+        })
+    })
+}
+
 pub(super) fn read() -> io::Result<Status> {
     let path = path()?;
     if !path.try_exists()? {
@@ -41,6 +49,20 @@ pub(super) fn read() -> io::Result<Status> {
         // SAFETY: available since macOS 13, with a file URL in the user's LaunchAgents.
         let status = unsafe { SMAppService::statusForLegacyURL(&url) };
         if status == SMAppServiceStatus::RequiresApproval {
+            return Ok(Status::Blocked);
+        }
+    } else {
+        // Before Ventura, launchd stores overrides separately from the agent plist.
+        // SAFETY: getuid takes no arguments and has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let overrides = std::process::Command::new("/bin/launchctl")
+            .arg("print-disabled")
+            .arg(format!("gui/{uid}"))
+            .output()?;
+        if !overrides.status.success() {
+            return Err(io::Error::other("Cannot read launchd overrides"));
+        }
+        if disabled(&String::from_utf8_lossy(&overrides.stdout)) {
             return Ok(Status::Blocked);
         }
     }
@@ -68,7 +90,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn agent_passes_the_signed_executable_and_flag_separately() {
+    fn recognizes_a_launchd_veto_only_for_fleetop() {
+        assert!(disabled(r#""io.github.WodenJay.Fleetop" => true"#));
+        assert!(disabled(r#""io.github.WodenJay.Fleetop" => disabled"#));
+        assert!(!disabled(
+            r#""io.github.WodenJay.Fleetop" => enabled
+            "some.other.app" => disabled"#
+        ));
+    }
+
+    #[test]
+    fn agent_passes_the_executable_and_flag_separately() {
         let file = plist("/Apps/A & B.app/Contents/MacOS/fleetop");
         assert!(file.contains("<string>/Apps/A &amp; B.app/Contents/MacOS/fleetop</string>"));
         assert!(file.contains("<string>--autostart</string>"));

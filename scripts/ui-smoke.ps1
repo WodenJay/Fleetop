@@ -190,6 +190,12 @@ function Test-Interaction($process) {
             Send-Input $window 0x006 1 0
             Capture disabled
             if ((Changes restored disabled 1038 200 42 30) -lt 15) { throw 'Switch ignored Windows startup settings' }
+            Click 1053 265
+            Wait-Frames $window 300
+            if ((Get-ItemProperty $run).Fleetop) { throw 'Quit kept a disabled startup command' }
+            Click 980 265
+            Wait-Frames $window 300
+            if ((Get-ItemProperty $run).Fleetop -or (Get-ItemPropertyValue $approved Fleetop)[0] -ne 3) { throw 'Windows veto was lost' }
         }
         'tray' {
             $tray = [Shot]::Tray($process.Id)

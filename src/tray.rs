@@ -15,23 +15,36 @@ pub enum Command {
     Exit,
 }
 
+fn create() -> anyhow::Result<tray_icon::TrayIcon> {
+    let image = image::load_from_memory(include_bytes!("../docs/assets/icon.png"))?.into_rgba8();
+    let (width, height) = image.dimensions();
+    let menu = Menu::new();
+    menu.append(&MenuItem::new("Exit", true, None))?;
+    Ok(TrayIconBuilder::new()
+        .with_icon(tray_icon::Icon::from_rgba(image.into_raw(), width, height)?)
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_tooltip("Fleetop")
+        .build()?)
+}
+
 // Keep the view (including its polling tasks) alive independently of the native
 // window. GPUI's application hide is a no-op on Windows and Linux.
 pub async fn run(
     view: Entity<Fleetop>,
     relaunches: Option<std::net::TcpListener>,
+    autostart: bool,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<()> {
-    let image = image::load_from_memory(include_bytes!("../docs/assets/icon.png"))?.into_rgba8();
-    let (width, height) = image.dimensions();
-    let menu = Menu::new();
-    menu.append(&MenuItem::new("Exit", true, None))?;
-    let _tray = TrayIconBuilder::new()
-        .with_icon(tray_icon::Icon::from_rgba(image.into_raw(), width, height)?)
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .with_tooltip("Fleetop")
-        .build()?;
+    let _tray = match create() {
+        Ok(icon) => Some(icon),
+        // At login the desktop may not have a tray yet. A manual launch can still show us.
+        Err(err) if autostart && relaunches.is_some() => {
+            eprintln!("Tray unavailable: {err}");
+            None
+        }
+        Err(err) => return Err(err),
+    };
     let (send, events) = async_channel::unbounded();
     if let Some(listener) = relaunches {
         let show = send.clone();

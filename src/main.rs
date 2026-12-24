@@ -23,6 +23,17 @@ use gpui_kit::{AppContext, TaskExt};
 // Set only by the debug UI harness, before any background work starts.
 static UI_SMOKE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
+// Both updates and automatic startup need the AppImage, not its temporary mount.
+#[cfg(target_os = "linux")]
+fn appimage(exe: &std::path::Path) -> std::io::Result<Option<std::path::PathBuf>> {
+    if !std::env::var_os("APPDIR").is_some_and(|dir| exe.starts_with(dir)) {
+        return Ok(None);
+    }
+    let image = std::env::var_os("APPIMAGE")
+        .ok_or_else(|| std::io::Error::other("Missing AppImage path"))?;
+    std::fs::canonicalize(image).map(Some)
+}
+
 fn main() {
     match std::env::args_os()
         .nth(1)
@@ -73,7 +84,13 @@ fn main() {
     let relaunches = instance::listen(&dir)
         .inspect_err(|err| eprintln!("Cannot listen for relaunches: {err}"))
         .ok();
-    gpui_kit::application()
+    let application = gpui_kit::application();
+    #[cfg(target_os = "macos")]
+    application.on_reopen(move |_| {
+        // Finder and the Dock can reopen the app without starting a second process.
+        let _ = instance::show(&dir);
+    });
+    application
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -89,7 +106,7 @@ fn main() {
                 .or_else(dirs::config_dir)
                 .map(|dir| dir.join("Fleetop/layout.json"));
             let layout = settings::Layout::open(path);
-            if autostart && !autostart::should_start(&layout) {
+            if autostart && !autostart::allows_autostart(&layout) {
                 cx.quit();
                 return;
             }
@@ -122,8 +139,10 @@ fn main() {
                         .nth(2)
                         .is_some_and(|arg| arg == "--tray")
                 {
-                    let result = tray::run(view.clone(), relaunches, cx).await;
-                    if result.is_err() && background {
+                    let result = tray::run(view.clone(), relaunches, autostart, cx).await;
+                    if result.is_err() && autostart {
+                        cx.update(|cx| cx.quit());
+                    } else if result.is_err() && background {
                         // Without a tray, only a window can bring the app back.
                         app::window::show(&view, cx).await;
                         cx.update(|cx| {

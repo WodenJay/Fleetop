@@ -3,7 +3,7 @@ mod helper;
 #[cfg(unix)]
 mod swap;
 use super::Verified;
-#[cfg(any(not(windows), test))]
+#[cfg(any(target_os = "macos", test))]
 use anyhow::ensure;
 use anyhow::{Context, Result, bail};
 pub use handoff::{Resume, restart_dir, window_opened};
@@ -80,14 +80,8 @@ fn destination() -> Result<PathBuf> {
         );
         Ok(bundle.to_owned())
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let appdir = std::env::var_os("APPDIR").context("Not running from an AppImage")?;
-        ensure!(exe.starts_with(appdir), "Not running from an AppImage");
-        Ok(fs::canonicalize(
-            std::env::var_os("APPIMAGE").context("Missing AppImage path")?,
-        )?)
-    }
+    #[cfg(target_os = "linux")]
+    crate::appimage(&exe)?.context("Not running from an AppImage")
 }
 
 #[cfg(any(unix, test))]

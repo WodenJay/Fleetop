@@ -38,26 +38,30 @@ fn blocked() -> io::Result<bool> {
     Ok(approval.is_some_and(|value| !matches!(value.first(), Some(0 | 2 | 6))))
 }
 
-pub(super) fn read() -> io::Result<Status> {
-    if blocked()? {
-        return Ok(Status::Blocked);
-    }
+fn registered() -> io::Result<bool> {
     let entry = optional(
         CURRENT_USER
             .open(path(RUN))
             .and_then(|key| key.get_hstring(NAME)),
     )?;
-    Ok(if entry == Some(command()?) {
-        Status::On
+    Ok(entry == Some(command()?))
+}
+
+pub(super) fn read() -> io::Result<Status> {
+    if blocked()? {
+        Ok(Status::Blocked)
+    } else if registered()? {
+        Ok(Status::On)
     } else {
-        Status::Off
-    })
+        Ok(Status::Off)
+    }
 }
 
 pub(super) fn set(on: bool) -> io::Result<()> {
-    let key = CURRENT_USER.create(path(RUN))?;
     if on {
-        key.set_hstring(NAME, &command()?)?;
+        CURRENT_USER
+            .create(path(RUN))?
+            .set_hstring(NAME, &command()?)?;
         if blocked()? {
             CURRENT_USER
                 .options()
@@ -65,8 +69,12 @@ pub(super) fn set(on: bool) -> io::Result<()> {
                 .open(path(APPROVED))?
                 .remove_value(NAME)?;
         }
-    } else {
-        key.remove_value(NAME)?;
+    } else if registered()? {
+        CURRENT_USER
+            .options()
+            .write()
+            .open(path(RUN))?
+            .remove_value(NAME)?;
     }
     Ok(())
 }
