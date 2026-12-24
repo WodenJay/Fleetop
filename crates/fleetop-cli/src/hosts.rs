@@ -3,7 +3,10 @@ use crate::{
     output::{self, Error},
 };
 
-use fleetop_core::daemon::Client;
+use fleetop_core::{
+    daemon::Client,
+    settings::{GroupScope, Organization},
+};
 use serde::Serialize;
 use std::process::ExitCode;
 
@@ -32,6 +35,17 @@ Examples:
   fleetop hosts train eval --wide
   fleetop hosts --group Lab --pinned --search gpu --json";
 
+pub fn validate_groups(scope: &GroupScope, settings: &Organization, errors: &mut Vec<Error>) {
+    for group in &scope.groups {
+        if group != "Hosts" && !settings.groups().any(|name| name == group) {
+            errors.push(Error {
+                code: "unknown_group",
+                ..Error::input(format!("Unknown group: {group}"))
+            });
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Host<'a> {
     alias: &'a str,
@@ -43,15 +57,14 @@ struct Host<'a> {
 
 pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> ExitCode {
     let mut selected = vec![];
-    let mut groups = vec![];
-    let mut pinned = false;
+    let mut scope = GroupScope::default();
     let mut require_match = false;
     let mut search = None;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             _ if options.flag(&arg) => (),
-            "--pinned" => pinned = true,
+            "--pinned" => scope.pinned = true,
             "--require-match" => require_match = true,
             "--group" | "--search" => {
                 let Some(value) = args
@@ -62,7 +75,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                     continue;
                 };
                 if arg == "--group" {
-                    groups.push(value);
+                    scope.groups.push(value);
                 } else if search.replace(value.to_lowercase()).is_some() {
                     errors.push(Error::input("Use --search only once."));
                 }
@@ -73,7 +86,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             _ => selected.push(arg),
         }
     }
-    if !selected.is_empty() && !groups.is_empty() {
+    if !selected.is_empty() && !scope.groups.is_empty() {
         errors.push(Error::input("Do not combine aliases with --group."));
     }
     if options.help {
@@ -106,16 +119,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             });
         }
     }
-    for group in &groups {
-        if group != "Hosts" && !settings.groups().any(|name| name == group) {
-            errors.push(Error {
-                code: "unknown_group",
-                vendor: None,
-                message: format!("Unknown group: {group}"),
-                alias: None,
-            });
-        }
-    }
+    validate_groups(&scope, &settings, &mut errors);
     if !errors.is_empty() {
         return output::failure("hosts", options.json, 2, &errors);
     }
@@ -130,8 +134,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         })
         .filter(|row| {
             (selected.is_empty() || selected.iter().any(|a| a == row.alias))
-                && (groups.is_empty() || groups.iter().any(|g| g == row.group))
-                && (!pinned || row.pinned)
+                && scope.matches(&settings, row.alias)
                 && search.as_ref().is_none_or(|s| {
                     [row.alias, row.display_name, row.group]
                         .iter()

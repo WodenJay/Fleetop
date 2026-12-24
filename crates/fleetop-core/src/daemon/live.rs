@@ -2,21 +2,22 @@ use super::Info;
 use crate::{
     model::{Diagnostic, Measurement, Memory, Occupancy, Snapshot, Vendor},
     monitor,
-    settings::{Organization, SettingsFile},
-    summary::{self, Totals},
+    settings::{GroupScope, Organization, SettingsFile},
+    summary::Totals,
 };
 use async_executor::LocalExecutor;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io,
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct StatusOptions {
+    pub scope: GroupScope,
     pub fresh: bool,
     pub timeout: Duration,
 }
@@ -24,6 +25,7 @@ pub struct StatusOptions {
 impl Default for StatusOptions {
     fn default() -> Self {
         Self {
+            scope: GroupScope::default(),
             fresh: false,
             timeout: Duration::from_secs(15),
         }
@@ -34,7 +36,8 @@ impl Default for StatusOptions {
 pub struct Status {
     pub servers: Vec<Server>,
     pub summary: Totals,
-    pub users: std::collections::BTreeMap<String, crate::users::Usage>,
+    pub users: BTreeMap<String, crate::users::Usage>,
+    pub groups: BTreeMap<String, Totals>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -453,27 +456,32 @@ impl Live {
         aliases: &[String],
         after: Option<u64>,
         requested: Option<OffsetDateTime>,
-        timeout: Duration,
+        options: &StatusOptions,
     ) -> (u64, Status) {
         let (readings, wait) = self
             .changed
-            .wait_timeout_while(self.readings.lock().unwrap(), timeout, |r| {
+            .wait_timeout_while(self.readings.lock().unwrap(), options.timeout, |r| {
                 if let Some(after) = after {
                     return r.revision == after;
                 }
                 let now = OffsetDateTime::now_utc();
-                r.selected(aliases)
+                r.selected(aliases, &options.scope)
                     .any(|h| h.failure.is_none() && !eligible(h, now, requested))
             })
             .unwrap();
-        readings.status(aliases, requested, wait.timed_out())
+        readings.status(aliases, &options.scope, requested, wait.timed_out())
     }
 
-    pub fn refresh(&self, aliases: &[String], requested: Option<OffsetDateTime>) -> (u64, Status) {
+    pub fn refresh(
+        &self,
+        aliases: &[String],
+        scope: &GroupScope,
+        requested: Option<OffsetDateTime>,
+    ) -> (u64, Status) {
         self.readings
             .lock()
             .unwrap()
-            .status(aliases, requested, false)
+            .status(aliases, scope, requested, false)
     }
 }
 
@@ -482,25 +490,37 @@ fn eligible(h: &Snapshot, now: OffsetDateTime, requested: Option<OffsetDateTime>
 }
 
 impl Readings {
-    fn selected(&self, aliases: &[String]) -> impl Iterator<Item = &Snapshot> + Clone {
-        self.hosts
-            .iter()
-            .filter(move |h| aliases.is_empty() || aliases.contains(&h.alias))
+    fn selected(
+        &self,
+        aliases: &[String],
+        scope: &GroupScope,
+    ) -> impl Iterator<Item = &Snapshot> + Clone {
+        self.hosts.iter().filter(move |h| {
+            (aliases.is_empty() || aliases.contains(&h.alias))
+                && scope.matches(&self.settings.organization, &h.alias)
+        })
     }
 
     fn status(
         &self,
         aliases: &[String],
+        scope: &GroupScope,
         requested: Option<OffsetDateTime>,
         timed_out: bool,
     ) -> (u64, Status) {
-        let hosts = self.selected(aliases);
+        let hosts = self.selected(aliases, scope);
         let now = OffsetDateTime::now_utc();
         let current = |h: &Snapshot| eligible(h, now, requested);
-        let summary = summary::totals_at(
-            hosts.clone().filter(|h| h.failure.is_some() || current(h)),
-            now,
-        );
+        let mut summary = Totals::default();
+        let mut groups = BTreeMap::<String, Totals>::new();
+        for host in hosts.clone() {
+            let group = self.settings.organization.original_group(&host.alias);
+            let totals = groups.entry(group.to_owned()).or_default();
+            if host.failure.is_some() || current(host) {
+                summary.observe_at(host, now);
+                totals.observe_at(host, now);
+            }
+        }
         let users = crate::users::summarize(hosts.clone().filter(|h| current(h)));
         let servers = hosts
             .map(|h| Server::status(h, now, current(h), timed_out))
@@ -511,6 +531,7 @@ impl Readings {
                 servers,
                 summary,
                 users,
+                groups,
             },
         )
     }

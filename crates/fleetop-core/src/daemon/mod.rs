@@ -112,6 +112,22 @@ impl Client {
         receive(&mut client.0)
     }
 
+    // TEMP #34: remove this method when merging #32's shared Client::edit.
+    pub fn edit(edit: impl FnOnce(&[String], &mut Settings) -> io::Result<()>) -> io::Result<()> {
+        if let Some(mut client) = Self::connect()? {
+            let mut frame = client.dashboard().next_frame()?;
+            edit(&frame.aliases, &mut frame.settings)?;
+            client
+                .commit(frame.settings_revision, frame.settings)
+                .map(drop)
+        } else {
+            let (aliases, mut file, fields) = crate::inventory::open()?;
+            let mut document = live::Document::open(fields)?;
+            edit(&aliases, &mut document.settings)?;
+            file.save(&document)
+        }
+    }
+
     pub fn start() -> io::Result<Self> {
         let endpoint = endpoint(home().as_deref())?;
         if let Some(client) = Self::attach(&endpoint)? {
@@ -287,7 +303,7 @@ impl Subscription<'_> {
             Request::Status {
                 aliases: self.aliases.clone(),
                 after: self.after,
-                options: self.options,
+                options: self.options.clone(),
                 wait,
             },
         )?;
@@ -345,9 +361,9 @@ fn serve() -> io::Result<()> {
                                 requested = options.fresh.then(time::OffsetDateTime::now_utc);
                             }
                             let frame = if wait {
-                                live.status(&aliases, after, requested, options.timeout)
+                                live.status(&aliases, after, requested, &options)
                             } else {
-                                live.refresh(&aliases, requested)
+                                live.refresh(&aliases, &options.scope, requested)
                             };
                             send(&mut conn, frame)
                         }
