@@ -30,7 +30,7 @@ pub(super) fn executable_path(child: &Child) -> Option<OsString> {
     .then(|| OsString::from_wide(&path[..len as usize]))
 }
 
-pub(in crate::transport) struct Process(OwnedHandle);
+pub(in crate::transport) struct Process(pub(super) OwnedHandle);
 
 impl Drop for Process {
     fn drop(&mut self) {

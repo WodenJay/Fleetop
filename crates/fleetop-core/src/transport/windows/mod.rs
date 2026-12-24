@@ -7,6 +7,7 @@ use futures_lite::{AsyncReadExt, future};
 use std::{
     ffi::OsString,
     io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     process::{Output, Stdio},
 };
 
@@ -60,6 +61,38 @@ pub(super) enum MonitorChild {
     Standard { _child: Box<Child> },
 }
 
+// Drop handlers cannot reap a collector when the resident itself is killed.
+// Bind only the monitoring subtree, never an independently launched client.
+fn monitor_job(child: &MonitorChild) -> io::Result<OwnedHandle> {
+    use windows_sys::Win32::System::JobObjects::*;
+    let process = match child {
+        MonitorChild::Compact { _process } => _process.0.as_raw_handle(),
+        MonitorChild::Standard { _child } => _child.as_raw_handle(),
+    };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: the unnamed job is owned here, child holds the process handle,
+    // and the limits buffer is valid for the duration of the synchronous call.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(job);
+        if SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), process) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
 pub(super) fn spawn_monitor(cmd: Command, mut executable: Option<OsString>) -> io::Result<Monitor> {
     loop {
         let (read, write) = io::pipe()?;
@@ -78,6 +111,7 @@ pub(super) fn spawn_monitor(cmd: Command, mut executable: Option<OsString>) -> i
             }
         };
         return Ok(Monitor {
+            _job: monitor_job(&child)?,
             _child: child,
             input: Unblock::with_capacity(DEFAULT_PIPE_CAPACITY, write),
             output,

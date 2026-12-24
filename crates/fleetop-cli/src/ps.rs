@@ -93,18 +93,7 @@ impl Flags {
         let mut usable = status.servers.is_empty() && errors.is_empty();
         for server in &status.servers {
             let before = errors.len();
-            if let Some(message) = &server.error {
-                errors.push(Error {
-                    code: if server.state == fleetop_core::daemon::State::Unreachable {
-                        "unreachable"
-                    } else {
-                        "timeout"
-                    },
-                    alias: Some(server.alias.clone()),
-                    vendor: None,
-                    message: format!("{}: {message}", server.alias),
-                });
-            }
+            errors.extend(crate::query::connection_error(server));
             for diagnostic in server
                 .diagnostics
                 .iter()
@@ -130,6 +119,7 @@ impl Flags {
                     "alias": server.alias, "state": server.state,
                     "last_sample_at": server.last_sample_at, "stale": server.stale,
                     "retries_exhausted": server.retries_exhausted,
+                    "retry_in_seconds": server.retry_in_seconds,
                     "processes": processes, "diagnostics": server.diagnostics,
                 }));
             }

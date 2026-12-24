@@ -12,14 +12,19 @@ use futures_lite::{AsyncBufReadExt, AsyncRead, StreamExt, io::BufReader};
 use std::{io, time::Duration};
 
 pub fn failure_message(error: &io::Error) -> &'static str {
+    failure(error).0
+}
+
+// Only recognized network and stream failures may be retried early.
+pub(crate) fn failure(error: &io::Error) -> (&'static str, bool) {
     use io::ErrorKind::*;
     // OpenSSH reports connection failures on stderr, not as distinct exit codes.
     let detail = error.to_string();
-    match error.kind() {
+    let message = match error.kind() {
         NotFound => "Client not found. Check your OpenSSH installation.",
         InvalidInput => "Check the host and user in your SSH config.",
         InvalidData => "Could not read the server's response.",
-        TimedOut => "Timed out waiting for the server.",
+        TimedOut => return ("Timed out waiting for the server.", true),
         PermissionDenied => "Access denied. Check your permissions.",
         _ if detail.contains("Host key verification failed")
             || detail.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") =>
@@ -30,18 +35,25 @@ pub fn failure_message(error: &io::Error) -> &'static str {
             "Permission denied. Check your SSH user and key."
         }
         _ if detail.contains("Could not resolve hostname") => {
-            "Host not found. Check the hostname and network."
+            return ("Host not found. Check the hostname and network.", true);
         }
-        _ if detail.contains("Connection refused") => "Connection refused. Check the SSH port.",
-        _ if detail.contains("Connection timed out") => "Connection timed out.",
+        _ if detail.contains("Connection refused") => {
+            return ("Connection refused. Check the SSH port.", true);
+        }
+        _ if detail.contains("Connection timed out") => return ("Connection timed out.", true),
         _ if detail.contains("No route to host") || detail.contains("Network is unreachable") => {
-            "Server unreachable. Check your network."
+            return ("Server unreachable. Check your network.", true);
         }
-        _ if detail.contains("connection closed") || detail.contains("Connection closed") => {
-            "Connection closed."
+        _ if detail.contains("connection closed")
+            || detail.contains("Connection closed")
+            || detail.contains("Connection lost")
+            || detail.contains("Connection reset") =>
+        {
+            return ("Connection closed.", true);
         }
         _ => "Connection failed. Try connecting in a terminal.",
-    }
+    };
+    (message, false)
 }
 
 pub(crate) async fn run(

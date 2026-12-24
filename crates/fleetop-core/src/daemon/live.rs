@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io,
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, mpsc},
     time::{Duration, Instant},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -131,6 +131,7 @@ pub struct Server {
     pub devices: Vec<Device>,
     pub error: Option<String>,
     pub retries_exhausted: bool,
+    pub retry_in_seconds: Option<u64>,
     pub diagnostics: Vec<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs: Option<Vec<Job>>,
@@ -178,10 +179,12 @@ impl Server {
             jobs: None,
             error: None,
             retries_exhausted: false,
+            retry_in_seconds: None,
         };
         if let Some(failure) = &host.failure {
             row.state = State::Unreachable;
             row.retries_exhausted = failure.retry_at.is_none();
+            row.retry_in_seconds = failure.retry_in_seconds();
             row.error = Some(match &row.last_sample_at {
                 Some(at) => format!("{} Last sample stale ({at}).", failure.error),
                 None => failure.error.clone(),
@@ -252,6 +255,7 @@ impl Server {
 
 #[derive(Serialize, Deserialize)]
 pub struct Dashboard {
+    pub run_id: u64,
     pub hosts: Vec<Snapshot>,
     pub aliases: Vec<String>,
     pub settings: Settings,
@@ -311,7 +315,6 @@ pub(super) enum Change {
         preferences: Fields,
     },
     Preferences(Fields),
-    Reconnect(Vec<String>),
     #[serde(skip)]
     Discover,
     #[serde(skip)]
@@ -319,6 +322,28 @@ pub(super) enum Change {
         client: std::thread::ThreadId,
         aliases: Vec<String>,
     },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Reconnect {
+    pub alias: String,
+    pub outcome: Outcome,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    AlreadyOnline,
+    Connecting,
+    Retrying,
+    Recovered,
+    Failed,
+}
+
+struct Retry {
+    wake: async_channel::Receiver<()>,
+    reply: Option<mpsc::Sender<Result<(), String>>>,
 }
 
 type Pending = (Change, async_channel::Sender<Result<u64, String>>);
@@ -330,6 +355,7 @@ struct Readings {
     settings_revision: u64,
     leases: HashMap<std::thread::ThreadId, Vec<String>>,
     hosts: Vec<Snapshot>,
+    retries: HashMap<String, Retry>,
     revision: u64,
 }
 
@@ -342,6 +368,7 @@ pub struct Settings {
 }
 
 pub(super) struct Live {
+    run_id: u64,
     started: Instant,
     readings: Mutex<Readings>,
     changed: Condvar,
@@ -349,17 +376,21 @@ pub(super) struct Live {
 
 impl Live {
     pub fn start(sources: Sources, settings: Settings) -> Arc<Self> {
+        let run_id = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         let mut readings = Readings {
             sources,
             destinations: HashMap::new(),
             settings,
-            settings_revision: 0,
+            // A write queued before replacement must not match the new run.
+            settings_revision: run_id,
             leases: HashMap::new(),
+            retries: HashMap::new(),
             hosts: Vec::new(),
             revision: 0,
         };
         readings.reconcile();
         Arc::new(Self {
+            run_id,
             started: Instant::now(),
             readings: Mutex::new(readings),
             changed: Condvar::new(),
@@ -374,14 +405,14 @@ impl Live {
         mut document: Document,
     ) {
         let mut tasks = HashMap::new();
-        let mut restart = Vec::new();
         let mut resolved = HashMap::new();
         let mut tick = async_io::Timer::interval(Duration::from_secs(1));
         loop {
             {
                 let readings = self.readings.lock().unwrap();
                 tasks.retain(|alias, _| {
-                    !restart.contains(alias) && readings.hosts.iter().any(|h| &h.alias == alias)
+                    !resolved.contains_key(alias)
+                        && readings.hosts.iter().any(|h| &h.alias == alias)
                 });
                 for host in &readings.hosts {
                     tasks.entry(host.alias.clone()).or_insert_with(|| {
@@ -400,16 +431,15 @@ impl Live {
                 async { Some(pending.recv().await) },
             )
             .await;
-            restart.clear();
             match event {
-                None => self.discover(executor, &mut restart, &mut resolved).await,
+                None => self.discover(executor, &mut resolved).await,
                 Some(Ok((Change::Discover, reply))) => {
-                    self.discover(executor, &mut restart, &mut resolved).await;
+                    self.discover(executor, &mut resolved).await;
                     let _ = reply.try_send(Ok(self.readings.lock().unwrap().settings_revision));
                 }
                 Some(Err(_)) => return,
                 Some(Ok((change, reply))) => {
-                    let result = self.change(change, &mut file, &mut document, &mut restart);
+                    let result = self.change(change, &mut file, &mut document);
                     let _ = reply.try_send(result.map_err(|e| e.to_string()));
                 }
             }
@@ -419,7 +449,6 @@ impl Live {
     async fn discover(
         &self,
         executor: &LocalExecutor<'_>,
-        restart: &mut Vec<String>,
         resolved: &mut HashMap<String, transport::Resolved>,
     ) {
         let sources = inventory::scan();
@@ -448,14 +477,7 @@ impl Live {
             }
         }
         let mut r = self.readings.lock().unwrap();
-        resolved.retain(|alias, config| {
-            if r.retarget(alias, config.fingerprint) {
-                restart.push(alias.clone());
-                true
-            } else {
-                false
-            }
-        });
+        resolved.retain(|alias, config| r.retarget(alias, config.fingerprint));
         if sources.aliases != r.sources.aliases {
             r.settings_revision += 1;
         }
@@ -470,7 +492,6 @@ impl Live {
         change: Change,
         file: &mut SettingsFile,
         document: &mut Document,
-        restart: &mut Vec<String>,
     ) -> io::Result<u64> {
         let mut r = self.readings.lock().unwrap();
         match change {
@@ -504,22 +525,72 @@ impl Live {
                 r.reconcile();
                 return Ok(r.settings_revision);
             }
-            Change::Reconnect(aliases) => {
-                for host in &mut r.hosts {
-                    if (aliases.is_empty() || aliases.contains(&host.alias))
-                        && host.failure.as_mut().is_some_and(|f| f.retry_now())
-                    {
-                        restart.push(host.alias.clone());
-                    }
-                }
-            }
         }
         r.revision += 1;
         self.changed.notify_all();
         Ok(r.settings_revision)
     }
 
+    pub fn reconnect(&self, aliases: &[String], wait: bool) -> Vec<Reconnect> {
+        let mut r = self.readings.lock().unwrap();
+        let Readings { hosts, retries, .. } = &mut *r;
+        let mut rows = Vec::new();
+        let mut attempts = Vec::new();
+        for host in hosts {
+            if !aliases.is_empty() && !aliases.contains(&host.alias) {
+                continue;
+            }
+            let outcome = if let Some(retry) = retries.get_mut(&host.alias)
+                && host.failure.as_mut().is_some_and(|f| f.retry_now())
+            {
+                retry.reply = wait.then(|| {
+                    let (send, recv) = mpsc::channel();
+                    attempts.push((rows.len(), recv));
+                    send
+                });
+                retry.wake.close();
+                Outcome::Retrying
+            } else if aliases.is_empty() {
+                continue;
+            } else if host.failure.is_some() || host.last_seen.is_none() {
+                Outcome::Connecting
+            } else {
+                Outcome::AlreadyOnline
+            };
+            rows.push(Reconnect {
+                alias: host.alias.clone(),
+                outcome,
+                error: None,
+            });
+        }
+        if rows.iter().any(|row| row.outcome == Outcome::Retrying) {
+            r.revision += 1;
+            self.changed.notify_all();
+        }
+        drop(r);
+        let deadline = Instant::now() + StatusOptions::default().timeout;
+        for (index, attempt) in attempts {
+            let row = &mut rows[index];
+            match attempt.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Ok(())) => row.outcome = Outcome::Recovered,
+                Ok(Err(message)) => {
+                    row.outcome = Outcome::Failed;
+                    row.error = Some(message);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    row.outcome = Outcome::Failed;
+                    row.error = Some("No longer monitored.".into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    row.error = Some("Timed out waiting for the connection.".into())
+                }
+            }
+        }
+        rows
+    }
+
     async fn collect(self: Arc<Self>, alias: String, mut resolved: Option<transport::Resolved>) {
+        let mut attempt: Option<mpsc::Sender<Result<(), String>>> = None;
         loop {
             let (send, recv) = async_channel::bounded(1);
             let connect = async {
@@ -538,48 +609,67 @@ impl Live {
             };
             let (result, _) = futures_lite::future::zip(connect, async {
                 while let Ok(mut sample) = recv.recv().await {
-                    self.update(&alias, |host, settings| {
+                    self.update(&alias, |host, settings, _| {
                         if let Some(rules) = settings.ignored.get(&alias) {
                             sample.apply_rules(rules);
                         }
                         sample.destination = host.destination;
                         host.observe(sample);
                     });
+                    if let Some(reply) = attempt.take() {
+                        let _ = reply.send(Ok(()));
+                    }
                 }
             })
             .await;
             let Err(error) = result else {
                 return;
             };
-            let Some(retry) = self.update(&alias, |host, _| {
-                host.fail(monitor::failure_message(&error).into())
-            }) else {
-                return;
-            };
-            // Isolated IPC tests can exercise the retry budget without a minute-long wait.
-            let retry = super::home()
+            let (message, transient) = monitor::failure(&error);
+            let delay = super::home()
                 .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
                 .and_then(|ms| ms.parse::<u32>().ok())
-                .map_or(retry, |ms| {
-                    Instant::now() + Duration::from_millis(ms.into())
-                });
-            async_io::Timer::at(retry).await;
+                .map(|ms| Duration::from_millis(ms.into()));
+            let (signal, wake) = async_channel::bounded(1);
+            let retry = self.update(&alias, |host, _, controls| {
+                controls.insert(alias.clone(), Retry { wake, reply: None });
+                host.connection_failed_at(message.into(), transient, Instant::now(), delay)
+            });
+            if let Some(reply) = attempt.take() {
+                let _ = reply.send(Err(message.into()));
+            }
+            if let Some(at) = retry {
+                futures_lite::future::or(signal.closed(), async {
+                    async_io::Timer::at(at).await;
+                })
+                .await;
+            } else {
+                signal.closed().await;
+            }
+            // A timer and a request at the deadline must share the same attempt.
+            let Some(control) = self.readings.lock().unwrap().retries.remove(&alias) else {
+                return;
+            };
+            attempt = control.reply;
         }
     }
 
     fn update<T: Default>(
         &self,
         alias: &str,
-        change: impl FnOnce(&mut Snapshot, &Settings) -> T,
+        change: impl FnOnce(&mut Snapshot, &Settings, &mut HashMap<String, Retry>) -> T,
     ) -> T {
         let mut readings = self.readings.lock().unwrap();
         let Readings {
-            hosts, settings, ..
+            hosts,
+            settings,
+            retries,
+            ..
         } = &mut *readings;
         let Some(host) = hosts.iter_mut().find(|h| h.alias == alias) else {
             return T::default();
         };
-        let result = change(host, settings);
+        let result = change(host, settings, retries);
         readings.revision += 1;
         self.changed.notify_all();
         result
@@ -604,6 +694,7 @@ impl Live {
         (
             readings.revision,
             Dashboard {
+                run_id: self.run_id,
                 hosts: readings.scoped(&[]).cloned().collect(),
                 aliases: readings.sources.aliases.clone(),
                 settings: readings.settings.clone(),
@@ -641,31 +732,59 @@ impl Live {
         options: &StatusOptions,
         mut probe: impl FnMut() -> io::Result<()>,
     ) -> io::Result<(u64, Status)> {
+        let mut readings = self.readings.lock().unwrap();
+        if after.is_none() {
+            let Readings {
+                hosts,
+                retries,
+                settings,
+                ..
+            } = &mut *readings;
+            let mut started = false;
+            for host in hosts {
+                if options.selects(aliases, &settings.organization, &host.alias)
+                    && let Some(retry) = retries.get(&host.alias)
+                    && host
+                        .failure
+                        .as_mut()
+                        .is_some_and(|f| f.expedite(Instant::now()))
+                {
+                    retry.wake.close();
+                    started = true;
+                }
+            }
+            if started {
+                readings.revision += 1;
+                self.changed.notify_all();
+            }
+        }
         let started = Instant::now();
-        let timeout = options.timeout;
         loop {
-            let remaining = timeout.saturating_sub(started.elapsed());
+            let remaining = options.timeout.saturating_sub(started.elapsed());
             let period = if aliases.is_empty() {
                 remaining
             } else {
                 remaining.min(Duration::from_millis(250))
             };
-            let (readings, wait) = self
+            let (guard, wait) = self
                 .changed
-                .wait_timeout_while(self.readings.lock().unwrap(), period, |r| {
+                .wait_timeout_while(readings, period, |r| {
                     if let Some(after) = after {
                         return r.revision == after;
                     }
                     let now = OffsetDateTime::now_utc();
-                    r.selected(aliases, options)
-                        .any(|h| h.failure.is_none() && !eligible(h, now, requested))
+                    r.selected(aliases, options).any(|h| match &h.failure {
+                        Some(f) => !f.can_retry_now(),
+                        None => !eligible(h, now, requested),
+                    })
                 })
                 .unwrap();
-            if !wait.timed_out() || started.elapsed() >= timeout {
-                return Ok(readings.status(aliases, options, requested, wait.timed_out()));
+            if !wait.timed_out() || started.elapsed() >= options.timeout {
+                return Ok(guard.status(aliases, options, requested, wait.timed_out()));
             }
-            drop(readings);
+            drop(guard);
             probe()?;
+            readings = self.readings.lock().unwrap();
         }
     }
 
@@ -686,6 +805,21 @@ fn eligible(h: &Snapshot, now: OffsetDateTime, requested: Option<OffsetDateTime>
     h.live_at(now) && requested.is_none_or(|at| h.last_seen > Some(at))
 }
 
+impl StatusOptions {
+    fn selects(&self, aliases: &[String], layout: &Organization, alias: &str) -> bool {
+        (if aliases.is_empty() {
+            !layout.hidden.contains(alias)
+        } else {
+            aliases.iter().any(|a| a == alias)
+        }) && (!self.pinned || layout.pinned(alias))
+            && (self.groups.is_empty()
+                || self
+                    .groups
+                    .iter()
+                    .any(|g| g == layout.original_group(alias)))
+    }
+}
+
 impl Readings {
     fn retarget(&mut self, alias: &str, fingerprint: [u8; 32]) -> bool {
         let previous = self.destinations.insert(alias.to_owned(), fingerprint);
@@ -698,6 +832,7 @@ impl Readings {
         if previous.is_none() && host.failure.is_none() {
             return false;
         }
+        self.retries.remove(alias);
         *host = Snapshot {
             alias: alias.to_owned(),
             destination: self.revision + 1,
@@ -722,6 +857,8 @@ impl Readings {
         self.hosts
             .retain(|h| aliases.contains(&h.alias) && needed(&h.alias));
         self.destinations
+            .retain(|alias, _| aliases.contains(alias) && needed(alias));
+        self.retries
             .retain(|alias, _| aliases.contains(alias) && needed(alias));
         for alias in aliases.iter().filter(|alias| needed(alias)) {
             if !self.hosts.iter().any(|h| h.alias == *alias) {
@@ -758,14 +895,8 @@ impl Readings {
         options: &StatusOptions,
     ) -> impl Iterator<Item = &Snapshot> + Clone {
         let layout = &self.settings.organization;
-        self.scoped(aliases).filter(move |h| {
-            (!options.pinned || layout.pinned(&h.alias))
-                && (options.groups.is_empty()
-                    || options
-                        .groups
-                        .iter()
-                        .any(|g| g == layout.original_group(&h.alias)))
-        })
+        self.scoped(aliases)
+            .filter(move |h| options.selects(aliases, layout, &h.alias))
     }
 
     fn status(

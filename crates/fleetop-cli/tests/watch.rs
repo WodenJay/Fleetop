@@ -176,6 +176,174 @@ fn explicit_watch_keeps_hidden_alias_until_ssh_removal() {
 }
 
 #[test]
+fn intentional_shutdown_ends_existing_clients_without_relaunching() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    let mut watch = fleet
+        .cli(&[
+            "status",
+            "--watch",
+            "--json",
+            "--count",
+            "3",
+            "--interval",
+            "0.2",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+    assert!(lines.next().unwrap().unwrap().contains("1024"));
+    let connect = || {
+        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+            .unwrap()
+            .unwrap()
+    };
+    let mut viewer = connect();
+    let mut feed = viewer.dashboard();
+    feed.next_frame().unwrap();
+    connect().shutdown().unwrap();
+    assert!(
+        feed.next_frame()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("intentionally stopped")
+    );
+    let last: Value = serde_json::from_str(&lines.last().unwrap().unwrap()).unwrap();
+    assert!(
+        last["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("intentionally stopped")
+    );
+    assert_eq!(watch.wait().unwrap().code(), Some(1));
+    assert_eq!(
+        fleet.json(&["daemon", "status"], 0)["data"]["running"],
+        false
+    );
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+fn start_resident(fleet: &Fleet) -> (std::process::Child, fleetop_core::daemon::Client) {
+    let resident = fleet.cli(&["--fleetop-resident"]).spawn().unwrap();
+    let started = Instant::now();
+    let viewer = loop {
+        if let Some(client) =
+            fleetop_core::daemon::Client::connect_isolated(fleet.0.path()).unwrap()
+        {
+            break client;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    (resident, viewer)
+}
+
+#[test]
+fn failed_recovery_explains_the_outage_without_another_collector() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    let (mut resident, mut viewer) = start_resident(&fleet);
+    let mut dashboard = viewer.dashboard();
+    dashboard.next_frame().unwrap();
+    let mut watch = fleet
+        .cli(&[
+            "status",
+            "--watch",
+            "--json",
+            "--interval",
+            "0.1",
+            "--count",
+            "10",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+    assert!(lines.next().unwrap().unwrap().contains("1024"));
+    std::fs::write(fleet.0.path().join("Fleetop/layout.json"), "broken").unwrap();
+    resident.kill().unwrap();
+    resident.wait().unwrap();
+    let error = dashboard.next_frame().err().unwrap();
+    assert!(error.to_string().contains("Cannot reconnect"), "{error}");
+    let last: Value = serde_json::from_str(&lines.last().unwrap().unwrap()).unwrap();
+    let reason = last["errors"][0]["message"].as_str().unwrap();
+    assert!(
+        reason.contains("Cannot reconnect") && reason.contains("settings"),
+        "{reason}"
+    );
+    assert_eq!(watch.wait().unwrap().code(), Some(1));
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
+fn dashboard_and_watches_share_recovery_after_crash_and_restart() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train eval private", r#"{"hidden":["private"]}"#);
+    fleet.sample("train", 1024);
+    fleet.sample("private", 1024);
+    fleet.sample("eval", 256);
+    let (mut resident, mut viewer) = start_resident(&fleet);
+    let mut dashboard = viewer.dashboard();
+    let mut watches = ["private", ""].map(|alias| {
+        let mut cmd = fleet.cli(&["status", "--watch", "--interval", "0.1", "--json"]);
+        if !alias.is_empty() {
+            cmd.arg(alias).arg("--fresh");
+        }
+        let mut child = cmd.stdout(Stdio::piped()).spawn().unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        (child, lines)
+    });
+    let mut observe = |mib: u64, sessions| {
+        let start = Instant::now();
+        for (i, (_, lines)) in watches.iter_mut().enumerate() {
+            loop {
+                let frame: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                assert!(
+                    frame["errors"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|e| e["code"] != "daemon_error"),
+                    "{frame}"
+                );
+                let servers = frame["data"]["servers"].as_array().unwrap();
+                assert_eq!(servers.len(), i + 1);
+                if servers[0]["memory"]["total_mib"] == mib {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5));
+            }
+        }
+        let frame = dashboard.next_frame().unwrap();
+        assert_eq!(frame.hosts[0].ram.total_mib, Some(mib));
+        assert_eq!(frame.hosts[0].gpus[0].memory_history.len(), 1);
+        assert_eq!(fleet.sessions("train"), sessions);
+        assert_eq!(fleet.sessions("eval"), sessions);
+        assert_eq!(fleet.sessions("private"), sessions);
+        assert!(!fleet.0.path().join("eval.overlap").exists());
+    };
+    observe(1024, 1);
+    resident.kill().unwrap();
+    resident.wait().unwrap();
+    fleet.sample("train", 2048);
+    fleet.sample("private", 2048);
+    observe(2048, 2);
+    fleet.frame("train", "");
+    fleet.json(&["daemon", "restart"], 0);
+    fleet.sample("train", 4096);
+    fleet.sample("private", 4096);
+    observe(4096, 3);
+    for (mut child, _) in watches {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
+#[test]
 fn fresh_watch_never_reuses_a_sample_from_before_its_timeout() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
@@ -297,6 +465,7 @@ fn watch_follows_ssh_recovery_but_does_not_revive_exhausted_servers() {
             "35",
         ])
         .env("FLEETOP_TEST_RETRY_MS", "300")
+        .env("FLEETOP_TEST_STREAM", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

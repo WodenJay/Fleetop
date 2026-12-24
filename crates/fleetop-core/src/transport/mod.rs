@@ -10,7 +10,7 @@ use std::{io, pin::pin, time::Duration};
 #[cfg(windows)]
 use windows::{ChildStderr, ChildStdin, ChildStdout, config_output, spawn_monitor};
 
-fn command(alias: &str, resolve: bool) -> Command {
+fn command(alias: &str, resolve: bool) -> std::process::Command {
     // Never fall back to installed OpenSSH for an isolated inventory, even on
     // Windows where system executables can be found outside the supplied PATH.
     let program = std::env::var_os("FLEETOP_HOME").map_or_else(
@@ -26,10 +26,22 @@ fn command(alias: &str, resolve: bool) -> Command {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
+        #[cfg(target_os = "linux")]
+        let parent = std::process::id();
         // ProxyJump children may try /dev/tty even when the parent uses BatchMode.
         // SAFETY: setsid is async-signal-safe; capture errno without allocating.
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
+                // Check for parent exit between fork and installing the death signal.
+                #[cfg(target_os = "linux")]
+                {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != parent {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                }
                 if libc::setsid() == -1 {
                     return Err(io::Error::last_os_error());
                 }
@@ -59,9 +71,50 @@ fn command(alias: &str, resolve: bool) -> Command {
     } else {
         cmd.args(["--", alias, "sh", "-s"]);
     }
+    cmd
+}
+
+fn cancellable(cmd: std::process::Command) -> Command {
     let mut cmd = Command::from(cmd);
     cmd.kill_on_drop(true);
     cmd
+}
+
+// macOS has no parent-death signal. Keep a reader in SSH's private session:
+// EOF means the daemon exited or cancelled this monitor. Address the group,
+// never a saved PID that may have been reused.
+#[cfg(target_os = "macos")]
+fn guard_session(cmd: &mut std::process::Command) -> io::Result<io::PipeWriter> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let (reader, writer) = io::pipe()?;
+    // SAFETY: runs after setsid. Only async-signal-safe calls before exec;
+    // all non-stdio descriptors (including the writer) are close-on-exec.
+    unsafe {
+        cmd.pre_exec(move || match libc::fork() {
+            -1 => Err(io::Error::last_os_error()),
+            0 => {
+                libc::close(1);
+                libc::close(2);
+                if libc::dup2(reader.as_raw_fd(), 0) != -1 {
+                    let args = [
+                        c"sh".as_ptr(),
+                        c"-c".as_ptr(),
+                        c"read -r end; kill -KILL 0".as_ptr(),
+                        std::ptr::null(),
+                    ];
+                    libc::execve(
+                        c"/bin/sh".as_ptr(),
+                        args.as_ptr(),
+                        [std::ptr::null()].as_ptr(),
+                    );
+                }
+                libc::kill(0, libc::SIGKILL);
+                libc::_exit(1);
+            }
+            _ => Ok(()),
+        });
+    }
+    Ok(writer)
 }
 
 async fn connecting<T>(work: impl Future<Output = io::Result<T>>) -> io::Result<T> {
@@ -80,6 +133,8 @@ struct Monitor {
     _child: Child,
     #[cfg(windows)]
     _child: windows::MonitorChild,
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
     input: ChildStdin,
     output: ChildStdout,
     stderr: ChildStderr,
@@ -114,7 +169,7 @@ pub(crate) struct Resolved {
 }
 
 pub(crate) async fn resolve(alias: &str) -> io::Result<Resolved> {
-    let resolved = connecting(config_output(command(alias, true))).await?;
+    let resolved = connecting(config_output(cancellable(command(alias, true)))).await?;
     #[cfg(windows)]
     let (config, executable) = resolved;
     #[cfg(not(windows))]
@@ -143,8 +198,15 @@ pub async fn run(
     script: &str,
     consume: impl AsyncFnOnce(String, ChildStdout) -> io::Result<()>,
 ) -> io::Result<()> {
+    let cmd = command(alias, false);
+    #[cfg(target_os = "macos")]
+    let (cmd, _guard) = {
+        let mut cmd = cmd;
+        let guard = guard_session(&mut cmd)?;
+        (cmd, guard)
+    };
     let mut monitor = spawn_monitor(
-        command(alias, false),
+        cancellable(cmd),
         #[cfg(windows)]
         resolved.executable,
     )?;

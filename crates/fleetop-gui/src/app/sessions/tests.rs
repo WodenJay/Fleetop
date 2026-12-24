@@ -46,7 +46,7 @@ fn replacing_a_dashboard_retains_only_visible_alerts_and_shared_history() {
 fn repeated_frames_never_confirm_availability() {
     let mut sessions = Sessions::default();
     let mut layout = Layout::default();
-    let start = time::OffsetDateTime::now_utc() - time::Duration::milliseconds(500);
+    let start = time::OffsetDateTime::now_utc() - time::Duration::milliseconds(700);
     let free = |tick: i64| {
         let mut host = crate::monitor::sample_frame(b"@fleetop:gpu\n0,H100,0,0,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\n@fleetop:end\n");
         host.last_seen = Some(start + time::Duration::milliseconds(tick * 100));
@@ -63,6 +63,10 @@ fn repeated_frames_never_confirm_availability() {
     assert!(!sessions.replace(free(3), &mut layout));
     sessions.reset_confirmation("train");
     assert!(!sessions.replace(free(4), &mut layout));
-    assert!(sessions.replace(free(5), &mut layout));
+    sessions.begin_run(2);
+    assert!(sessions.alert_armed("train"));
+    assert!(!sessions.replace(free(5), &mut layout));
+    sessions.begin_run(2);
+    assert!(sessions.replace(free(6), &mut layout));
     assert!(!sessions.alert_armed("train"));
 }

@@ -21,17 +21,29 @@ fn main() {
     let active = fs::File::create(root.join(format!("{alias}.active"))).unwrap();
     active.lock_shared().unwrap();
     let mut log = fs::File::options().create(true).append(true).open(root.join(format!("{alias}.sessions"))).unwrap();
+    let owner = fs::File::options().create(true).write(true).open(root.join(format!("{alias}.owner"))).unwrap();
+    if owner.try_lock().is_err() {
+        fs::write(root.join(format!("{alias}.overlap")), "").unwrap();
+    }
     writeln!(log, "collector").unwrap();
     let smoke = env::var_os("FLEETOP_UI_SMOKE").is_some();
     if alias == "offline" || (smoke && !root.join(format!("{alias}.sample")).exists()) { eprintln!("Connection refused"); return; }
+    let stream = env::var_os("FLEETOP_TEST_STREAM").is_some();
     let mut tick = 0;
     let mut last = String::new();
     while root.exists() {
         thread::sleep(Duration::from_millis(40));
-        let value = fs::read_to_string(root.join(format!("{alias}.sample"))).unwrap_or_default();
-        if (last == value && !smoke) || value.is_empty() { continue; }
+        let path = root.join(format!("{alias}.sample"));
+        let value = fs::read_to_string(&path).unwrap_or_default();
+        if value.is_empty() || (last == value && !smoke && !stream) { continue; }
         last = value;
-        if last == "disconnect" { eprintln!("Connection lost"); return; }
+        if last == "disconnect" {
+            // A reconnect must wait for the next sample, even if the test reader is delayed.
+            if stream { fs::remove_file(path).unwrap(); }
+            eprintln!("Connection lost");
+            return;
+        }
+        if let Some(reason) = last.strip_prefix("failure:") { eprintln!("secret: {}", reason); return; }
         if last.starts_with("@fleetop:") {
             println!("{}", last);
             io::stdout().flush().unwrap();
