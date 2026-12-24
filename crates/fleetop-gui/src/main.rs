@@ -5,6 +5,7 @@ mod autostart;
 mod hotkey;
 mod instance;
 use fleetop_core::model;
+#[cfg(test)]
 mod monitor;
 mod peek;
 #[cfg(windows)]
@@ -52,7 +53,28 @@ fn main() {
             #[cfg(not(debug_assertions))]
             std::process::exit(2);
             #[cfg(debug_assertions)]
-            UI_SMOKE.set(std::env::current_dir().unwrap()).unwrap();
+            {
+                let root = std::env::current_dir().unwrap();
+                if std::env::var_os("FLEETOP_HOME")
+                    .map(std::path::PathBuf::from)
+                    .as_ref()
+                    != Some(&root)
+                {
+                    std::process::exit(2);
+                }
+                if std::env::args_os()
+                    .nth(2)
+                    .is_some_and(|arg| arg == "--stop")
+                {
+                    if let Some(client) =
+                        fleetop_core::daemon::Client::connect_isolated(&root).unwrap()
+                    {
+                        client.shutdown().unwrap();
+                    }
+                    return;
+                }
+                UI_SMOKE.set(root).unwrap();
+            }
         }
         Some("--version") => {
             println!("fleetop-gui {}", fleetop_core::VERSION);
