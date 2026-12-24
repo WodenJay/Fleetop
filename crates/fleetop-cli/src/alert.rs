@@ -1,0 +1,195 @@
+use crate::{
+    Options,
+    output::{self, Error},
+};
+use fleetop_core::daemon::{Alert, Client};
+use serde_json::{Value, json};
+use std::{io, process::ExitCode};
+
+fn help(action: &str) {
+    let (purpose, usage, example) = match action {
+        "list" => (
+            "Show waiting and triggered alerts, including IDs and trigger details.\nDoes not start monitoring.",
+            "list",
+            "list --json",
+        ),
+        "add" => (
+            "Register a one-time alert for one visible SSH alias. Starts monitoring if needed.\nReturns immediately. Two consecutive live samples with a free accelerator trigger it.\nRepeating the request returns the same waiting alert. Closing Fleetop clients keeps it active.\nUse fleetop free for current availability or fleetop free --watch for live updates.",
+            "add <ALIAS>",
+            "add train",
+        ),
+        "remove" => (
+            "Cancel a waiting alert or delete a triggered record. Use the full ID from alert list.\nDoes not start monitoring.",
+            "remove <ID>",
+            "remove 9eb285ec21df42d1913874d8f03fd7c8",
+        ),
+        _ => (
+            "Manage availability alerts shared with the desktop.\n\nCommands:\n  list    Show waiting and triggered alerts\n  add     Register an alert for one server\n  remove  Cancel or delete an alert by ID",
+            "<COMMAND> [ALIAS|ID]",
+            "add train",
+        ),
+    };
+    output::line(format!(
+        "{purpose}\n\nUsage: fleetop alert [OPTIONS] {usage}\n\nOptions:\n  --json      Print results as JSON\n  -h, --help  Show this guide\n  --          Treat remaining arguments as literal values\n\nExamples:\n  fleetop alert {example}"
+    ));
+}
+
+fn record(alert: &Alert) -> Value {
+    let mut row = json!(alert);
+    row["state"] = json!(if alert.triggered.is_some() {
+        "triggered"
+    } else {
+        "waiting"
+    });
+    row
+}
+
+fn show(alert: &Alert) {
+    let state = if alert.triggered.is_some() {
+        "Triggered"
+    } else {
+        "Waiting"
+    };
+    let clean = |s: &str| s.replace(char::is_control, " ");
+    output::line(format!(
+        "{state}  {}  {}  {}",
+        clean(&alert.id),
+        clean(&alert.targets.join(", ")),
+        alert.condition.label()
+    ));
+    if let Some(trigger) = &alert.triggered {
+        output::line(format!(
+            "  {}  {}  {}",
+            clean(&trigger.at),
+            clean(&trigger.alias),
+            clean(&trigger.device_labels())
+        ));
+    }
+}
+
+pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> ExitCode {
+    let mut values = Vec::new();
+    let mut literal = false;
+    for arg in args {
+        if !literal && arg == "--" {
+            literal = true;
+        } else if literal || !arg.starts_with('-') {
+            values.push(arg);
+        } else if !options.flag(&arg) {
+            errors.push(Error::input(format!("Unexpected option: {arg}")));
+        }
+    }
+    let action = values.first().map_or("", String::as_str);
+    let command = format!("alert {action}");
+    let command = command.trim_end();
+    if !matches!(action, "" | "list" | "add" | "remove") {
+        errors.push(Error::input(format!("Unknown alert command: {action}")));
+    }
+    if options.help || action.is_empty() {
+        if !errors.is_empty() {
+            return output::failure(command, options.json, 2, &errors);
+        }
+        help(action);
+        return ExitCode::SUCCESS;
+    }
+    for arg in values.iter().skip(if action == "list" { 1 } else { 2 }) {
+        errors.push(Error::input(format!("Unexpected argument: {arg}")));
+    }
+    let value = values.get(1);
+    let failure = |e: io::Error| {
+        let invalid = e.kind() == io::ErrorKind::InvalidInput;
+        let alias = if action == "add" {
+            value.cloned()
+        } else {
+            None
+        };
+        output::failure(
+            command,
+            options.json,
+            if invalid { 2 } else { 1 },
+            &[Error {
+                code: match (invalid, action) {
+                    (true, "remove") => "unknown_alert",
+                    (true, _) => "invalid_target",
+                    _ => "alert_error",
+                },
+                alias,
+                ..Error::input(e.to_string())
+            }],
+        )
+    };
+    match (action, value) {
+        ("add", None) => errors.push(Error::input("Missing SSH alias.")),
+        ("remove", None) => errors.push(Error::input("Missing alert ID.")),
+        ("add", Some(alias)) => {
+            let (aliases, settings) = match Client::inventory() {
+                Ok(current) => current,
+                Err(e) => return failure(e),
+            };
+            if !aliases.contains(alias) {
+                errors.push(Error {
+                    code: "unknown_alias",
+                    alias: Some(alias.clone()),
+                    ..Error::input(format!("Unknown SSH alias: {alias}"))
+                });
+            } else if settings.hidden.contains(alias) {
+                errors.push(Error {
+                    code: "hidden_alias",
+                    alias: Some(alias.clone()),
+                    ..Error::input(format!(
+                        "Hidden server: {alias}. Run fleetop unhide {alias} first."
+                    ))
+                });
+            }
+        }
+        _ => (),
+    }
+    if !errors.is_empty() {
+        return output::failure(command, options.json, 2, &errors);
+    }
+    match (action, value) {
+        ("add", Some(alias)) => {
+            let alert = match Client::start().and_then(|mut client| client.set_alert(alias, true)) {
+                Ok(Some(alert)) => alert,
+                Ok(None) => return failure(io::Error::other("Missing alert record.")),
+                Err(e) => return failure(e),
+            };
+            if options.json {
+                output::report(command, "success", record(&alert), &[]);
+            } else {
+                show(&alert);
+            }
+        }
+        ("remove", Some(id)) => {
+            if let Err(e) = Client::remove_alert(id) {
+                return failure(e);
+            }
+            if options.json {
+                output::report(command, "success", json!({"id": id}), &[]);
+            } else {
+                output::line(format!("Removed alert {id}"));
+            }
+        }
+        _ => {
+            let alerts = match Client::alerts() {
+                Ok(alerts) => alerts,
+                Err(e) => return failure(e),
+            };
+            if options.json {
+                output::report(
+                    command,
+                    "success",
+                    json!({"alerts": alerts.iter().map(record).collect::<Vec<_>>() }),
+                    &[],
+                );
+            } else if alerts.is_empty() {
+                output::line("No alerts.");
+            } else {
+                for alert in &alerts {
+                    show(alert);
+                }
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
