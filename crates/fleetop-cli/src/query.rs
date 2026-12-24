@@ -59,12 +59,14 @@ pub fn run(
     let mut timeout = None;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
+        let job_option = command == "ps" || (command == "inspect" && arg == "--full-command");
         match arg.as_str() {
             _ if watch.flag(&arg, &mut args, &mut errors) => (),
             _ if options.flag(&arg) => (),
-            _ if command == "ps" && ps.flag(&arg, &mut args, &mut errors) => (),
-            "--require-match" => flags.require_match = true,
+            _ if job_option && ps.flag(&arg, &mut args, &mut errors) => (),
+            "--require-match" if command != "inspect" => flags.require_match = true,
             "--fresh" => query.fresh = true,
+            "--history" if command == "inspect" => query.history = true,
             "--timeout" => {
                 let value = args
                     .next_if(|s| !s.starts_with('-') || s.parse::<f64>().is_ok())
@@ -87,8 +89,8 @@ pub fn run(
             "--by-user" if command == "status" => flags.by_user = true,
             "--by-group" if command == "status" => flags.by_group = true,
             "--share" if command == "free" => flags.share = true,
-            "--pinned" => query.scope.pinned = true,
-            "--group" => match args
+            "--pinned" if command != "inspect" => query.scope.pinned = true,
+            "--group" if command != "inspect" => match args
                 .next_if(|s| !s.starts_with('-'))
                 .filter(|s| !s.trim().is_empty())
             {
@@ -102,7 +104,11 @@ pub fn run(
         }
     }
     watch.validate(&mut errors);
-    if command == "ps" {
+    if command == "inspect" && !options.help && aliases.len() != 1 {
+        errors.push(Error::input("inspect requires exactly one SSH alias."));
+    }
+    query.inspect = command == "inspect";
+    if command == "ps" || query.inspect {
         query.jobs = ps.jobs(&mut errors);
     }
     if flags.share && options.json {
@@ -117,6 +123,7 @@ pub fn run(
     }
     if options.help {
         let help = match command {
+            "inspect" => crate::inspect::HELP,
             "devices" => crate::devices::HELP,
             "free" => crate::free::HELP,
             "ps" => crate::ps::HELP,
@@ -180,13 +187,14 @@ fn report(
     let mut usable = false;
     for row in &status.servers {
         errors.extend(connection_error(row));
-        let diagnostics = if command == "devices" {
+        let diagnostics = if matches!(command, "devices" | "inspect") {
             status.device_diagnostics(&row.alias)
         } else {
             &row.diagnostics
         };
         let failures = diagnostics.iter().filter(|d| {
-            d.code.is_failure()
+            (d.code.is_failure()
+                || (command == "inspect" && d.code == fleetop_core::model::Cause::Incomplete))
                 && (command != "free"
                     || matches!(
                         d.measurement,
@@ -194,7 +202,7 @@ fn report(
                     ))
         });
         usable |= row.error.is_none()
-            && (command == "status"
+            && (matches!(command, "status" | "inspect")
                 || failures.clone().next().is_none()
                 || row
                     .devices
@@ -208,6 +216,14 @@ fn report(
                 message: format!("{}: {}", row.alias, diagnostic.message()),
             });
         }
+    }
+    if command == "inspect" && status.servers.is_empty() {
+        errors.push(Error {
+            code: "unknown_alias",
+            alias: Some(aliases[0].clone()),
+            vendor: None,
+            message: format!("{}: SSH alias removed.", aliases[0]),
+        });
     }
     let free = (command == "free").then(|| status.free_devices());
     let empty = match command {
@@ -227,6 +243,8 @@ fn report(
             servers.sort_by_key(|s| aliases.iter().position(|alias| alias == s.alias));
         }
         crate::free::report(options, &servers, share, outcome, &errors);
+    } else if command == "inspect" {
+        crate::inspect::report(options, status, outcome, &errors);
     } else if command == "devices" {
         crate::devices::report(options, status, outcome, &errors);
     } else if options.json {

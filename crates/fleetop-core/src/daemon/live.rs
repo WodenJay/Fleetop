@@ -21,6 +21,8 @@ pub struct StatusOptions {
     pub fresh: bool,
     pub timeout: Duration,
     pub jobs: Jobs,
+    pub inspect: bool,
+    pub history: bool,
 }
 
 impl Default for StatusOptions {
@@ -30,6 +32,8 @@ impl Default for StatusOptions {
             fresh: false,
             timeout: Duration::from_secs(15),
             jobs: Jobs::None,
+            inspect: false,
+            history: false,
         }
     }
 }
@@ -122,6 +126,7 @@ pub struct JobDevice {
 #[derive(Serialize, Deserialize)]
 pub struct Status {
     pub servers: Vec<Server>,
+    pub inspection: Option<super::inspect::Inspection>,
     pub(super) device_data: std::collections::BTreeMap<String, super::devices::DeviceData>,
     pub summary: Totals,
     pub users: BTreeMap<String, crate::users::Usage>,
@@ -170,6 +175,20 @@ pub struct Device {
 }
 
 impl Server {
+    pub fn process_visibility(&self) -> &'static str {
+        if self.jobs.is_none() {
+            "unavailable"
+        } else if self
+            .diagnostics
+            .iter()
+            .any(|d| d.code.is_failure() || d.code == crate::model::Cause::Incomplete)
+        {
+            "partial"
+        } else {
+            "complete"
+        }
+    }
+
     fn status(
         host: &Snapshot,
         now: OffsetDateTime,
@@ -863,6 +882,14 @@ impl Readings {
             .filter(|h| current(h))
             .map(|h| (h.alias.clone(), super::devices::DeviceData::new(h)))
             .collect();
+        let inspection = hosts.clone().next().filter(|_| options.inspect).map(|h| {
+            super::inspect::Inspection::new(
+                h,
+                current(h),
+                self.settings.organization.note(&h.alias),
+                options.history.then_some(now),
+            )
+        });
         let servers = hosts
             .map(|h| {
                 let mut server = Server::status(h, now, current(h), timed_out, options.jobs);
@@ -898,6 +925,7 @@ impl Readings {
             self.revision,
             Status {
                 servers,
+                inspection,
                 device_data,
                 summary,
                 users,

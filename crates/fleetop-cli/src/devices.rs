@@ -41,7 +41,7 @@ Examples:
   fleetop devices train --watch --count 10";
 
 #[derive(Serialize)]
-struct Row<'a> {
+pub(super) struct Row<'a> {
     alias: &'a str,
     #[serde(flatten)]
     device: &'a Device,
@@ -49,19 +49,13 @@ struct Row<'a> {
     details: &'a DeviceDetails,
 }
 
-fn value(number: Option<impl ToString>) -> String {
+pub(super) fn value(number: Option<impl ToString>) -> String {
     number.map_or_else(|| "—".into(), |n| n.to_string())
 }
 
 impl Row<'_> {
-    fn usage(&self, wide: bool) -> [Option<String>; 8] {
-        let d = self.device;
-        let state = match d.occupancy {
-            Occupancy::Free => "free",
-            Occupancy::Taken => "taken",
-            Occupancy::Unknown => "unknown",
-        };
-        let users = self.details.users.as_ref().map(|users| {
+    fn users(&self, wide: bool) -> Option<String> {
+        self.details.users.as_ref().map(|users| {
             let mut names: Vec<_> = users
                 .iter()
                 .map(|(name, usage)| {
@@ -83,14 +77,31 @@ impl Row<'_> {
             if !self.details.users_complete {
                 names.push("partial".into());
             }
-            if names.is_empty() && d.occupancy == Occupancy::Taken {
+            if names.is_empty() && self.device.occupancy == Occupancy::Taken {
                 return "—".into();
             }
             if names.is_empty() {
                 return "none".into();
             }
             names.join(", ")
-        });
+        })
+    }
+
+    pub(super) fn attribution(&self) -> [Option<String>; 3] {
+        [
+            Some(self.device.vendor.device_label(&self.device.id)),
+            self.users(true),
+            self.details.unattributed_mib.map(|n| n.to_string()),
+        ]
+    }
+
+    fn usage(&self, wide: bool) -> [Option<String>; 8] {
+        let d = self.device;
+        let state = match d.occupancy {
+            Occupancy::Free => "free",
+            Occupancy::Taken => "taken",
+            Occupancy::Unknown => "unknown",
+        };
         [
             Some(self.alias.into()),
             Some(d.vendor.device_label(&d.id)),
@@ -102,7 +113,7 @@ impl Row<'_> {
                 value(d.memory.used_mib),
                 value(d.memory.total_mib)
             )),
-            users,
+            self.users(wide),
             Some(self.details.ignored_process_count.to_string()),
         ]
     }
@@ -144,15 +155,19 @@ impl Row<'_> {
     }
 }
 
-pub fn report(options: &Options, status: &Status, outcome: &str, errors: &[Error]) {
-    let rows: Vec<_> = status
+pub(super) fn rows(status: &Status) -> Vec<Row<'_>> {
+    status
         .devices()
         .map(|(s, device, details)| Row {
             alias: &s.alias,
             device,
             details,
         })
-        .collect();
+        .collect()
+}
+
+pub fn report(options: &Options, status: &Status, outcome: &str, errors: &[Error]) {
+    let rows = rows(status);
     if options.json {
         let servers: Vec<_> = status.servers.iter().map(|s| serde_json::json!({
             "alias":s.alias, "state":s.state, "stale":s.stale, "last_sample_at":s.last_sample_at,
@@ -168,6 +183,10 @@ pub fn report(options: &Options, status: &Status, outcome: &str, errors: &[Error
         );
         return;
     }
+    render(options, &rows);
+}
+
+pub(super) fn render(options: &Options, rows: &[Row<'_>]) {
     let usage: Vec<_> = rows.iter().map(|r| r.usage(options.wide)).collect();
     output::table(
         options,

@@ -110,7 +110,6 @@ impl Flags {
         let mut servers = vec![];
         let mut usable = status.servers.is_empty();
         for server in &status.servers {
-            let before = errors.len();
             errors.extend(crate::query::connection_error(server));
             for diagnostic in server
                 .diagnostics
@@ -125,20 +124,13 @@ impl Flags {
                 });
             }
             usable |= server.jobs.is_some();
-            let processes = if server.jobs.is_none() {
-                "unavailable"
-            } else if errors.len() != before {
-                "partial"
-            } else {
-                "complete"
-            };
             if options.json {
                 servers.push(serde_json::json!({
                     "alias": server.alias, "state": server.state,
                     "last_sample_at": server.last_sample_at, "stale": server.stale,
                     "retries_exhausted": server.retries_exhausted,
                     "retry_in_seconds": server.retry_in_seconds,
-                    "processes": processes, "diagnostics": server.diagnostics,
+                    "processes": server.process_visibility(), "diagnostics": server.diagnostics,
                 }));
             }
             for job in server.jobs.iter().flatten() {
@@ -212,6 +204,24 @@ impl Flags {
             }
         }
         ExitCode::from(code)
+    }
+
+    pub(super) fn render_server(options: &Options, server: &fleetop_core::daemon::Server) {
+        let mut rows: Vec<_> = server
+            .jobs
+            .iter()
+            .flatten()
+            .map(|job| Row {
+                alias: &server.alias,
+                job,
+            })
+            .collect();
+        let flags = Self {
+            full_command: rows.iter().any(|r| r.job.command.is_some()),
+            ..Default::default()
+        };
+        flags.sort(&mut rows);
+        flags.render(options, &rows);
     }
 
     fn sort(&self, jobs: &mut [Row<'_>]) {
