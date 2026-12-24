@@ -61,7 +61,9 @@ pub async fn run(
         move |event: global_hotkey::GlobalHotKeyEvent| {
             let event = match event.state {
                 global_hotkey::HotKeyState::Pressed => peek::Event::Press,
-                global_hotkey::HotKeyState::Released => peek::Event::Release,
+                global_hotkey::HotKeyState::Released => {
+                    peek::Event::Release(peek::Release::MainKey)
+                }
             };
             let _ = shortcut.try_send(Command::Peek(event));
         },
@@ -89,7 +91,7 @@ pub async fn run(
             (MouseButton::Middle, state) if crate::UI_SMOKE.get().is_some() => {
                 Command::Peek(match state {
                     MouseButtonState::Down => peek::Event::Press,
-                    MouseButtonState::Up => peek::Event::Release,
+                    MouseButtonState::Up => peek::Event::Release(peek::Release::MainKey),
                 })
             }
             _ => return,

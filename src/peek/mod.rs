@@ -10,7 +10,8 @@ mod jelly;
 pub mod native;
 
 use crate::{app::Fleetop, settings::ShortcutMode};
-use gesture::Gesture;
+pub use gesture::Release;
+use gesture::{Gesture, Press};
 use global_hotkey::hotkey::Modifiers;
 use gpui_kit::{component::TitleBar, *};
 use jelly::{Frame, Placement};
@@ -20,8 +21,7 @@ use std::time::{Duration, Instant};
 
 pub enum Event {
     Press,
-    /// Any key of the shortcut went up.
-    Release,
+    Release(Release),
     /// The animation may have arrived at its end.
     Settle,
     /// The preferences may have turned peeking on or off.
@@ -40,9 +40,6 @@ pub struct Peek {
     /// Watches the modifier keys while the shortcut is held, and while the window goes
     /// back with them still down.
     watch: Option<Task<()>>,
-    /// The modifiers have stayed down since the last press, so that pressing the main
-    /// key again as the window goes back keeps the peek.
-    held: bool,
 }
 
 impl Peek {
@@ -58,12 +55,11 @@ impl Peek {
 
     /// The shortcut was unregistered, so its release will never arrive.
     pub fn cancel(&self) {
-        self.send(Event::Release);
+        self.send(Event::Release(Release::Interrupted));
     }
 
     fn reset(&mut self) {
         self.watch = None;
-        self.held = false;
         self.handoff = None;
         self.gesture = Gesture::default();
     }
@@ -181,14 +177,12 @@ pub fn start(view: &Entity<Fleetop>, send: impl Fn(Event) + 'static, cx: &mut As
 pub async fn handle(event: Event, view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     let result = match event {
         Event::Press => press(view, cx).await,
-        Event::Release => {
+        Event::Release(reason) => {
             let stage = cx.update(|cx| {
                 view.update(cx, |app, cx| {
-                    // Both the main key and the modifiers report going up.
-                    if !app.peek.gesture.held() {
+                    if !app.peek.gesture.release(reason) {
                         return None;
                     }
-                    app.peek.gesture.release();
                     cx.notify();
                     app.peek.stage.clone()
                 })
@@ -222,24 +216,23 @@ pub async fn dismiss(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
 }
 
 async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
-    let reveals = cx.update(|cx| {
+    let action = cx.update(|cx| {
         view.update(cx, |app, cx| {
-            if app.peek.held && app.peek.gesture.keeps() {
-                return None;
+            let action = app.peek.gesture.press();
+            if action != Press::Keep {
+                app.peek.watch = Some(watch(app.hotkey.modifiers(), cx));
+                cx.notify();
             }
-            app.peek.held = true;
-            app.peek.watch = Some(watch(app.hotkey.modifiers(), cx));
-            cx.notify();
-            Some(app.peek.gesture.press())
+            action
         })
     });
-    match reveals {
-        None => {
+    match action {
+        Press::Keep => {
             dismiss(view, cx).await;
             crate::app::window::show(view, cx).await;
         }
-        Some(true) => reveal(view, cx).await?,
-        Some(false) => {}
+        Press::Reveal => reveal(view, cx).await?,
+        Press::Continue => {}
     }
     Ok(())
 }
@@ -257,7 +250,7 @@ fn watch(modifiers: Modifiers, cx: &Context<Fleetop>) -> Task<()> {
                 return;
             };
             match input {
-                None => break,
+                None => return,
                 Some(Some((native, area))) => native.accept(area),
                 Some(None) => {}
             }
@@ -266,8 +259,7 @@ fn watch(modifiers: Modifiers, cx: &Context<Fleetop>) -> Task<()> {
                 .await;
         }
         let _ = view.update(cx, |app, _| {
-            app.peek.held = false;
-            app.peek.send(Event::Release);
+            app.peek.send(Event::Release(Release::Interrupted));
         });
     })
 }
