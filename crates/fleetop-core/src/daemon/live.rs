@@ -455,8 +455,29 @@ type Pending = (Change, async_channel::Sender<Result<u64, String>>);
 
 type Resolution = (String, io::Result<transport::Resolved>);
 
+struct DestinationCheck {
+    placeholder: Snapshot,
+    resume: async_channel::Receiver<()>,
+    // Dropping a check releases its collector, unless the task was replaced.
+    _guard: async_channel::Sender<()>,
+}
+
+impl DestinationCheck {
+    fn new(alias: String) -> Self {
+        let (guard, resume) = async_channel::bounded(1);
+        Self {
+            placeholder: Snapshot {
+                alias,
+                ..Default::default()
+            },
+            resume,
+            _guard: guard,
+        }
+    }
+}
+
 struct Readings {
-    checking: HashMap<String, Snapshot>,
+    checking: HashMap<String, DestinationCheck>,
     updates: Arc<super::update::Updates>,
     document: Document,
     file: SettingsFile,
@@ -610,13 +631,7 @@ impl Live {
                                     let result = transport::resolve(&alias).await;
                                     let _ = sender.try_send((alias, result));
                                 }));
-                                (
-                                    h.alias.clone(),
-                                    Snapshot {
-                                        alias: h.alias.clone(),
-                                        ..Default::default()
-                                    },
-                                )
+                                (h.alias.clone(), DestinationCheck::new(h.alias.clone()))
                             })
                             .collect();
                         if sources.aliases != r.sources.aliases {
@@ -667,7 +682,7 @@ impl Live {
                 let (job, ignored) = r
                     .hosts
                     .iter()
-                    .find(|h| h.alias == alias && h.live())
+                    .find(|h| h.alias == alias && !r.checking.contains_key(&alias) && h.live())
                     .and_then(|h| h.jobs(true).find(|(p, _)| p.pid == pid))
                     .ok_or_else(|| io::Error::other("PID not found in a live sample."))?;
                 if ignored {
@@ -880,6 +895,19 @@ impl Live {
             };
             let (result, _) = futures_lite::future::zip(connect, async {
                 while let Ok(mut sample) = recv.recv().await {
+                    // Hold evidence until ssh -G confirms the destination. A
+                    // changed destination cancels this task and its held sample.
+                    loop {
+                        let pending = self
+                            .readings
+                            .lock()
+                            .unwrap()
+                            .checking
+                            .get(&alias)
+                            .map(|check| check.resume.clone());
+                        let Some(resume) = pending else { break };
+                        let _ = resume.recv().await;
+                    }
                     self.update(&alias, |host, settings| {
                         if let Some(rules) = settings.ignored.get(&alias) {
                             sample.apply_rules(rules);
@@ -1233,7 +1261,11 @@ impl Readings {
                     leased.contains(&h.alias)
                 }
             })
-            .map(|h| self.checking.get(&h.alias).unwrap_or(h))
+            .map(|h| {
+                self.checking
+                    .get(&h.alias)
+                    .map_or(h, |check| &check.placeholder)
+            })
     }
 
     fn selected(

@@ -312,6 +312,8 @@ fn retarget_drops_history_without_restarting_neighbors() {
             }
         );
     }
+    // A sample can arrive while SSH is checking an unchanged destination.
+    fs::write(fleet.0.path().join("train.slow"), "").unwrap();
     fs::write(&config, "Host train\nhostname new\nuser bob\n# comment").unwrap();
     config_row();
     fleet.sample("train", 4096);
