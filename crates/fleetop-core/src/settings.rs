@@ -77,38 +77,6 @@ impl SettingsFile {
     }
 }
 
-/// Edit an offline inventory in one transaction. Keep other clients' fields opaque.
-pub fn edit(
-    path: &Path,
-    inventory: &[String],
-    targets: &[String],
-    mut change: impl FnMut(&mut Organization, &str) -> io::Result<()>,
-) -> io::Result<()> {
-    #[derive(Default, Deserialize, Serialize)]
-    struct Document {
-        #[serde(flatten)]
-        organization: Organization,
-        #[serde(flatten)]
-        other: serde_json::Map<String, serde_json::Value>,
-    }
-    let unknown: Vec<_> = targets
-        .iter()
-        .filter(|a| !inventory.contains(a))
-        .map(String::as_str)
-        .collect();
-    if !unknown.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("Unknown SSH aliases: {}", unknown.join(", ")),
-        ));
-    }
-    let (mut file, mut document) = SettingsFile::open::<Document>(path)?;
-    for alias in targets {
-        change(&mut document.organization, alias)?;
-    }
-    file.save(&document)
-}
-
 pub const PINNED: &str = "Pinned";
 pub const UNREACHABLE: &str = "Unreachable";
 

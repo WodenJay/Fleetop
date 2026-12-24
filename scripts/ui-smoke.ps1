@@ -43,7 +43,7 @@ if ($OwnFixture) {
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
 if ($LASTEXITCODE) { throw 'Fleetop build failed' }
-$usesCli = $Scenario -in 'stop','tray','select','notes','users','alerts','filters'
+$usesCli = $Scenario -in 'stop','tray','select','notes','users','alerts','filters','accelerators'
 if ($usesCli) {
     & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
     if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
@@ -447,8 +447,23 @@ function Test-Interaction($process) {
             Capture expanded
             Click 990 697
             Capture filtered
-            $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
-            if ($layout.ignored.'lab-01'[0].program -ne 'Xorg') { throw 'Ignore rule missing' }
+            $cli.Arguments = 'ps lab-01 --all --wide --json'
+            $query = [Diagnostics.Process]::Start($cli)
+            try {
+                $output = $query.StandardOutput.ReadToEndAsync()
+                if (!$query.WaitForExit(5000)) { throw 'Process query timed out' }
+                $jobs = ($output.Result | ConvertFrom-Json).data.jobs
+                $shared = $jobs | Where-Object pid -eq 42
+                $ignored = $jobs | Where-Object ignored
+                if ($query.ExitCode -ne 3 -or $jobs.Count -ne 2 -or $shared.devices.Count -ne 2 -or
+                    $ignored.pid -ne 43 -or $ignored.program -ne 'Xorg' -or $ignored.memory_mib -ne 8192 -or
+                    $shared.command -or $ignored.command -or $output.Result -match 'train\.py|command_hash') {
+                    throw 'CLI did not match the shared and ignored jobs shown in the GUI'
+                }
+            } finally {
+                if (!$query.HasExited) { $query.Kill(); $query.WaitForExit() }
+                $query.Dispose()
+            }
             Click 560 590
             Capture show-ignored
             Click 390 590
@@ -460,15 +475,15 @@ function Test-Interaction($process) {
             Send-Input $window 0x100 27 1
             Send-Input $window 0x101 27 1
             Save-Window $process 440 "$shots\narrow.png"
-            $process.StandardInput.WriteLine('middle-down')
+            Show-FromTray '--press'
             Start-Sleep -Milliseconds 600
             $peek = [Shot]::OtherVisibleWindow($process.Id, $window)
             if ($peek -eq [IntPtr]::Zero) { throw 'Peek window missing' }
             Wait-Frames $peek 650
             Save-Frame $peek "$shots\peek.png"
-            $process.StandardInput.WriteLine('middle-up')
+            Show-FromTray '--release'
             Wait-Frames $peek 650
-            $process.StandardInput.WriteLine('left-up')
+            Show-FromTray
             Start-Sleep -Milliseconds 600
             $process.Refresh()
             $window = $process.MainWindowHandle
@@ -628,7 +643,7 @@ function Test-Interaction($process) {
                 if ([Shot]::IsWindowVisible($peek)) { throw 'Peek did not close' }
                 if ($state -notin 'keep','tray') {
                     if ([Shot]::OtherVisibleWindow($process.Id, $peek) -ne [IntPtr]::Zero) { throw 'Main window returned after Peek' }
-                    $process.StandardInput.WriteLine('left-up')
+                    Show-FromTray
                 }
                 Start-Sleep -Milliseconds 600
                 $process.Refresh()
@@ -637,7 +652,7 @@ function Test-Interaction($process) {
                 Capture "restored-$state"
                 Assert-OneActivationRequest $window "restoring from Peek ($state)"
             }
-            $process.StandardInput.WriteLine('left-up')
+            Show-FromTray
             Wait-Frames $window 600
             Assert-OneActivationRequest $window 'showing an open window'
         }
@@ -935,7 +950,6 @@ $usesTray = $Scenario -in 'stop','tray','background','autostart','toggle','coldp
 if ($usesTray) { $start.Arguments += ' --tray' }
 if ($Scenario -in 'autostart','toggle','coldpeek') { $start.Arguments = '--autostart' }
 $start.UseShellExecute = $false
-$start.RedirectStandardInput = $usesTray
 $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
 Set-FixtureEnvironment $start
@@ -958,7 +972,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
     foreach ($scale in 'normal','large') {
         $layout = @{
             mode = $Mode.ToLowerInvariant(); theme = $theme; scale = $scale
-            shortcut_mode = $(if ($Scenario -in 'tray','coldpeek','peek') { 'hold' } else { 'toggle' })
+            shortcut_mode = $(if ($Scenario -in 'tray','coldpeek','peek','accelerators') { 'hold' } else { 'toggle' })
             groups = @(@{name='Training'; aliases=$aliases[0..7]}, @{name='Research'; aliases=$aliases[8..11]})
             hidden = @('lab-08'); names = @{'lab-03'='long-training-node-03'}
             notes = $notes; collapsed = @(if ($Scenario -eq 'draft') { 'Training','Research' })
@@ -1058,7 +1072,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                         Set-Content "$root\clock" 300 -Encoding ASCII
                     }
                 } else {
-                    $p.StandardInput.WriteLine('left-up')
+                    Show-FromTray
                 }
             }
             for ($i = 0; $i -lt 75; $i++) {

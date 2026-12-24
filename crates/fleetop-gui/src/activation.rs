@@ -67,21 +67,6 @@ pub async fn run(
         },
         cx,
     );
-    #[cfg(debug_assertions)]
-    if crate::UI_SMOKE.get().is_some() {
-        let send = send.clone();
-        std::thread::spawn(move || {
-            for line in std::io::stdin().lines().map_while(Result::ok) {
-                let command = match line.as_str() {
-                    "left-up" => Command::Show,
-                    "middle-down" => Command::Shortcut(Shortcut::Peek),
-                    "middle-up" => Command::Shortcut(Shortcut::Release),
-                    _ => continue,
-                };
-                let _ = send.try_send(command);
-            }
-        });
-    }
     cx.update(|cx| cx.set_quit_mode(QuitMode::Explicit));
     // A cold release can cancel the pending shortcut before we subscribe.
     let mut expiry = shortcut.then(|| expire_idle(view.clone(), cx));

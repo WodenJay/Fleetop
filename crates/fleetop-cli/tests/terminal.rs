@@ -33,11 +33,14 @@ fn offline_edits_validate_the_whole_batch_and_preserve_original_slots() {
     fs::write(home.join(".ssh/config"), "Host a b c").unwrap();
     fs::create_dir(home.join("Fleetop")).unwrap();
     let layout = home.join("Fleetop/layout.json");
-    fs::write(
-        &layout,
-        r#"{"groups":[{"name":"Lab","aliases":["c","a","b"]}],"theme":"dark"}"#,
-    )
-    .unwrap();
+    let original = serde_json::json!({
+        "groups":[{"name":"Lab","aliases":["c","a","b"]},{"name":"Hosts","aliases":[]}],
+        "theme":"nord",
+        "window_origin":{"x":42,"y":10}, "collapsed":["Lab"], "future":[true,null],
+        "ignored":{"a":[{"id":"x","user":"lee","program":"Xorg","command_hash":vec![0;32]}]},
+        "notes":{"a":{"text":"hello","updated":123}}
+    });
+    fs::write(&layout, original.to_string()).unwrap();
     let query = |args: &[&str], code| {
         let out = inventory(home, args);
         assert_eq!(out.status.code(), Some(code), "{out:?}");
@@ -47,6 +50,7 @@ fn offline_edits_validate_the_whole_batch_and_preserve_original_slots() {
     assert_eq!(bad.status.code(), Some(2));
     let stderr = String::from_utf8(bad.stderr).unwrap();
     assert!(stderr.contains("alias: x") && stderr.contains("alias: y"));
+    assert_eq!(fs::read_to_string(&layout).unwrap(), original.to_string());
     assert_eq!(
         query(&["hosts", "--pinned", "--json"], 0),
         serde_json::json!([])
@@ -61,17 +65,39 @@ fn offline_edits_validate_the_whole_batch_and_preserve_original_slots() {
     let rows = query(&["hosts", "--json"], 0);
     assert_eq!(rows[0]["display_name"], "a");
     assert_eq!(rows[0]["pinned"], false);
-    let settings: serde_json::Value = serde_json::from_slice(&fs::read(layout).unwrap()).unwrap();
-    assert_eq!(
-        settings["groups"][0]["aliases"],
-        serde_json::json!(["c", "a", "b"])
-    );
-    assert_eq!(settings["theme"], "dark");
+    let settings: serde_json::Value = serde_json::from_slice(&fs::read(&layout).unwrap()).unwrap();
+    for (key, value) in original.as_object().unwrap() {
+        assert_eq!(settings[key], *value, "lost {key}");
+    }
+    fs::write(&layout, "{broken").unwrap();
+    assert_eq!(inventory(home, &["hide", "a"]).status.code(), Some(1));
+    assert_eq!(fs::read_to_string(&layout).unwrap(), "{broken");
     assert!(
         fleetop_core::daemon::Client::connect_isolated(home)
             .unwrap()
             .is_none()
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn denied_replacement_leaves_the_previous_settings_intact() {
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/config"), "Host lab").unwrap();
+    fs::create_dir(home.join("Fleetop")).unwrap();
+    let path = home.join("Fleetop/layout.json");
+    let original = r#"{"hidden":["lab"]}"#;
+    fs::write(&path, original).unwrap();
+    let _reader = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    assert_eq!(inventory(home, &["unhide", "lab"]).status.code(), Some(1));
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
 }
 
 #[test]

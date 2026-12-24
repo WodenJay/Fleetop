@@ -11,10 +11,6 @@ use futures_lite::future;
 use futures_lite::{AsyncBufReadExt, AsyncRead, StreamExt, io::BufReader};
 use std::{io, time::Duration};
 
-pub fn failure_message(error: &io::Error) -> &'static str {
-    failure(error).0
-}
-
 // Only recognized network and stream failures may be retried early.
 pub(crate) fn failure(error: &io::Error) -> (&'static str, bool) {
     use io::ErrorKind::*;
@@ -139,7 +135,7 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(failure_message(&err), "Timed out waiting for the server.");
+        assert_eq!(failure(&err).0, "Timed out waiting for the server.");
         assert!(rx.try_recv().is_err());
     }
 
@@ -159,7 +155,7 @@ mod tests {
                 "Connection failed. Try connecting in a terminal.",
             ),
         ] {
-            assert_eq!(failure_message(&io::Error::other(diagnostic)), message);
+            assert_eq!(failure(&io::Error::other(diagnostic)).0, message);
         }
     }
 }
