@@ -19,7 +19,7 @@ pub const HELP: &str = "List jobs using accelerators, one row per server and PID
 Usage: fleetop ps [OPTIONS] [ALIAS...]
 
 Arguments:
-  ALIAS...          Unhidden SSH aliases (default: all unhidden servers)
+  ALIAS...          SSH aliases (default: all unhidden servers)
 
 Options:
 {watch_help}
@@ -35,15 +35,16 @@ Options:
   --sort FIELD      Ascending: user, pid, device (default), command
                     Descending: memory, cpu, runtime
   --full-command    Reveal available arguments, which may contain secrets
-  --require-match   Exit 5 instead of 0 when no jobs match
+  --require-match   Exit 5 instead of 0 when no jobs or rules match
   --json            Print complete results as JSON
   --wide            Show untruncated values without changing disclosure
   --no-color        Disable terminal color (also set NO_COLOR)
   -h, --help        Show this guide
 
 Starts monitoring all unhidden servers. Reuses live samples up to 3 seconds old.
-Ignored jobs are omitted by default. Only program names are shown by default, including
-in JSON and watches. Missing readings appear as an em dash or null.
+Explicit hidden aliases are monitored temporarily. By default, ignored jobs
+and command arguments are omitted, including in JSON and watches. Missing
+readings appear as an em dash or null.
 
 Examples:
   fleetop ps train eval --wide
@@ -110,18 +111,7 @@ impl Flags {
         let mut usable = status.servers.is_empty();
         for server in &status.servers {
             let before = errors.len();
-            if let Some(message) = &server.error {
-                errors.push(Error {
-                    code: if server.state == fleetop_core::daemon::State::Unreachable {
-                        "unreachable"
-                    } else {
-                        "timeout"
-                    },
-                    alias: Some(server.alias.clone()),
-                    vendor: None,
-                    message: format!("{}: {message}", server.alias),
-                });
-            }
+            errors.extend(crate::query::connection_error(server));
             for diagnostic in server
                 .diagnostics
                 .iter()
@@ -147,6 +137,7 @@ impl Flags {
                     "alias": server.alias, "state": server.state,
                     "last_sample_at": server.last_sample_at, "stale": server.stale,
                     "retries_exhausted": server.retries_exhausted,
+                    "retry_in_seconds": server.retry_in_seconds,
                     "processes": processes, "diagnostics": server.diagnostics,
                 }));
             }

@@ -56,26 +56,6 @@ pub fn run(
     if !options.help {
         if alias.is_empty() {
             errors.push(Error::input("Specify an SSH alias."));
-        } else {
-            match Client::inventory() {
-                Ok((aliases, _)) if !aliases.contains(&alias) => errors.push(Error::input(
-                    format!("Unknown or unavailable SSH alias: {alias}"),
-                )),
-                Err(e) => {
-                    return output::failure(
-                        command,
-                        options.json,
-                        1,
-                        &[Error {
-                            code: "settings_read",
-                            message: e.to_string(),
-                            alias: None,
-                            vendor: None,
-                        }],
-                    );
-                }
-                _ => (),
-            }
         }
         if ignore && pid.is_none() {
             errors.push(Error::input("Specify a positive PID."));
@@ -87,8 +67,10 @@ pub fn run(
             errors.push(Error::input(format!("Unexpected argument: {extra}")));
         }
     }
-    if !errors.is_empty() {
-        return output::failure(command, options.json, 2, &errors);
+    if let Some(code) =
+        options.validate_scope(command, &values[..values.len().min(1)], &[], &mut errors)
+    {
+        return code;
     }
     if options.help {
         println!(

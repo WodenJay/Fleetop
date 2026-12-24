@@ -4,6 +4,7 @@ mod hosts;
 mod output;
 mod ps;
 mod query;
+mod reconnect;
 mod rules;
 mod visibility;
 mod watch;
@@ -18,6 +19,7 @@ Usage: fleetop [OPTIONS] [COMMAND]
 Commands:
   daemon     Start or check background monitoring
   status     Show live server and accelerator usage
+  reconnect  Retry failed SSH connections
   devices    List accelerators, users and hardware readings
   ps         List jobs using accelerators
   ignore     Ignore an exact command selected by live PID
@@ -56,6 +58,51 @@ struct Options {
 }
 
 impl Options {
+    fn validate_scope(
+        &self,
+        command: &str,
+        aliases: &[String],
+        groups: &[String],
+        errors: &mut Vec<Error>,
+    ) -> Option<ExitCode> {
+        if !self.help && (!aliases.is_empty() || !groups.is_empty()) {
+            match fleetop_core::daemon::Client::inventory() {
+                Ok((inventory, settings)) => {
+                    for name in groups {
+                        if name != "Hosts" && !settings.groups().any(|g| g == name) {
+                            errors.push(Error::input(format!("Unknown group: {name}")));
+                        }
+                    }
+                    for alias in aliases {
+                        if !inventory.contains(alias)
+                            || (command == "reconnect" && settings.hidden.contains(alias))
+                        {
+                            errors.push(Error {
+                                code: "unknown_alias",
+                                vendor: None,
+                                alias: Some(alias.clone()),
+                                message: format!(
+                                    "Unknown SSH alias or unavailable for {command}: {alias}"
+                                ),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let code = if errors.is_empty() { 1 } else { 2 };
+                    errors.push(Error {
+                        code: "settings_read",
+                        vendor: None,
+                        message: e.to_string(),
+                        alias: None,
+                    });
+                    return Some(output::failure(command, self.json, code, errors));
+                }
+            }
+        }
+        (!errors.is_empty()).then(|| output::failure(command, self.json, 2, errors))
+    }
+
     fn flag(&mut self, arg: &str) -> bool {
         match arg {
             "--json" => self.json = true,
@@ -90,6 +137,7 @@ fn main() -> ExitCode {
                             | "unignore"
                             | "hide"
                             | "unhide"
+                            | "reconnect"
                     )
                 ) =>
             {
@@ -109,6 +157,7 @@ fn main() -> ExitCode {
         errors.push(Error::input("Use --version alone."));
     }
     match command {
+        "reconnect" => return reconnect::run(options, args, errors),
         "status" | "devices" | "ps" => return query::run(command, options, args, errors),
         "ignore" | "unignore" => return rules::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
