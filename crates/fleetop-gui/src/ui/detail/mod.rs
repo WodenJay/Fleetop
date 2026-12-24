@@ -243,7 +243,7 @@ fn heading(text: &'static str, p: Colors) -> Div {
                 .child(text),
         )
 }
-fn user(name: &str, host: &Snapshot, users: &metrics::UserColors, p: Colors) -> Div {
+pub(super) fn user(name: &str, host: &Snapshot, users: &metrics::UserColors, p: Colors) -> Div {
     let login = host.ssh_user.as_str();
     let tint = users.color(name, login, p);
     row()
@@ -262,7 +262,7 @@ fn user(name: &str, host: &Snapshot, users: &metrics::UserColors, p: Colors) -> 
             name.into()
         }))
 }
-fn duration(secs: u64) -> String {
+pub(super) fn duration(secs: u64) -> String {
     if secs >= 86400 {
         format!("{}d {}h", secs / 86400, secs / 3600 % 24)
     } else {

@@ -112,6 +112,7 @@ impl Fleetop {
                 .any(|s| s.name == PINNED && s.hosts.is_empty());
         let overview = self.layout.mode == crate::settings::Mode::Overview;
         let chrome = 1. - tile_progress;
+        let users = self.layout.users_view && tile_progress == 0.;
         let heading = row()
             .h(dp(HEADING_HEIGHT * chrome))
             .overflow_hidden()
@@ -120,15 +121,29 @@ impl Fleetop {
             .gap(dp(8.))
             .text_color(rgb(p.muted))
             .text_size(dp(11.))
-            .child(
-                div()
-                    .text_color(rgb(p.text))
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(dp(14.))
-                    .child("Servers"),
+            .children(
+                [(false, "Servers"), (true, "Users")].map(|(target, label)| {
+                    div()
+                        .id(label)
+                        .cursor_pointer()
+                        .text_size(dp(14.))
+                        .font_weight(FontWeight::BOLD)
+                        .when(users == target, |tab| tab.text_color(rgb(p.text)))
+                        .hover(move |tab| tab.text_color(rgb(p.text)))
+                        .child(label)
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if app.layout.users_view != target {
+                                app.selection.clear();
+                                app.overlays.cards_rebuilt();
+                                app.layout.users_view = target;
+                                app.layout.save();
+                                cx.notify();
+                            }
+                        }))
+                }),
             )
             .child(div().flex_1())
-            .when(overview, |heading| {
+            .when(!users && overview, |heading| {
                 heading
                     .child(cards::ring(p).size(dp(9.)))
                     .child("Free")
@@ -137,7 +152,7 @@ impl Fleetop {
                     .child(super::dot(p.users[1]).ml(dp(4.)))
                     .child("Others")
             })
-            .when(!overview, |heading| {
+            .when(!users && !overview && width >= 425., |heading| {
                 heading
                     .child(
                         div()
@@ -190,6 +205,15 @@ impl Fleetop {
             }))
             .children(self.layout.error.clone())
             .children(self.sessions.error.clone());
+        if users {
+            return div()
+                .id("users-dashboard")
+                .flex_1()
+                .min_h_0()
+                .overflow_scroll()
+                .px(dp((width - cards_width) / 2.))
+                .child(content.child(self.user_table(cards_width, cx)));
+        }
         let show_empty_groups =
             !filter.active() && self.sessions.sections().iter().any(|s| !s.hosts.is_empty());
         let columns = ((cards_width + 8.) / (194. + 8.)).floor().max(1.) as u16;

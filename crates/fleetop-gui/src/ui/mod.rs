@@ -1,5 +1,7 @@
 mod chart;
 mod dashboard;
+mod users;
+pub(crate) use users::Users;
 mod detail;
 mod filter;
 mod metrics;
