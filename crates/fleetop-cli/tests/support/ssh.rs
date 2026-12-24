@@ -34,7 +34,7 @@ fn main() {
     let stream = env::var_os("FLEETOP_TEST_STREAM").is_some();
     let mut tick = 0;
     let mut last = String::new();
-    while root.exists() {
+    while root.join(".ssh").exists() {
         thread::sleep(Duration::from_millis(40));
         let path = root.join(format!("{alias}.sample"));
         let value = fs::read_to_string(&path).unwrap_or_default();
