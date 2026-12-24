@@ -56,6 +56,12 @@ fn standalone_cli_monitors_without_a_display_or_desktop() {
         }
     });
     let pid = resident()["pid"].as_u64().unwrap();
+    let error = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap()
+        .show_gui()
+        .unwrap_err();
+    assert!(error.to_string().contains("not installed"), "{error}");
     fleet.sample("train", 2048);
     fleet.wait_for("train-2048");
     fleet.sample("eval", 4096);
