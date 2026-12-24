@@ -33,6 +33,27 @@ const MONO: &str = if cfg!(target_os = "windows") {
     "monospace"
 };
 
+fn copy_text(root: Option<&std::path::Path>, text: String, clipboard: impl FnOnce(String)) {
+    match root {
+        Some(root) => std::fs::write(root.join("clipboard.txt"), text).unwrap(),
+        None => clipboard(text),
+    }
+}
+
+fn copy(cx: &mut App, text: String) {
+    copy_text(
+        crate::UI_SMOKE.get().map(|dir| dir.as_path()),
+        text,
+        |text| cx.write_to_clipboard(ClipboardItem::new_string(text)),
+    );
+}
+
+fn open_url(cx: &mut App, url: &str) {
+    if crate::UI_SMOKE.get().is_none() {
+        cx.open_url(url);
+    }
+}
+
 fn mixed_models(host: &Snapshot) -> bool {
     host.gpus
         .windows(2)
@@ -352,5 +373,19 @@ impl Render for Fleetop {
             )
             .child(self.drag_layer(width, cx))
             .children(self.pending_note(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn smoke_copies_ssh_commands_without_using_the_system_clipboard() {
+        let root = tempfile::tempdir().unwrap();
+        let command = crate::ssh::terminal::clipboard("lab").unwrap();
+        super::copy_text(Some(root.path()), command, |_| panic!("system clipboard"));
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("clipboard.txt")).unwrap(),
+            "ssh lab"
+        );
     }
 }

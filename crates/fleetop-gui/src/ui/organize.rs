@@ -204,7 +204,7 @@ impl Change {
         match self {
             Self::Copy => match terminal::clipboard(alias) {
                 Ok(command) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(command));
+                    super::copy(cx, command);
                     window.push_notification(Notification::success("SSH command copied"), cx);
                 }
                 Err(e) => window.push_notification(Notification::error(e.to_string()), cx),

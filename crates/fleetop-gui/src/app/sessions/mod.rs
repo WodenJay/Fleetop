@@ -52,10 +52,24 @@ impl Fleetop {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let run = || -> std::io::Result<()> {
-                let mut client = Client::start()?;
+                // CI owns a foreground resident. Never start a detached replacement.
+                let mut ready = crate::UI_SMOKE.get().filter(|_| crate::ci_smoke());
+                let mut client = if let Some(root) = ready {
+                    loop {
+                        if let Some(client) = Client::connect_isolated(root)? {
+                            break client;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                } else {
+                    Client::start()?
+                };
                 let mut feed = client.dashboard();
                 while !tx.is_closed() {
                     let frame = feed.next_frame()?;
+                    if let Some(root) = ready.take() {
+                        std::fs::write(root.join("dashboard.ready"), b"")?;
+                    }
                     if tx.send_blocking(Ok(frame)).is_err() {
                         break;
                     }
