@@ -3,7 +3,7 @@ use crate::app::{Totals, totals};
 
 #[test]
 fn invalid_settings_prevent_attachment() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::support::Home::new();
     let path = dir.path().join("layout.json");
     std::fs::write(&path, r#"{"hidden":false}"#).unwrap();
     let mut layout = Layout::open(Some(path));

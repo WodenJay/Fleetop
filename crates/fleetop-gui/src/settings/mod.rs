@@ -406,7 +406,7 @@ args 42 1 {args}
 
     #[test]
     fn ignored_commands_survive_reload_without_saving_arguments() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         let mut layout = Layout::open(Some(path.clone()));
         let job = &mut process_with_args("2f62696e2f586f72670073656372657400");
@@ -429,7 +429,7 @@ args 42 1 {args}
 
     #[test]
     fn stop_preserves_a_conflict_until_the_editor_resolves_it() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let open = || Layout::open(Some(dir.path().join("layout.json")));
         let mut layout = open();
         layout.set_note("train", "external", 1);
@@ -509,7 +509,7 @@ args 42 1 {args}
 
     #[test]
     fn edits_never_overwrite_an_unreadable_layout() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         fs::write(&path, b"{broken").unwrap();
         let mut layout = Layout::open(Some(path.clone()));
@@ -524,7 +524,7 @@ args 42 1 {args}
 
     #[test]
     fn failed_unhide_keeps_the_committed_exclusion() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         fs::write(&path, r#"{"hidden":["private"]}"#).unwrap();
         let mut layout = Layout::open(Some(path.clone()));
@@ -593,7 +593,7 @@ args 42 1 {args}
 
     #[test]
     fn a_new_session_restores_layout_without_a_close_policy() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         fs::write(&path, r#"{"close":"quit"}"#).unwrap();
         let mut layout = Layout::open(Some(path.clone()));
@@ -649,7 +649,7 @@ args 42 1 {args}
 
     #[test]
     fn older_layouts_default_to_dark_normal_and_remember_choices() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         fs::write(&path, "{}").unwrap();
         let mut layout = Layout::open(Some(path.clone()));
@@ -743,7 +743,7 @@ args 42 1 {args}
 
     #[test]
     fn restart_and_unpin_restore_group_order_and_alias() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         let mut layout = Layout::open(Some(path.clone()));
         layout.regroup(hosts());

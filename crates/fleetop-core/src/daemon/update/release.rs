@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_successful_check_lasts_a_day() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("Fleetop/check");
         assert!(due_at(&path, 10));
         remember(&path, "100").unwrap();
