@@ -673,6 +673,30 @@ fn wait_for_release(fleet: &Fleet) {
 }
 
 #[test]
+fn hidden_leases_share_one_retry_budget_until_manual_reconnect() {
+    let fleet = Fleet::new();
+    fleet.configure("Host offline", r#"{"hidden":["offline"]}"#);
+    fleet
+        .cli(&["daemon", "start"])
+        .env("FLEETOP_TEST_RETRY_MS", "100")
+        .output()
+        .unwrap();
+    for attempt in 1..=3 {
+        if attempt > 1 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        let row = fleet.json(&["status", "offline"], 1);
+        assert_eq!(row["data"]["servers"][0]["retries_exhausted"], attempt == 3);
+    }
+    fleet.json(&["status", "offline", "--fresh"], 1);
+    fleet.json(&["unhide", "offline"], 0);
+    fleet.json(&["status", "offline"], 1);
+    assert_eq!(fleet.sessions("offline"), 3);
+    fleet.json(&["reconnect", "offline"], 1);
+    assert_eq!(fleet.sessions("offline"), 4);
+}
+
+#[test]
 fn simultaneous_queries_spend_one_pending_transient_retry_only() {
     let fleet = Fleet::new();
     fleet.configure("Host offline auth key", "{}");

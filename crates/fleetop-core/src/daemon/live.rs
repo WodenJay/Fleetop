@@ -426,7 +426,21 @@ pub enum Outcome {
 
 struct Retry {
     wake: async_channel::Receiver<()>,
+    signal: async_channel::Sender<()>,
+    at: Option<Instant>,
     reply: Option<mpsc::Sender<Result<(), String>>>,
+}
+
+impl Retry {
+    fn new(at: Option<Instant>) -> Self {
+        let (signal, wake) = async_channel::bounded(1);
+        Self {
+            wake,
+            signal,
+            at,
+            reply: None,
+        }
+    }
 }
 
 type Pending = (Change, async_channel::Sender<Result<u64, String>>);
@@ -442,6 +456,7 @@ struct Readings {
     leases: HashMap<std::thread::ThreadId, Vec<String>>,
     hosts: Vec<Snapshot>,
     retries: HashMap<String, Retry>,
+    parked: HashMap<String, crate::model::Failure>,
     revision: u64,
 }
 
@@ -492,6 +507,7 @@ impl Live {
             settings_revision: run_id,
             leases: HashMap::new(),
             retries: HashMap::new(),
+            parked: HashMap::new(),
             hosts: Vec::new(),
             revision: 0,
         };
@@ -813,6 +829,27 @@ impl Live {
     ) {
         let mut attempt: Option<mpsc::Sender<Result<(), String>>> = None;
         loop {
+            let pending = {
+                let r = self.readings.lock().unwrap();
+                r.retries
+                    .get(&alias)
+                    .map(|control| (control.signal.clone(), control.at))
+            };
+            if let Some((signal, retry)) = pending {
+                if let Some(at) = retry {
+                    futures_lite::future::or(signal.closed(), async {
+                        async_io::Timer::at(at).await;
+                    })
+                    .await;
+                } else {
+                    signal.closed().await;
+                }
+                // A timer and a request at the deadline must share the same attempt.
+                let Some(control) = self.readings.lock().unwrap().retries.remove(&alias) else {
+                    return;
+                };
+                attempt = control.reply;
+            }
             let (send, recv) = async_channel::bounded(1);
             let connect = async {
                 let config = match resolved.take() {
@@ -830,7 +867,7 @@ impl Live {
             };
             let (result, _) = futures_lite::future::zip(connect, async {
                 while let Ok(mut sample) = recv.recv().await {
-                    self.update(&alias, |host, settings, _| {
+                    self.update(&alias, |host, settings| {
                         if let Some(rules) = settings.ignored.get(&alias) {
                             sample.apply_rules(rules);
                         }
@@ -851,35 +888,16 @@ impl Live {
                 .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
                 .and_then(|ms| ms.parse::<u32>().ok())
                 .map(|ms| Duration::from_millis(ms.into()));
-            let (signal, wake) = async_channel::bounded(1);
-            let retry = self.update(&alias, |host, _, controls| {
-                controls.insert(alias.clone(), Retry { wake, reply: None });
-                host.connection_failed_at(message.into(), transient, Instant::now(), delay)
+            self.update(&alias, |host, _| {
+                host.connection_failed_at(message.into(), transient, Instant::now(), delay);
             });
             if let Some(reply) = attempt.take() {
                 let _ = reply.send(Err(message.into()));
             }
-            if let Some(at) = retry {
-                futures_lite::future::or(signal.closed(), async {
-                    async_io::Timer::at(at).await;
-                })
-                .await;
-            } else {
-                signal.closed().await;
-            }
-            // A timer and a request at the deadline must share the same attempt.
-            let Some(control) = self.readings.lock().unwrap().retries.remove(&alias) else {
-                return;
-            };
-            attempt = control.reply;
         }
     }
 
-    fn update<T: Default>(
-        &self,
-        alias: &str,
-        change: impl FnOnce(&mut Snapshot, &Settings, &mut HashMap<String, Retry>) -> T,
-    ) -> T {
+    fn update(&self, alias: &str, change: impl FnOnce(&mut Snapshot, &Settings)) {
         let mut readings = self.readings.lock().unwrap();
         let Readings {
             hosts,
@@ -889,9 +907,12 @@ impl Live {
             ..
         } = &mut *readings;
         let Some(host) = hosts.iter_mut().find(|h| h.alias == alias) else {
-            return T::default();
+            return;
         };
-        let result = change(host, &document.settings, retries);
+        change(host, &document.settings);
+        if let Some(failure) = &host.failure {
+            retries.insert(alias.to_owned(), Retry::new(failure.retry_at));
+        }
         let mut completed = Vec::new();
         for (index, alert) in document.alerts.iter().enumerate() {
             if alert.watches(alias, &document.settings.organization) {
@@ -923,7 +944,6 @@ impl Live {
         }
         readings.revision += 1;
         self.changed.notify_all();
-        result
     }
 
     pub fn inventory(&self) -> (Vec<String>, Settings, u64) {
@@ -1119,17 +1139,35 @@ impl Readings {
             !self.document.settings.organization.hidden.contains(alias)
                 || self.leases.values().any(|leased| leased.contains(alias))
         };
-        self.hosts
-            .retain(|h| aliases.contains(&h.alias) && needed(&h.alias));
+        // Only the connection belongs to a lease. Reopening a hidden alias
+        // must observe the same retry deadline and remaining attempts.
+        self.parked.retain(|alias, _| aliases.contains(alias));
+        self.hosts.retain_mut(|h| {
+            if !aliases.contains(&h.alias) {
+                return false;
+            }
+            if needed(&h.alias) {
+                return true;
+            }
+            if let Some(failure) = h.failure.take() {
+                self.parked.insert(h.alias.clone(), failure);
+            }
+            false
+        });
         self.confirmations
             .retain(|(_, alias), _| aliases.contains(alias) && needed(alias));
-        self.destinations
-            .retain(|alias, _| aliases.contains(alias) && needed(alias));
+        self.destinations.retain(|alias, _| aliases.contains(alias));
         self.retries
             .retain(|alias, _| aliases.contains(alias) && needed(alias));
         for alias in aliases.iter().filter(|alias| needed(alias)) {
             if !self.hosts.iter().any(|h| h.alias == *alias) {
+                let failure = self.parked.remove(alias);
+                if let Some(failure) = &failure {
+                    self.retries
+                        .insert(alias.clone(), Retry::new(failure.retry_at));
+                }
                 self.hosts.push(Snapshot {
+                    failure,
                     alias: alias.clone(),
                     destination: self.revision + 1,
                     ..Default::default()
