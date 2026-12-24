@@ -1,3 +1,6 @@
+mod install;
+pub use install::{Outcome, Restart};
+
 use super::dp;
 use crate::{
     settings::UpdateMode,
@@ -81,11 +84,6 @@ impl Updates {
         }
     }
 
-    /// Whether an update waits for the app to be in the background.
-    pub fn installs_itself(&self) -> bool {
-        self.automatic() && self.busy.is_none() && self.package.is_some()
-    }
-
     fn found(&mut self, release: Option<Release>, cx: &mut Context<Self>) {
         let tag = |release: &Option<Release>| release.as_ref().map(|r| r.tag_name.clone());
         let found = tag(&release);
@@ -164,32 +162,6 @@ impl Updates {
             });
         })
         .detach();
-    }
-
-    pub fn begin_install(&mut self, cx: &mut Context<Self>) -> Option<(String, Verified)> {
-        let tag = self.release.as_ref()?.tag_name.clone();
-        let package = self.package.take()?;
-        self.error = None;
-        self.failure = None;
-        self.busy = Some("Installing…".into());
-        cx.notify();
-        Some((tag, package))
-    }
-
-    /// The app keeps running: the installation was called off, or failed.
-    pub fn end_install(
-        &mut self,
-        package: Verified,
-        error: Option<anyhow::Error>,
-        cx: &mut Context<Self>,
-    ) {
-        self.busy = None;
-        self.package = Some(package);
-        if let Some(error) = error {
-            self.attempted = true;
-            self.failure = Some(format!("Install failed: {error:#}"));
-        }
-        cx.notify();
     }
 }
 

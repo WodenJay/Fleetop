@@ -7,7 +7,7 @@ use super::Verified;
 use anyhow::ensure;
 use anyhow::{Context, Result, bail};
 pub use handoff::{Resume, restart_dir, window_opened};
-use helper::Prepared;
+pub use helper::Prepared;
 #[cfg(unix)]
 pub use helper::run_helper;
 use std::{

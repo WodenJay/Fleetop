@@ -1,7 +1,7 @@
 mod install;
 #[cfg(unix)]
 pub use install::run_helper;
-pub use install::{Resume, prepare, restart_dir, window_opened};
+pub use install::{Prepared, Resume, prepare, restart_dir, window_opened};
 
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, blocking::Client};
