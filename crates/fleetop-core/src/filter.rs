@@ -9,6 +9,8 @@ pub struct Filter {
     pub user: Option<String>,
     pub vendor: Option<Vendor>,
     pub state: Option<Occupancy>,
+    pub min_count: Option<std::num::NonZeroUsize>,
+    pub min_memory_mib: Option<u64>,
 }
 
 fn contains(text: &str, fields: &[&str]) -> bool {
@@ -62,7 +64,13 @@ fn job(process: &Process, text: &str) -> bool {
         .any(|s| s.to_lowercase().contains(text))
 }
 
-impl Selection<'_> {
+#[derive(Default)]
+pub struct Availability<'a> {
+    pub devices: Vec<&'a Gpu>,
+    pub has_evidence: bool,
+}
+
+impl<'a> Selection<'a> {
     pub fn vendor(&self, vendor: Vendor) -> bool {
         self.filter.vendor.is_none_or(|v| v == vendor)
     }
@@ -112,6 +120,42 @@ impl Selection<'_> {
                         .flatten()
                         .any(|p| p.devices.iter().any(|d| d.id == gpu.id) && job(p, text))
             })
+    }
+
+    fn qualifies(&self, gpu: &Gpu) -> Option<bool> {
+        match gpu.occupancy() {
+            Occupancy::Unknown => return None,
+            Occupancy::Taken => return Some(false),
+            Occupancy::Free => {}
+        }
+        let Some(min) = self.filter.min_memory_mib else {
+            return Some(true);
+        };
+        let remaining = gpu.memory.total_mib?.checked_sub(gpu.memory.used_mib?)?;
+        Some(remaining >= min)
+    }
+
+    pub fn availability(&self) -> Availability<'a> {
+        let mut result = Availability::default();
+        for gpu in self.host.gpus.iter().filter(|gpu| self.device(gpu)) {
+            // A known non-match is still usable evidence if another vendor failed.
+            if let Some(qualifies) = self.qualifies(gpu) {
+                result.has_evidence = true;
+                if qualifies {
+                    result.devices.push(gpu);
+                }
+            }
+        }
+        if let Some(min) = self.filter.min_count {
+            let mut counts = std::collections::BTreeMap::new();
+            for gpu in &result.devices {
+                *counts.entry(gpu.id.vendor).or_insert(0) += 1;
+            }
+            result
+                .devices
+                .retain(|gpu| counts[&gpu.id.vendor] >= min.get());
+        }
+        result
     }
 
     pub fn rule(&self, rule: &IgnoreRule, live: bool) -> bool {
