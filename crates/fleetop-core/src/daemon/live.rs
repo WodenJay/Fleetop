@@ -32,6 +32,7 @@ impl Default for StatusOptions {
 pub struct Status {
     pub servers: Vec<Server>,
     pub summary: Totals,
+    pub users: std::collections::BTreeMap<String, crate::users::Usage>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -282,9 +283,18 @@ impl Live {
                 .filter(|h| h.failure.is_some() || eligible(h, now)),
             now,
         );
+        let users = crate::users::summarize(hosts.clone().filter(|h| eligible(h, now)));
         let servers = hosts
             .map(|h| Server::status(h, now, eligible(h, now), wait.timed_out()))
             .collect();
-        (readings.revision, Status { servers, summary })
+
+        (
+            readings.revision,
+            Status {
+                servers,
+                summary,
+                users,
+            },
+        )
     }
 }

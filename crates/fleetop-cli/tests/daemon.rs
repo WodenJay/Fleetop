@@ -53,7 +53,18 @@ fn timeout_keeps_successful_peers_and_reports_missing_evidence() {
     assert_eq!(slow["state"], "never_sampled");
     assert!(slow["last_sample_at"].is_null());
     assert_eq!(result["errors"][0]["code"], "timeout");
-    let result = fleet.json(&["status", "train", "--fresh", "--timeout", "0.1"], 1);
+    let result = fleet.json(
+        &[
+            "status",
+            "train",
+            "--fresh",
+            "--by-user",
+            "--timeout",
+            "0.1",
+        ],
+        1,
+    );
+    assert_eq!(result["data"]["users"], serde_json::json!({}));
     let row = &result["data"]["servers"][0];
     assert_eq!(row["state"], "online");
     assert!(row["last_sample_at"].as_str().unwrap().ends_with('Z'));
