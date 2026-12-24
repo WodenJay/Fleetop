@@ -135,15 +135,10 @@ impl Fleetop {
         cx.notify();
     }
 
-    /// The shortcut hides to the tray, so it only exists while closing does too.
     /// Recording releases it so the old combo can be pressed again.
     pub fn sync_hotkey(&mut self) {
         let recording = self.settings.as_ref().is_some_and(SettingsPanel::recording);
-        let wanted = self
-            .layout
-            .window_hotkey
-            .as_deref()
-            .filter(|_| self.layout.close == crate::settings::CloseAction::Hide && !recording);
+        let wanted = self.layout.window_hotkey.as_deref().filter(|_| !recording);
         if self.hotkey.set(wanted) {
             self.peek.cancel();
         }
