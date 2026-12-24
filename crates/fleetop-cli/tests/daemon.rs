@@ -2,6 +2,59 @@ mod support;
 use support::Fleet;
 
 #[test]
+fn alert_help_and_invalid_targets_do_not_start_monitoring() {
+    let fleet = Fleet::new();
+    fleet.configure("Host secret train", r#"{"hidden":["secret"]}"#);
+    for action in ["list", "add", "remove"] {
+        let help = fleet.cli(&["alert", action, "-h"]).output().unwrap();
+        assert!(help.status.success());
+        assert!(String::from_utf8(help.stdout).unwrap().contains("--json"));
+    }
+    let errors = fleet.json(&["alert", "add", "secret", "--bad", "extra"], 2);
+    assert_eq!(errors["errors"].as_array().unwrap().len(), 3);
+    let hidden = fleet.json(&["alert", "add", "secret"], 2);
+    assert!(
+        hidden["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unhide")
+    );
+    fleet.json(&["alert", "add", "missing"], 2);
+    assert_eq!(
+        fleet.json(&["daemon", "status"], 0)["data"]["running"],
+        false
+    );
+    assert_eq!(fleet.sessions("secret"), 0);
+}
+
+#[test]
+fn desktop_registration_can_be_listed_and_canceled_by_id() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.json(&["daemon", "start"], 0);
+    let mut desktop = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    desktop.set_alert("train", true).unwrap();
+    let mut feed = desktop.dashboard();
+    let waiting = feed.next_frame().unwrap().alerts.remove(0);
+    let list = fleet.json(&["alert", "list"], 0);
+    let row = &list["data"]["alerts"][0];
+    assert_eq!(row["id"], waiting.id);
+    assert_eq!(row["targets"], serde_json::json!(["train"]));
+    assert_eq!(row["condition"], "any_free");
+    assert_eq!(row["state"], "waiting");
+    fleet.json(&["alert", "remove", &waiting.id], 0);
+    assert!(feed.next_frame().unwrap().alerts.is_empty());
+    fleet.json(&["daemon", "restart"], 0);
+    assert_eq!(
+        fleet.json(&["alert", "list"], 0)["data"]["alerts"],
+        serde_json::json!([])
+    );
+    fleet.json(&["alert", "remove", &waiting.id], 2);
+}
+
+#[test]
 fn alert_survives_restart_and_fires_once_without_clients() {
     let fleet = Fleet::new();
     fleet.configure("Host train", r#"{"alert_sound":"glass"}"#);
@@ -10,8 +63,12 @@ fn alert_survives_restart_and_fires_once_without_clients() {
             .unwrap()
             .unwrap()
     };
-    fleet.json(&["daemon", "start"], 0);
-    connect().set_alert("train", true).unwrap();
+    let added = fleet.json(&["alert", "add", "train"], 0);
+    assert_eq!(added["data"]["state"], "waiting");
+    assert_eq!(
+        fleet.json(&["alert", "add", "train"], 0)["data"],
+        added["data"]
+    );
     fleet.sample("train", 1024);
     let first = connect().status(&[]).unwrap();
     assert_eq!(
@@ -27,6 +84,7 @@ fn alert_survives_restart_and_fires_once_without_clients() {
         assert!(filtered.refresh().unwrap().servers.is_empty());
     }
     let pending = connect().dashboard().next_frame().unwrap().alerts.remove(0);
+    assert_eq!(added["data"]["id"], pending.id);
     assert!(pending.triggered.is_none());
     connect().shutdown().unwrap();
     fleet.json(&["status"], 0);
@@ -57,6 +115,19 @@ fn alert_survives_restart_and_fires_once_without_clients() {
     assert_eq!(trigger.devices[0].vendor, fleetop_core::model::Vendor::Amd);
     assert_eq!(trigger.devices[0].id, "7");
     connect().shutdown().unwrap();
+    let completed = fleet.json(&["alert", "list"], 0);
+    let row = &completed["data"]["alerts"][0];
+    assert_eq!(row["state"], "triggered");
+    assert_eq!(row["triggered"], serde_json::json!(trigger));
+    let text = String::from_utf8(fleet.cli(&["alert", "list"]).output().unwrap().stdout).unwrap();
+    for field in [&pending.id[..], "Triggered", "train", "AMD 7", &trigger.at] {
+        assert!(text.contains(field), "{text}");
+    }
+    assert!(
+        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+            .unwrap()
+            .is_none()
+    );
     fleet.json(&["status"], 0);
     fleet.sample("train", 4096);
     fleet.wait_for("train-4096");
@@ -67,6 +138,21 @@ fn alert_survives_restart_and_fires_once_without_clients() {
             .lines()
             .collect::<Vec<_>>(),
         ["train Glass"]
+    );
+    connect().shutdown().unwrap();
+    fleet.json(&["alert", "remove", &pending.id], 0);
+    assert_eq!(
+        fleet.json(&["daemon", "status"], 0)["data"]["running"],
+        false
+    );
+    fleet.json(&["daemon", "start"], 0);
+    assert!(
+        connect()
+            .dashboard()
+            .next_frame()
+            .unwrap()
+            .alerts
+            .is_empty()
     );
 }
 

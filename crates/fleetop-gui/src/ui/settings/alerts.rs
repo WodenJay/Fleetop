@@ -1,9 +1,14 @@
 use super::*;
 use fleetop_core::sounds::{self, AlertSound};
-use gpui_kit::component::setting::{SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::{
+    WindowExt,
+    notification::Notification,
+    setting::{SettingGroup, SettingItem, SettingPage},
+};
 use std::time::Duration;
 
 pub(super) fn page(view: WeakEntity<Fleetop>) -> SettingPage {
+    let records = view.clone();
     let field =
         SettingField::render(move |_, _, cx| {
             let Some(app) = view.upgrade() else {
@@ -50,9 +55,70 @@ pub(super) fn page(view: WeakEntity<Fleetop>) -> SettingPage {
         .resettable(false)
         .group(
             SettingGroup::new().item(
+                SettingItem::new("Availability alerts", list(records)).layout(Axis::Vertical),
+            ),
+        )
+        .group(
+            SettingGroup::new().item(
                 SettingItem::new("Availability alert sound", field)
                     .layout(Axis::Vertical)
                     .description("Hover to preview. Click to select."),
             ),
         )
+}
+
+fn list(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
+    SettingField::render(move |_, _, cx| {
+        let Some(app) = view.upgrade() else {
+            return div();
+        };
+        let alerts = &app.read(cx).sessions.alerts;
+        let p = palette(cx);
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(dp(8.))
+            .when(alerts.is_empty(), |list| list.child("No alerts."))
+            .children(alerts.iter().rev().map(|alert| {
+                let id = alert.id.clone();
+                let (state, action) = if alert.triggered.is_some() {
+                    ("Triggered", "Delete")
+                } else {
+                    ("Waiting", "Cancel")
+                };
+                let remove = Button::new(SharedString::from(format!("remove-alert-{id}")))
+                    .small()
+                    .label(action)
+                    .on_click(move |_, window, cx| {
+                        if let Err(error) = fleetop_core::daemon::Client::remove_alert(&id) {
+                            window.push_notification(Notification::error(error.to_string()), cx);
+                        }
+                    });
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap(dp(4.))
+                    .p(dp(10.))
+                    .rounded(dp(8.))
+                    .bg(rgb(p.panel))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(format!("{state} · {}", alert.targets.join(", ")))
+                            .child(remove),
+                    )
+                    .child(alert.condition.label())
+                    .children(alert.triggered.iter().map(|trigger| {
+                        div().child(format!(
+                            "{} · {} · {}",
+                            trigger.at,
+                            trigger.alias,
+                            trigger.device_labels()
+                        ))
+                    }))
+                    .child(div().text_size(dp(12.)).child(format!("ID {}", alert.id)))
+            }))
+    })
 }

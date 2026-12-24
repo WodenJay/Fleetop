@@ -434,7 +434,13 @@ impl Fleetop {
                 [
                     (
                         online,
-                        if compact { "online" } else if online == 1 { "host online" } else { "hosts online" },
+                        if compact {
+                            "online"
+                        } else if online == 1 {
+                            "host online"
+                        } else {
+                            "hosts online"
+                        },
                         None,
                     ),
                     (devices, if devices == 1 { "GPU" } else { "GPUs" }, None),

@@ -1,8 +1,11 @@
+mod alert;
 mod daemon;
 mod devices;
 mod filters;
 mod free;
+mod group;
 mod hosts;
+mod inspect;
 mod note;
 mod organize;
 mod output;
@@ -23,13 +26,16 @@ Usage: fleetop [OPTIONS] [COMMAND]
 Commands:
   daemon     Start, restart or check background monitoring
   status     Show live server and accelerator usage
+  inspect    Show one server's system, accelerators, jobs and recent trends
   reconnect  Retry failed SSH connections
   devices    List accelerators, users and hardware readings
   free       List confirmed free accelerators
+  alert      List, add or remove availability alerts
   ps         List jobs using accelerators
   ignore     Ignore an exact command selected by live PID
   unignore   Remove a saved rule by ID
   hosts      List configured SSH aliases, including hidden servers
+  group      List and organize server groups
   note       Read, set or clear a server note
   hide       Exclude SSH aliases from ordinary monitoring
   unhide     Restore SSH aliases to ordinary monitoring
@@ -134,11 +140,14 @@ fn main() -> ExitCode {
                     command.as_deref(),
                     Some(
                         "hosts"
+                            | "group"
                             | "daemon"
                             | "status"
+                            | "inspect"
                             | "devices"
                             | "free"
                             | "ps"
+                            | "alert"
                             | "note"
                             | "ignore"
                             | "unignore"
@@ -168,10 +177,14 @@ fn main() -> ExitCode {
     }
     match command {
         "reconnect" => return reconnect::run(options, args, errors),
-        "status" | "devices" | "free" | "ps" => return query::run(command, options, args, errors),
+        "status" | "inspect" | "devices" | "free" | "ps" => {
+            return query::run(command, options, args, errors);
+        }
         "ignore" | "unignore" => return rules::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
+        "group" => return group::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
+        "alert" => return alert::run(options, args, errors),
         "note" => return note::run(options, args, errors),
         "hide" | "unhide" => return visibility::run(command, options, args, errors),
         "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),
