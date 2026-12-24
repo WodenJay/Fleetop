@@ -104,6 +104,14 @@ fn retry_label(seconds: Option<u64>) -> String {
     }
 }
 
+fn stale_label(host: &Snapshot) -> Option<String> {
+    let seen = host.last_seen?;
+    (!host.live()).then(|| {
+        let (h, m, s) = seen.to_hms();
+        format!("Stale · Last seen {} {h:02}:{m:02}:{s:02} UTC", seen.date())
+    })
+}
+
 fn status(host: &Snapshot, p: Colors) -> Option<Div> {
     let message = div()
         .text_size(dp(11.5))
@@ -119,18 +127,12 @@ fn status(host: &Snapshot, p: Colors) -> Option<Div> {
                         .font_family(MONO)
                         .child(format!("SSH: {}", failure.error)),
                 )
-                .when_some(host.last_seen, |view, seen| {
-                    let (h, m, s) = seen.to_hms();
-                    view.child(format!(
-                        "Stale · Last seen {} {h:02}:{m:02}:{s:02} UTC",
-                        seen.date()
-                    ))
-                }),
+                .children(stale_label(host)),
         );
     }
     if !host.vendor_errors.is_empty() {
         return Some(
-            message.children(
+            message.children(stale_label(host)).children(
                 host.diagnostics
                     .iter()
                     .filter(|d| d.code.is_failure())
@@ -138,7 +140,10 @@ fn status(host: &Snapshot, p: Colors) -> Option<Div> {
             ),
         );
     }
-    if !host.live() {
+    if let Some(stale) = stale_label(host) {
+        return Some(message.child(stale));
+    }
+    if host.last_seen.is_none() {
         return Some(message.child("Connecting…"));
     }
     host.gpus
@@ -378,6 +383,19 @@ impl Render for Fleetop {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aged_reading_keeps_last_success_without_an_ssh_failure() {
+        let mut host = super::Snapshot::default();
+        assert_eq!(super::stale_label(&host), None);
+        host.last_seen = Some(time::OffsetDateTime::UNIX_EPOCH);
+        assert_eq!(
+            super::stale_label(&host).as_deref(),
+            Some("Stale · Last seen 1970-01-01 00:00:00 UTC")
+        );
+        host.last_seen = Some(time::OffsetDateTime::now_utc());
+        assert_eq!(super::stale_label(&host), None);
+    }
+
     #[test]
     fn smoke_copies_ssh_commands_without_using_the_system_clipboard() {
         let root = tempfile::tempdir().unwrap();

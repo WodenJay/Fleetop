@@ -74,6 +74,7 @@ impl Cards {
             || (app.layout.mode == Mode::Cards && crate::ui::mixed_models(host))
             || host.vendor_labels()
             || !host.vendor_errors.is_empty()
+            || (app.layout.mode == Mode::Overview && !host.live() && host.last_seen.is_some())
             || focus.contains_focused(window, cx)
         {
             card(host, self.width, Placement::Natural, app, cx).into_any_element()

@@ -5,7 +5,7 @@ use crate::{
         Colors, MONO, dp,
         metrics::{memory, percent},
         motion::GpuDisplay,
-        organize, palette, retry_label, row, status, status_dot,
+        organize, palette, row, status, status_dot,
     },
 };
 use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
@@ -247,7 +247,7 @@ pub(super) fn card(
             .opacity(if live { 1. } else { 0.4 }),
         )
     } else if !empty {
-        body.when(!host.vendor_errors.is_empty(), |d| {
+        body.when(!live || !host.vendor_errors.is_empty(), |d| {
             d.children(status(host, p))
         })
         .child(
@@ -258,10 +258,6 @@ pub(super) fn card(
                 .opacity(if live { 1. } else { 0.4 })
                 .children(super::rows(host, app).map(|view| slot(view, host, app, cx))),
         )
-    } else if let Some(failure) = &host.failure {
-        body.text_size(dp(11.))
-            .text_color(rgb(p.error))
-            .child(retry_label(failure.retry_in_seconds()))
     } else {
         body.children(status(host, p))
     };
