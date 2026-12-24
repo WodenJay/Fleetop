@@ -5,6 +5,7 @@ use tray_icon::{
 };
 
 use crate::{
+    Startup,
     app::{Fleetop, window},
     peek,
 };
@@ -13,6 +14,24 @@ pub enum Command {
     Show,
     Peek(peek::Event),
     Exit,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WithoutTray {
+    KeepWindow,
+    Listen,
+    ShowWindow,
+    Quit,
+}
+
+fn without_tray(startup: Startup, can_relaunch: bool) -> WithoutTray {
+    match startup {
+        Startup::Foreground => WithoutTray::KeepWindow,
+        // At login the desktop may not have a tray yet. Never show a window unasked.
+        Startup::Login if can_relaunch => WithoutTray::Listen,
+        Startup::Login => WithoutTray::Quit,
+        Startup::ResumeBackground => WithoutTray::ShowWindow,
+    }
 }
 
 fn create() -> anyhow::Result<tray_icon::TrayIcon> {
@@ -33,17 +52,32 @@ fn create() -> anyhow::Result<tray_icon::TrayIcon> {
 pub async fn run(
     view: Entity<Fleetop>,
     relaunches: Option<std::net::TcpListener>,
-    autostart: bool,
+    startup: Startup,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<()> {
     let _tray = match create() {
         Ok(icon) => Some(icon),
-        // At login the desktop may not have a tray yet. A manual launch can still show us.
-        Err(err) if autostart && relaunches.is_some() => {
-            eprintln!("Tray unavailable: {err}");
-            None
-        }
-        Err(err) => return Err(err),
+        Err(err) => match without_tray(startup, relaunches.is_some()) {
+            WithoutTray::Listen => {
+                eprintln!("Tray unavailable: {err}");
+                None
+            }
+            WithoutTray::KeepWindow => return Err(err),
+            WithoutTray::Quit => {
+                cx.update(|cx| cx.quit());
+                return Err(err);
+            }
+            WithoutTray::ShowWindow => {
+                window::show(&view, cx).await;
+                cx.update(|cx| {
+                    cx.set_quit_mode(QuitMode::LastWindowClosed);
+                    if !view.read(cx).main.open(cx) {
+                        cx.quit();
+                    }
+                });
+                return Err(err);
+            }
+        },
     };
     let (send, events) = async_channel::unbounded();
     if let Some(listener) = relaunches {
@@ -175,5 +209,30 @@ async fn toggle(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
         });
     } else {
         window::show(view, cx).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_without_a_tray_stays_hidden_only_if_reachable() {
+        assert_eq!(without_tray(Startup::Login, true), WithoutTray::Listen);
+        assert_eq!(without_tray(Startup::Login, false), WithoutTray::Quit);
+    }
+
+    #[test]
+    fn without_a_tray_only_a_background_update_needs_a_new_window() {
+        for listener in [false, true] {
+            assert_eq!(
+                without_tray(Startup::Foreground, listener),
+                WithoutTray::KeepWindow
+            );
+            assert_eq!(
+                without_tray(Startup::ResumeBackground, listener),
+                WithoutTray::ShowWindow
+            );
+        }
     }
 }

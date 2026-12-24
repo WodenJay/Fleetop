@@ -34,6 +34,13 @@ fn appimage(exe: &std::path::Path) -> std::io::Result<Option<std::path::PathBuf>
     std::fs::canonicalize(image).map(Some)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Startup {
+    Foreground,
+    Login,
+    ResumeBackground,
+}
+
 fn main() {
     match std::env::args_os()
         .nth(1)
@@ -62,12 +69,19 @@ fn main() {
     }
     let autostart = std::env::args_os().skip(1).any(|arg| arg == "--autostart");
     let resume = update::Resume::take();
+    let startup = if autostart {
+        Startup::Login
+    } else if resume.background {
+        Startup::ResumeBackground
+    } else {
+        Startup::Foreground
+    };
     let handoff = update::restart_dir();
     let dir = UI_SMOKE.get().cloned().unwrap_or_else(instance::directory);
     let Some(_instance) =
         instance::acquire(&dir, handoff.is_some()).expect("lock Fleetop instance")
     else {
-        if autostart {
+        if startup == Startup::Login {
             return;
         }
         // A relaunch, e.g. double-clicking the app while it sits in the tray.
@@ -94,7 +108,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let background = autostart || resume.background;
+            let background = startup != Startup::Foreground;
             cx.set_quit_mode(if background {
                 gpui_kit::QuitMode::Explicit
             } else {
@@ -106,7 +120,7 @@ fn main() {
                 .or_else(dirs::config_dir)
                 .map(|dir| dir.join("Fleetop/layout.json"));
             let layout = settings::Layout::open(path);
-            if autostart && !autostart::allows_autostart(&layout) {
+            if startup == Startup::Login && !autostart::allows_autostart(&layout) {
                 cx.quit();
                 return;
             }
@@ -139,20 +153,7 @@ fn main() {
                         .nth(2)
                         .is_some_and(|arg| arg == "--tray")
                 {
-                    let result = tray::run(view.clone(), relaunches, autostart, cx).await;
-                    if result.is_err() && autostart {
-                        cx.update(|cx| cx.quit());
-                    } else if result.is_err() && background {
-                        // Without a tray, only a window can bring the app back.
-                        app::window::show(&view, cx).await;
-                        cx.update(|cx| {
-                            cx.set_quit_mode(gpui_kit::QuitMode::LastWindowClosed);
-                            if !view.read(cx).main.open(cx) {
-                                cx.quit();
-                            }
-                        });
-                    }
-                    result?;
+                    tray::run(view, relaunches, startup, cx).await?;
                 }
                 anyhow::Ok(())
             })
