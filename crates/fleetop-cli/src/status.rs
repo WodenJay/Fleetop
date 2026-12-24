@@ -18,6 +18,8 @@ Arguments:
 
 Options:
 {watch_help}
+  --by-user         Add server, device and process counts and attributable
+                    memory per active login across the selected servers
   --require-match   Exit with code 5 instead of 0 when no servers match
   --json            Print complete results as JSON
   --wide            Show full table values without truncation
@@ -26,16 +28,18 @@ Options:
 
 Starts background monitoring for all unhidden servers, even when you select
 one alias. Waits up to 15 seconds for initial readings. Mine counts devices
-used by your SSH login on each server.
+used by your SSH login on each server. Partial memory includes only known
+amounts. An em dash means no reliable amount is available.
 
 Examples:
   fleetop status
-  fleetop status train eval --json
+  fleetop status train eval --by-user --json
   fleetop status --watch --interval 0.5 --count 10";
 
 pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> ExitCode {
     let mut aliases = vec![];
     let mut require_match = false;
+    let mut by_user = false;
     let mut watch = watch::Watch::default();
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
@@ -43,6 +47,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             _ if watch.flag(&arg, &mut args, &mut errors) => (),
             _ if options.flag(&arg) => (),
             "--require-match" => require_match = true,
+            "--by-user" => by_user = true,
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))
             }
@@ -83,7 +88,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         println!("{}", HELP.replace("{watch_help}", watch::HELP));
         return ExitCode::SUCCESS;
     }
-    let display = |status: &Status| report(&options, status, require_match);
+    let display = |status: &Status| report(&options, status, require_match, by_user);
     let result = if watch.enabled {
         watch.run(aliases, options.json, display)
     } else {
@@ -107,7 +112,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     }
 }
 
-fn report(options: &Options, status: &Status, require_match: bool) -> ExitCode {
+fn report(options: &Options, status: &Status, require_match: bool, by_user: bool) -> ExitCode {
     let mut errors = vec![];
     for row in &status.servers {
         if let Some(message) = &row.error {
@@ -146,14 +151,50 @@ fn report(options: &Options, status: &Status, require_match: bool) -> ExitCode {
         ("partial", 3)
     };
     if options.json {
-        output::report("status", outcome, status, &errors);
+        if by_user {
+            output::report("status", outcome, status, &errors);
+        } else {
+            let data = serde_json::json!({"servers": status.servers, "summary": status.summary});
+            output::report("status", outcome, data, &errors);
+        }
     } else {
         render(options, status);
+        if by_user {
+            render_users(options, status);
+        }
         for error in errors {
             eprintln!("{}", error.message);
         }
     }
     ExitCode::from(code)
+}
+
+fn render_users(options: &Options, status: &Status) {
+    let rows: Vec<_> = status
+        .users
+        .iter()
+        .map(|(user, usage)| {
+            let memory = usage.memory_mib.map(|mib| {
+                if usage.memory_complete {
+                    mib.to_string()
+                } else {
+                    format!("{mib} partial")
+                }
+            });
+            [
+                Some(user.clone()),
+                Some(usage.servers.to_string()),
+                Some(usage.devices.to_string()),
+                Some(usage.processes.to_string()),
+                memory,
+            ]
+        })
+        .collect();
+    output::table(
+        options,
+        ["User", "Servers", "Devices", "Processes", "Memory MiB"],
+        rows.iter().map(|r| r.each_ref().map(Option::as_deref)),
+    );
 }
 
 fn render(options: &Options, status: &Status) {
