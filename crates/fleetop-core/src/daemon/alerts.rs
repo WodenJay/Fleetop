@@ -32,6 +32,24 @@ pub struct AlertDevice {
     pub id: String,
 }
 
+impl Condition {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::AnyFree => "Any free accelerator",
+        }
+    }
+}
+
+impl Trigger {
+    pub fn device_labels(&self) -> String {
+        self.devices
+            .iter()
+            .map(|device| device.vendor.device_label(&device.id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 impl Alert {
     pub(super) fn new(alias: String) -> std::io::Result<Self> {
         use ring::rand::{SystemRandom, generate};
