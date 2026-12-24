@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn launch_and_tray_reopen_choose_the_display_for_the_actual_bounds() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         let mut layout = Layout::open(Some(path.clone()));
         let left = Bounds::new(point(px(-1500.), px(200.)), size(px(900.), px(700.)));
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn tile_restores_position_and_size_without_overwriting_normal_size() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         let mut layout = Layout::open(Some(path.clone()));
         let normal = size(px(940.), px(730.));
@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn older_layouts_remember_each_modes_window_size_independently() {
         let normal = |size| Windowed(Bounds::new(Default::default(), size));
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         std::fs::write(&path, r#"{"mode":"overview"}"#).unwrap();
         let mut layout = Layout::open(Some(path.clone()));

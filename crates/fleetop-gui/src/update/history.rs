@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn interrupted_append_does_not_swallow_the_next_update() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::support::Home::new();
         let path = dir.path().join("history");
         fs::write(&path, b"{\"updated\":")?;
         record(&path, None, true)?;
@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn history_keeps_legacy_and_automatic_updates_newest_first() -> std::io::Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::support::Home::new();
         let path = dir.path().join("history");
         assert!(read(&path)?.is_empty());
 

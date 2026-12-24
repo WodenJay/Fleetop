@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn smoke_copies_ssh_commands_without_using_the_system_clipboard() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::support::Home::new();
         let command = crate::ssh::terminal::clipboard("lab").unwrap();
         super::copy_text(Some(root.path()), command, |_| panic!("system clipboard"));
         assert_eq!(

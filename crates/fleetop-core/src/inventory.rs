@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn include_expands_environment_before_globbing() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::support::Home::new();
         fs::write(
             root.path().join("ssh_config"),
             "Include ${CARGO_PKG_NAME}-*.conf",
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn aliases_include_nested_files_and_keep_logins_to_one_machine_distinct() {
-        let home = tempfile::tempdir().unwrap();
+        let home = crate::support::Home::new();
         let ssh = home.path().join(".ssh");
         fs::create_dir_all(ssh.join("lab hosts")).unwrap();
         fs::write(

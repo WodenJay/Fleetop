@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn history_waits_for_the_helper_to_accept_the_new_window() -> std::io::Result<()> {
         use futures_lite::future::{block_on, poll_once};
-        let dir = tempfile::tempdir()?;
+        let dir = crate::support::Home::new();
         let work = dir.path();
         let history = work.join("history");
         fs::write(work.join("waiting"), "")?;

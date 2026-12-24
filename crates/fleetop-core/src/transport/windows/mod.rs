@@ -140,7 +140,8 @@ mod tests {
         use futures_lite::AsyncWriteExt;
 
         let (_, executable) = block_on(connecting(config_output(powershell("exit 0")))).unwrap();
-        let missing = tempfile::tempdir().unwrap().path().join("missing.exe");
+        let dir = crate::support::Home::new();
+        let missing = dir.path().join("missing.exe");
         for path in [executable.unwrap(), missing.into()] {
             let cmd = powershell("[Console]::Out.Write([Console]::In.ReadToEnd())");
             let script = vec![b'x'; 256 * 1024];

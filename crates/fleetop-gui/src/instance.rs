@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn later_launch_reaches_the_listener() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::support::Home::new();
         let listener = listen(dir.path())?;
         show(dir.path())?;
         listener.accept()?;
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn only_replacement_can_start_while_helper_holds_gate() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::support::Home::new();
         let gate = File::create(dir.path().join("startup.lock"))?;
         gate.lock()?;
         assert!(acquire(dir.path(), false)?.is_none());
@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn only_one_instance_even_during_update_handoff() -> io::Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = crate::support::Home::new();
         let start = || acquire(dir.path(), false);
         let first = start()?.unwrap();
         assert!(start()?.is_none());
