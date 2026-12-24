@@ -74,12 +74,22 @@ fn bundled_desktop_and_terminal_share_monitoring() {
             format!("{name} {}", env!("CARGO_PKG_VERSION"))
         );
     }
-    fleet.json(&["gui"], 0);
+    let open = || {
+        let output = fleet
+            .cli(&["gui", "--json"])
+            .env("FLEETOP_TEST_FULL", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap();
+    };
+    open();
     let pid = fleet.json(&["daemon", "status"], 0)["data"]["pid"]
         .as_u64()
         .unwrap();
     assert_eq!(fleet.json(&["status"], 0)["data"]["summary"]["online"], 1);
-    fleet.json(&["gui"], 0);
+    open();
     assert_eq!(fleet.json(&["daemon", "status"], 0)["data"]["pid"], pid);
     assert_eq!(fleet.sessions("train"), 1);
 }

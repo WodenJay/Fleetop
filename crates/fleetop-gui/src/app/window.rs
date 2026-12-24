@@ -233,7 +233,7 @@ pub fn options(layout: &Layout, main: Option<&MainWindow>, cx: &App) -> WindowOp
     WindowOptions {
         // On macOS activation also shows the window. The Windows harness
         // must move it offscreen before showing it without focus.
-        show: !cfg!(target_os = "macos") && crate::UI_SMOKE.get().is_none(),
+        show: !cfg!(target_os = "macos") && (crate::UI_SMOKE.get().is_none() || crate::ci_smoke()),
         focus: crate::UI_SMOKE.get().is_none(),
         window_bounds: Some(bounds),
         display_id,

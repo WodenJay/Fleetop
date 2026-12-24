@@ -105,9 +105,13 @@ pub struct Layout {
     #[serde(skip)]
     remote: bool,
     #[serde(skip)]
+    pub stopping: bool,
+    #[serde(skip)]
     pub error: Option<String>,
     #[serde(skip)]
     pub pending_note: Option<Draft>,
+    #[serde(skip)]
+    draft_path: Option<PathBuf>,
     pub theme: Appearance,
     pub alert_sound: AlertSound,
     pub updates: UpdateMode,
@@ -127,6 +131,7 @@ pub struct Layout {
     ignored: HashMap<String, Vec<IgnoreRule>>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Draft {
     pub alias: String,
     pub text: String,
@@ -151,6 +156,12 @@ impl Layout {
         match path {
             Some(path) => match settings::SettingsFile::open::<Self>(&path) {
                 Ok((file, mut layout)) => {
+                    let draft_path = path.with_file_name("note-draft.json");
+                    match settings::load(&draft_path) {
+                        Ok(draft) => layout.pending_note = draft,
+                        Err(e) => layout.error = Some(format!("Could not recover note: {e}")),
+                    }
+                    layout.draft_path = Some(draft_path);
                     layout.file = Some(file);
                     return layout;
                 }
@@ -202,6 +213,9 @@ impl Layout {
             return;
         }
         let mut save = || -> std::io::Result<()> {
+            if self.stopping && !shared {
+                return Client::save_final_preferences(self);
+            }
             let mut client = Client::connect()?
                 .ok_or_else(|| std::io::Error::other("Fleetop is disconnected."))?;
             if shared {
@@ -230,6 +244,30 @@ impl Layout {
         }
     }
 
+    // A deliberate stop cannot wait for the editor to resolve a conflict.
+    // Keep the draft outside the shared document, including its original note.
+    pub fn protect_draft(&self) -> std::io::Result<()> {
+        let Some(draft) = &self.pending_note else {
+            return Ok(());
+        };
+        let path = self
+            .draft_path
+            .as_ref()
+            .ok_or(std::io::ErrorKind::NotFound)?;
+        let (mut file, _) = settings::SettingsFile::open::<Option<Draft>>(path)?;
+        file.save(draft)
+    }
+
+    pub fn discard_draft(&mut self) {
+        self.pending_note = None;
+        if let Some(path) = &self.draft_path
+            && let Err(e) = std::fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            self.error = Some(format!("Could not remove saved draft: {e}"));
+        }
+    }
+
     pub fn commit_note(&mut self, draft: Draft, updated: i64) {
         let Draft {
             alias,
@@ -239,7 +277,21 @@ impl Layout {
         if !self.note_changed(alias, text) {
             return;
         }
-        if self.note(alias) == original.as_ref() {
+        if self.stopping {
+            // The dashboard revision expired with its owner. Compare against disk
+            // under the same lock as other offline edits, never a stale layout.
+            if Client::edit(|_, settings| {
+                if settings.organization.note(alias) != original.as_ref() {
+                    return Err(std::io::Error::other("Note changed."));
+                }
+                settings.organization.set_note(alias, text, updated);
+                Ok(())
+            })
+            .is_ok()
+            {
+                return;
+            }
+        } else if self.note(alias) == original.as_ref() {
             self.commit(|layout| layout.set_note(alias, text, updated));
             if self.error.is_none() {
                 return;
@@ -353,6 +405,29 @@ args 42 1 {args}
         assert!(!saved.matches(job));
         layout.set_ignored("lab", &rule, false);
         assert!(layout.ignored("lab").is_empty());
+    }
+
+    #[test]
+    fn stop_preserves_a_conflict_until_the_editor_resolves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Layout::open(Some(dir.path().join("layout.json")));
+        let mut layout = open();
+        layout.set_note("train", "external", 1);
+        layout.save();
+        layout.commit_note(
+            Draft {
+                alias: "train".into(),
+                text: "mine".into(),
+                original: None,
+            },
+            2,
+        );
+        layout.protect_draft().unwrap();
+        let mut restored = open();
+        assert_eq!(restored.note("train").unwrap().text, "external");
+        assert_eq!(restored.pending_note.as_ref().unwrap().text, "mine");
+        restored.discard_draft();
+        assert!(open().pending_note.is_none());
     }
 
     #[test]

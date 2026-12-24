@@ -67,7 +67,7 @@ pub(super) fn page(view: WeakEntity<Fleetop>, updates: Entity<Updates>) -> Setti
                 .outline()
                 .icon(Icon::new(IconName::ExternalLink))
                 .label(label)
-                .on_click(move |_, _, cx| cx.open_url(url))
+                .on_click(move |_, _, cx| crate::ui::open_url(cx, url))
         })
     };
     let mut group = SettingGroup::new()

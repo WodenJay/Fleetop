@@ -105,11 +105,7 @@ impl Fleetop {
         let text = self.filter(cx).copy(selected, &self.layout);
         self.selection.copied = Some((text.is_some(), Instant::now()));
         if let Some(text) = text {
-            // The UI harness checks a file instead of overwriting the user's clipboard.
-            match crate::UI_SMOKE.get() {
-                Some(root) => std::fs::write(root.join("clipboard.txt"), text).unwrap(),
-                None => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-            }
+            super::copy(cx, text);
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FLASH).await;

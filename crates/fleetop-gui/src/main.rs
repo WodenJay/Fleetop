@@ -19,11 +19,15 @@ mod update;
 
 use gpui_kit::{AppContext, TaskExt};
 
-// Set only by the debug UI harness, before any background work starts.
+// Set only after the UI harness's working directory matches its isolated home.
 static UI_SMOKE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 #[cfg(target_os = "linux")]
 use fleetop_core::daemon::appimage;
+
+fn ci_smoke() -> bool {
+    cfg!(unix) && std::env::args_os().nth(2).is_some_and(|arg| arg == "--ci")
+}
 
 fn main() {
     fleetop_core::daemon::entry();
@@ -52,18 +56,16 @@ fn main() {
                 return;
             }
             #[cfg(not(debug_assertions))]
-            std::process::exit(2);
+            if !ci_smoke() {
+                std::process::exit(2);
+            }
             #[cfg(debug_assertions)]
             {
                 if std::env::args_os()
                     .nth(2)
                     .is_some_and(|arg| arg == "--stop")
                 {
-                    if let Some(client) =
-                        fleetop_core::daemon::Client::connect_isolated(&root).unwrap()
-                    {
-                        client.shutdown().unwrap();
-                    }
+                    fleetop_core::daemon::Client::stop().unwrap();
                     return;
                 }
                 if std::env::args_os()
@@ -89,8 +91,8 @@ fn main() {
                     }
                     return;
                 }
-                UI_SMOKE.set(root).unwrap();
             }
+            UI_SMOKE.set(root).unwrap();
         }
         Some("--version") => {
             println!("fleetop-gui {}", fleetop_core::VERSION);
@@ -177,6 +179,9 @@ fn main() {
                         return Err(err);
                     }
                 };
+                if let Some(root) = UI_SMOKE.get().filter(|_| ci_smoke()) {
+                    std::fs::write(root.join("window.ready"), b"")?;
+                }
                 if let Some(handoff) = handoff {
                     cx.background_spawn(async move {
                         handoff.window_opened(&update::history::path()).await;
@@ -188,7 +193,7 @@ fn main() {
                         .nth(2)
                         .is_some_and(|arg| arg == "--tray")
                 {
-                    activation::run(view, relaunches, cx).await;
+                    activation::run(view, shortcut, relaunches, cx).await;
                 }
                 anyhow::Ok(())
             })

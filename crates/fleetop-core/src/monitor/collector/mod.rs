@@ -30,6 +30,9 @@ fn assemble(extra_sources: &str) -> String {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+const JOB_PID: u32 = 12345;
+
+#[cfg(all(test, target_os = "linux"))]
 fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> Vec<Snapshot> {
     use super::stream;
     use futures_lite::future;
@@ -49,19 +52,49 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
     }
     // Both shell discovery and Python's shutil.which must see only fixture vendor tools.
     for name in [
-        "awk", "cat", "getconf", "grep", "od", "ps", "python3", "sh", "sleep", "timeout", "tr",
-        "users",
+        "awk", "cat", "grep", "od", "python3", "sh", "sleep", "timeout", "tr",
     ] {
         symlink(format!("/usr/bin/{name}"), dir.path().join(name)).unwrap();
     }
+    // Keep the sampler's process details separate from the TPU descriptor scan.
+    let metrics = dir.path().join("metrics");
+    let job = metrics.join(JOB_PID.to_string());
+    fs::create_dir_all(&job).unwrap();
+    fs::write(job.join("cmdline"), b"python\0train.py\0").unwrap();
+    fs::write(
+        job.join("stat"),
+        format!("{JOB_PID} (python) S {}987\n", "0 ".repeat(18)),
+    )
+    .unwrap();
+    for (name, body) in [
+        ("stat", "cpu 1 2 3 4 5 6 7 8\n"),
+        ("loadavg", "0.5 0.2 0.1\n"),
+        ("uptime", "5623.45 6622.3\n"),
+        ("meminfo", "MemTotal: 8192 kB\nMemAvailable: 3072 kB\n"),
+        ("utmp", "lee\n"),
+    ] {
+        fs::write(metrics.join(name), body).unwrap();
+    }
+    let script = script
+        .replace("/proc/", "metrics/")
+        .replace("/sys/", "sys/")
+        .replace("/var/run/utmp", "metrics/utmp")
+        .replace("Path('/proc')", "Path('proc')")
+        .replace("Path('/sys')", "Path('sys')");
     let output = Command::new("/bin/sh")
         .current_dir(dir.path())
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("TMPDIR", dir.path())
         .env("PATH", dir.path())
-        .env("JOB_PID", std::process::id().to_string())
+        .env("JOB_PID", JOB_PID.to_string())
         .args([
             "-c",
             &format!(
                 r#"export FRAME=1
+getconf() {{ echo 8; }}
+users() {{ cat "$1"; }}
+ps() {{ case ",$3," in *",$JOB_PID,"*) echo "$JOB_PID lee 25 60";; esac; }}
 sleep() {{ [ "$FRAME" -lt {count} ] || exit 0; FRAME=$((FRAME+1)); }}
 {script}"#
             ),
@@ -83,7 +116,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linux_collector_joins_a_real_process_and_host_metrics_in_one_frame() {
+    fn linux_collector_joins_fixture_process_and_host_metrics_in_one_frame() {
         let nvidia = r#"case "$1" in
     --query-gpu=index,name,*) echo '0, T4, 0, 512, 16384, Disabled'
         echo '1, A100, N/A, 0, 40960, Enabled' ;;
@@ -104,7 +137,6 @@ mod tests {
         if [ "$FRAME" = 2 ]; then exit 1; fi ;;
     *) exit 2 ;;
 esac"#;
-        let pid = std::process::id();
         let script = assemble(
             r#"
     collect amd <<'AMD'
@@ -123,11 +155,14 @@ ASCEND
         let mut frames = sample_tools(&script, &[("nvidia-smi", Some(nvidia))], 2).into_iter();
         let mut host = Snapshot::default();
         host.observe(frames.next().unwrap());
-        assert!(host.ram.used_mib.is_some() && host.uptime_secs.is_some());
+        assert_eq!(host.ram.used_mib, Some(5));
+        assert_eq!(host.uptime_secs, Some(5623));
+        assert_eq!(host.cores, Some(8));
+        assert_eq!(host.logged_in.as_ref().unwrap(), &["lee"]);
         assert_eq!(host.gpus[0].temperature_c, Some(71));
         let jobs = host.processes.as_ref().unwrap();
         assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].pid, pid);
+        assert_eq!(jobs[0].pid, JOB_PID);
         assert_eq!(host.vendor_errors, [Vendor::Ascend]);
         assert_eq!(host.gpus.len(), 3);
         assert!(host.gpus[1].idle());
@@ -135,7 +170,9 @@ ASCEND
         assert_eq!(jobs[0].devices.len(), 2);
         assert_eq!(jobs[0].devices[0].mib, Some(500));
         assert_eq!(jobs[0].memory_mib(), None);
-        assert!(jobs[0].user.is_some() && jobs[0].command.is_some());
+        assert_eq!(jobs[0].user.as_deref(), Some("lee"));
+        assert_eq!(jobs[0].start_ticks, Some(987));
+        assert_eq!(jobs[0].command_text(), Some("python train.py"));
         host.observe(frames.next().unwrap());
         assert_eq!(host.vendor_errors, [Vendor::Nvidia]);
         assert_eq!(host.gpus_in_use(), 2);

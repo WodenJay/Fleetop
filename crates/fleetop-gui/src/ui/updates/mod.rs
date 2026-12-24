@@ -138,11 +138,11 @@ impl Render for Updates {
             _ if !update::DISTRIBUTION => {
                 const INSTALL: &str = "cargo install fleetop-gui --locked --force";
                 lines.push(INSTALL.into());
-                actions.push(action.label("Copy command").on_click(|_, _, cx| {
-                    if crate::UI_SMOKE.get().is_none() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(INSTALL.into()));
-                    }
-                }));
+                actions.push(
+                    action
+                        .label("Copy command")
+                        .on_click(|_, _, cx| super::copy(cx, INSTALL.into())),
+                );
             }
             _ => {
                 actions.push(
@@ -150,11 +150,7 @@ impl Render for Updates {
                         .small()
                         .ghost()
                         .label("Download manually")
-                        .on_click(|_, _, cx| {
-                            if crate::UI_SMOKE.get().is_none() {
-                                cx.open_url(update::RELEASES)
-                            }
-                        }),
+                        .on_click(|_, _, cx| super::open_url(cx, update::RELEASES)),
                 );
                 actions.push(
                     action

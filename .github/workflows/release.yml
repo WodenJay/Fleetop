@@ -86,17 +86,7 @@ jobs:
       - name: Open AppImage and verify restart acknowledgment without FUSE
         if: runner.os == 'Linux'
         run: |
-          mkdir dist/.fleetop-ci
-          xvfb-run -a -s '-screen 0 1440x900x24' bash -euc '
-            FLEETOP_RESTART_DIR=.fleetop-ci dist/*.AppImage --appimage-extract-and-run &
-            app=$!
-            trap "kill $app" EXIT
-            timeout 45 xdotool search --sync --onlyvisible --limit 1 --name Fleetop
-            timeout 10 bash -c "until test -f dist/.fleetop-ci/ready; do sleep .1; done"
-            kill -0 "$app"
-          '
-          rm dist/.fleetop-ci/ready
-          rmdir dist/.fleetop-ci
+          xvfb-run -a -s '-screen 0 1440x900x24' bash scripts/desktop-smoke.sh dist/*.AppImage
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: package-${{ matrix.target }}

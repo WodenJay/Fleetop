@@ -178,6 +178,14 @@ impl Organization {
             .unwrap_or(name)
     }
 
+    pub(crate) fn current_group<'a>(&'a self, previous: &Self, name: &str) -> Option<&'a str> {
+        let id = previous.group_id(name);
+        self.groups
+            .iter()
+            .find(|g| g.id.as_deref().unwrap_or(&g.name) == id)
+            .map(|g| g.name.as_str())
+    }
+
     pub fn original_group(&self, alias: &str) -> &str {
         self.groups
             .iter()

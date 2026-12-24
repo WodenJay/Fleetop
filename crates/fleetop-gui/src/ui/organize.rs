@@ -1,4 +1,5 @@
 use crate::{app::Fleetop, settings::PINNED, ssh::terminal, ui::dp};
+use fleetop_core::daemon::AlertTarget;
 use gpui_kit::{
     component::{
         Icon, IconName, Sizable, WindowExt,
@@ -203,7 +204,7 @@ impl Change {
         match self {
             Self::Copy => match terminal::clipboard(alias) {
                 Ok(command) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(command));
+                    super::copy(cx, command);
                     window.push_notification(Notification::success("SSH command copied"), cx);
                 }
                 Err(e) => window.push_notification(Notification::error(e.to_string()), cx),
@@ -242,7 +243,7 @@ impl Change {
                 } else {
                     vec![alias.to_owned()]
                 };
-                custom_alert(targets, window, cx);
+                custom_alert(AlertTarget::Fixed(targets), window, cx);
             }
             Self::Alert(armed) => {
                 let result = fleetop_core::daemon::Client::connect().and_then(|client| {
@@ -301,7 +302,7 @@ impl Change {
     }
 }
 
-fn custom_alert(targets: Vec<String>, window: &mut Window, cx: &mut Context<Fleetop>) {
+pub(super) fn custom_alert(targets: AlertTarget, window: &mut Window, cx: &mut Context<Fleetop>) {
     use fleetop_core::{
         daemon::{Client, Condition},
         filter::{Filter, memory_mib, vendor},
@@ -322,10 +323,11 @@ fn custom_alert(targets: Vec<String>, window: &mut Window, cx: &mut Context<Flee
         )
     });
     window.open_alert_dialog(cx, move |dialog, _, _| {
-        let label = if targets.len() == 1 {
-            targets[0].clone()
-        } else {
-            format!("{} selected hosts", targets.len())
+        let label = match &targets {
+            AlertTarget::Fixed(aliases) if aliases.len() > 1 => {
+                format!("{} selected hosts", aliases.len())
+            }
+            _ => targets.label(),
         };
         let targets = targets.clone();
         let inputs = fields.clone();
@@ -465,7 +467,9 @@ fn prompt(action: Prompt, window: &mut Window, cx: &mut Context<Fleetop>) {
         ),
         Prompt::Remove(group) => (
             "Remove group?",
-            format!("Move all members of {group} to Hosts and keep their settings."),
+            format!(
+                "Move all members of {group} to Hosts, keep their settings and cancel alerts for this group."
+            ),
             String::new(),
             "Remove",
         ),
