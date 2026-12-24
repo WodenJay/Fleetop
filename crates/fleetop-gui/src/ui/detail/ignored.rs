@@ -38,6 +38,23 @@ pub(super) fn tabs(running: String, count: usize, ignored: bool, cx: &Context<Fl
         )
 }
 
+pub(super) fn toggle(shown: bool, cx: &Context<Fleetop>) -> Button {
+    Button::new("show-ignored")
+        .small()
+        .ghost()
+        .label(if shown {
+            "Hide ignored processes"
+        } else {
+            "Show ignored processes"
+        })
+        .on_click(cx.listener(move |app, _, _, cx| {
+            if let Some(detail) = app.overlays.detail_mut() {
+                detail.table.show_ignored = !shown;
+                cx.notify();
+            }
+        }))
+}
+
 pub(super) fn action(id: usize, rule: IgnoreRule, ignore: bool, cx: &Context<Fleetop>) -> Button {
     Button::new((if ignore { "ignore" } else { "unignore" }, id))
         .small()
@@ -79,6 +96,7 @@ pub(super) fn render(
         .text_color(rgb(p.muted))
         .text_size(dp(10.5))
         .font_weight(FontWeight::SEMIBOLD)
+        .child(cell(106.).child("RULE ID"))
         .child(cell(124.).child("USER"))
         .child(cell(128.).child("PROGRAM"))
         .child(cell(100.).child("STATUS"))
@@ -100,6 +118,7 @@ pub(super) fn render(
                 .border_t_1()
                 .border_color(rgb(p.line))
                 .text_size(dp(12.))
+                .child(cell(106.).font_family(MONO).child(rule.id.clone()))
                 .child(cell(124.).flex().child(user(&rule.user, host, users, p)))
                 .child(cell(128.).font_family(MONO).child(rule.program.clone()))
                 .child(cell(100.).text_color(rgb(color)).child(state))

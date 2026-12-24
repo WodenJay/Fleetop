@@ -37,8 +37,8 @@ impl Default for StatusOptions {
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Jobs {
     None,
-    Programs,
-    FullCommand,
+    List { all: bool, full_command: bool },
+    Rules { full_command: bool },
 }
 
 impl Jobs {
@@ -47,7 +47,7 @@ impl Jobs {
             return None;
         }
         // A failed vendor can hide another vendor's confirmed empty list.
-        let Some(processes) = &host.processes else {
+        if host.processes.is_none() {
             let complete_scope = host.gpus.iter().any(|g| g.processes_complete);
             let no_devices = host.gpus.is_empty()
                 && !host.inventory_failed()
@@ -56,20 +56,20 @@ impl Jobs {
                     .iter()
                     .any(|d| d.measurement == Measurement::Processes && d.code.is_failure());
             return (complete_scope || no_devices).then(Vec::new);
+        }
+        let Self::List { all, full_command } = self else {
+            return Some(Vec::new());
         };
         Some(
-            processes
-                .iter()
-                .map(|p| Job {
+            host.jobs(all)
+                .map(|(p, ignored)| Job {
+                    ignored: all.then_some(ignored),
                     pid: p.pid,
                     user: p.user.clone(),
                     cpu_percent: p.cpu_percent,
                     runtime_seconds: p.runtime_secs,
                     program: p.command.as_ref().and_then(|c| c.program.clone()),
-                    command: p
-                        .command_text()
-                        .filter(|_| self == Self::FullCommand)
-                        .map(str::to_owned),
+                    command: p.command_text().filter(|_| full_command).map(str::to_owned),
                     memory_mib: p.memory_mib(),
                     devices: p
                         .devices
@@ -87,7 +87,20 @@ impl Jobs {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct RuleRow {
+    pub alias: String,
+    pub id: String,
+    pub user: String,
+    pub program: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct Job {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored: Option<bool>,
     pub pid: u32,
     pub user: Option<String>,
     pub cpu_percent: Option<f32>,
@@ -131,6 +144,8 @@ pub struct Server {
     pub diagnostics: Vec<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jobs: Option<Vec<Job>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<RuleRow>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -173,6 +188,7 @@ impl Server {
             devices: vec![],
             diagnostics: vec![],
             jobs: None,
+            rules: vec![],
             error: None,
             retries_exhausted: false,
             retry_in_seconds: None,
@@ -298,8 +314,16 @@ impl Document {
             .map(serde_json::from_value)
             .transpose()?
             .unwrap_or_default();
-        let settings: Settings =
+        let mut settings: Settings =
             serde_json::from_value(serde_json::Value::Object(preferences.clone()))?;
+        // Legacy rules had no public ID. Preserve their initial number on the next save.
+        for rules in settings.ignored.values_mut() {
+            for (index, rule) in rules.iter_mut().enumerate() {
+                if rule.id.is_empty() {
+                    rule.id = format!("legacy-{}", index + 1);
+                }
+            }
+        }
         let shared = serde_json::to_value(&settings)?;
         preferences.retain(|key, _| shared.get(key).is_none());
         Ok(Self {
@@ -316,6 +340,10 @@ pub(super) enum Change {
         revision: u64,
         settings: Box<Settings>,
         preferences: Fields,
+    },
+    Ignore {
+        alias: String,
+        pid: u32,
     },
     Preferences(Fields),
     Alert {
@@ -370,6 +398,24 @@ pub struct Settings {
     #[serde(flatten)]
     pub organization: Organization,
     pub ignored: std::collections::HashMap<String, Vec<crate::model::IgnoreRule>>,
+}
+
+impl Settings {
+    pub(super) fn unignore(&mut self, alias: &str, id: &str) -> io::Result<()> {
+        let rules = self
+            .ignored
+            .get_mut(alias)
+            .ok_or_else(|| io::Error::other("Unknown rule ID."))?;
+        let index = rules
+            .iter()
+            .position(|rule| rule.id == id)
+            .ok_or_else(|| io::Error::other("Unknown rule ID."))?;
+        rules.remove(index);
+        if rules.is_empty() {
+            self.ignored.remove(alias);
+        }
+        Ok(())
+    }
 }
 
 pub(super) struct Live {
@@ -435,7 +481,43 @@ impl Live {
 
     fn change(&self, change: Change) -> io::Result<u64> {
         let mut r = self.readings.lock().unwrap();
+        let commit = |r: &mut Readings, settings: Settings, preferences| -> io::Result<()> {
+            let mut next = r.document.clone();
+            next.settings = settings;
+            next.cancel_hidden();
+            next.merge_preferences(preferences)?;
+            r.save(next)?;
+            for host in &mut r.hosts {
+                host.apply_rules(
+                    r.document
+                        .settings
+                        .ignored
+                        .get(&host.alias)
+                        .map_or(&[], Vec::as_slice),
+                );
+            }
+            r.settings_revision += 1;
+            r.reconcile(&self.aliases);
+            Ok(())
+        };
         match change {
+            Change::Ignore { alias, pid } => {
+                let (job, ignored) = r
+                    .hosts
+                    .iter()
+                    .find(|h| h.alias == alias && h.live())
+                    .and_then(|h| h.jobs(true).find(|(p, _)| p.pid == pid))
+                    .ok_or_else(|| io::Error::other("PID not found in a live sample."))?;
+                if ignored {
+                    return Ok(r.settings_revision);
+                }
+                let rule = crate::model::IgnoreRule::from_process(job).ok_or_else(|| {
+                    io::Error::other("Cannot establish the user and exact command for this PID.")
+                })?;
+                let mut settings = r.document.settings.clone();
+                settings.ignored.entry(alias).or_default().push(rule);
+                commit(&mut r, settings, Fields::new())?;
+            }
             Change::Preferences(preferences) => {
                 let mut next = r.document.clone();
                 next.merge_preferences(preferences)?;
@@ -470,25 +552,7 @@ impl Live {
                 if revision != r.settings_revision {
                     return Err(io::Error::other("Settings changed. Try your edit again."));
                 }
-                let mut next = r.document.clone();
-                next.settings = *settings;
-                next.cancel_hidden();
-                next.merge_preferences(preferences)?;
-                r.save(next)?;
-                let Readings {
-                    hosts, document, ..
-                } = &mut *r;
-                for host in hosts {
-                    host.apply_rules(
-                        document
-                            .settings
-                            .ignored
-                            .get(&host.alias)
-                            .map_or(&[], Vec::as_slice),
-                    );
-                }
-                r.settings_revision += 1;
-                r.reconcile(&self.aliases);
+                commit(&mut r, *settings, preferences)?;
             }
             Change::Lease { acquire, release } => {
                 for alias in release {
@@ -886,7 +950,42 @@ impl Readings {
             .map(|h| (h.alias.clone(), super::devices::DeviceData::new(h)))
             .collect();
         let servers = hosts
-            .map(|h| Server::status(h, now, current(h), timed_out, options.jobs))
+            .map(|h| {
+                let mut server = Server::status(h, now, current(h), timed_out, options.jobs);
+                if let Jobs::Rules { full_command } = options.jobs {
+                    use crate::model::ignored::{Status, status};
+                    for rule in self
+                        .document
+                        .settings
+                        .ignored
+                        .get(&h.alias)
+                        .into_iter()
+                        .flatten()
+                    {
+                        let observed = if current(h) {
+                            status(h, rule)
+                        } else {
+                            Status::Unknown
+                        };
+                        let (state, command) = match observed {
+                            Status::Running(text) => {
+                                ("running", full_command.then(|| text.to_owned()))
+                            }
+                            Status::NotRunning => ("not_running", None),
+                            Status::Unknown => ("unknown", None),
+                        };
+                        server.rules.push(RuleRow {
+                            alias: h.alias.clone(),
+                            id: rule.id.clone(),
+                            user: rule.user.clone(),
+                            program: rule.program.clone(),
+                            status: state.into(),
+                            command,
+                        });
+                    }
+                }
+                server
+            })
             .collect();
         (
             self.revision,
