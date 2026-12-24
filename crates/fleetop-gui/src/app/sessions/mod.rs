@@ -1,7 +1,7 @@
 use super::Fleetop;
 use crate::{
     model::Snapshot,
-    settings::{Layout, Section},
+    settings::{Layout, Section, report},
 };
 use fleetop_core::daemon::{Alert, Client};
 use gpui_kit::Context;
@@ -122,7 +122,7 @@ impl Fleetop {
                                     Ok(()) => cx.quit(),
                                     Err(e) => {
                                         app.layout.error =
-                                            Some(format!("Could not save note draft: {e}"));
+                                            Some(report("Could not save the draft. Copy your note before closing Fleetop.", e));
                                         cx.notify();
                                     }
                                 }
@@ -130,7 +130,7 @@ impl Fleetop {
                             }
                             Err(error) => {
                                 app.sessions.error =
-                                    Some(format!("Cannot connect to Fleetop: {error}"));
+                                    Some(report("Cannot connect to Fleetop. Restart Fleetop to resume monitoring.", error));
                                 app.sessions.sections.clear();
                             }
                         }
@@ -160,7 +160,10 @@ impl Fleetop {
                 .reconnect(aliases)
         });
         if let Err(error) = result {
-            self.sessions.error = Some(format!("Could not reconnect: {error}"));
+            self.sessions.error = Some(report(
+                "Could not reconnect. Check that Fleetop is running and try again.",
+                error,
+            ));
             cx.notify();
         }
     }

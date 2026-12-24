@@ -151,6 +151,18 @@ impl std::ops::DerefMut for Layout {
     }
 }
 
+pub(crate) fn report(message: &str, error: std::io::Error) -> String {
+    eprintln!("{message} {error}");
+    message.to_owned()
+}
+
+fn save_error(error: std::io::Error) -> String {
+    report(
+        "Could not save settings. Check write access and try again.",
+        error,
+    )
+}
+
 impl Layout {
     pub fn open(path: Option<PathBuf>) -> Self {
         match path {
@@ -159,7 +171,12 @@ impl Layout {
                     let draft_path = path.with_file_name("note-draft.json");
                     match settings::load(&draft_path) {
                         Ok(draft) => layout.pending_note = draft,
-                        Err(e) => layout.error = Some(format!("Could not recover note: {e}")),
+                        Err(e) => {
+                            layout.error = Some(report(
+                                "Could not recover the note. Check note-draft.json and restart Fleetop.",
+                                e,
+                            ))
+                        }
                     }
                     layout.draft_path = Some(draft_path);
                     layout.file = Some(file);
@@ -205,10 +222,7 @@ impl Layout {
             let Some(mut file) = self.file.take() else {
                 return;
             };
-            self.error = file
-                .save(self)
-                .err()
-                .map(|e| format!("Could not save settings: {e}"));
+            self.error = file.save(self).err().map(save_error);
             self.file = Some(file);
             return;
         }
@@ -228,9 +242,12 @@ impl Layout {
                 client.save_preferences(self)
             }
         };
-        self.error = save()
-            .err()
-            .map(|e| format!("Could not save settings: {e}"));
+        self.error = save().err().map(|e| {
+            report(
+                "Could not save settings. Check that Fleetop is running and try again.",
+                e,
+            )
+        });
     }
 
     pub fn commit(&mut self, edit: impl FnOnce(&mut Self)) {
@@ -264,7 +281,10 @@ impl Layout {
             && let Err(e) = std::fs::remove_file(path)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            self.error = Some(format!("Could not remove saved draft: {e}"));
+            self.error = Some(report(
+                "Could not remove the draft. Check write access to note-draft.json.",
+                e,
+            ));
         }
     }
 
@@ -529,18 +549,15 @@ args 42 1 {args}
 
     #[test]
     fn save_retries_after_a_temporary_write_error() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         let mut layout = Layout::open(Some(path.clone()));
         fs::create_dir(&path).unwrap();
         layout.rename("lab", "Training");
         layout.save();
-        assert!(
-            layout
-                .error
-                .as_deref()
-                .unwrap()
-                .contains("Could not save settings")
+        assert_eq!(
+            layout.error.as_deref(),
+            Some("Could not save settings. Check write access and try again.")
         );
         fs::remove_dir(&path).unwrap();
         layout.save();

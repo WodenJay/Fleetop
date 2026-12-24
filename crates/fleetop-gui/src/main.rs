@@ -14,6 +14,12 @@ mod settings;
 mod ssh;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+#[allow(dead_code)]
+mod support {
+    use fleetop_core::daemon::Client;
+    include!("../../fleetop-core/tests/support/mod.rs");
+}
 mod ui;
 mod update;
 
