@@ -50,8 +50,9 @@ impl Fleetop {
                     Outcome::Stay => {}
                     Outcome::Retry => app.install_update(request, cx),
                     Outcome::Restart => {
-                        app.finish_note(cx);
-                        cx.quit();
+                        if app.finish_note(cx) {
+                            cx.quit();
+                        }
                     }
                 }
             });

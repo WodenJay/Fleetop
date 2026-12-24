@@ -113,6 +113,9 @@ pub fn run(
         }
     }
     watch.validate(&mut errors);
+    if command == "ps" {
+        query.jobs = ps.jobs(&mut errors);
+    }
     if flags.share && options.json {
         errors.push(Error::input("Do not combine --share with --json."));
     }
@@ -132,9 +135,6 @@ pub fn run(
         };
         println!("{}", help.replace("{watch_help}", watch::HELP));
         return ExitCode::SUCCESS;
-    }
-    if command == "ps" {
-        query.jobs = ps.jobs();
     }
     let display = |status: &Status| {
         if command == "ps" {

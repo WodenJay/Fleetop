@@ -2,6 +2,62 @@ mod support;
 use support::Fleet;
 
 #[test]
+fn notes_follow_aliases_before_and_during_monitoring() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train twin", r#"{"hidden":["train","twin"],"names":{"train":"Lab"},"notes":{"train":{"text":"old","updated":123}}}"#);
+    let set = |text| fleet.json(&["note", "set", "train", text], 0)["data"].clone();
+    assert_eq!(set("old")["updated_at"], "1970-01-01T00:02:03Z");
+    let note = set("  first\nsecond  ");
+    assert_eq!(note["text"], "  first\nsecond  ");
+    assert_eq!(fleet.json(&["note", "get", "train"], 0)["data"], note);
+    let output = fleet.cli(&["note", "get", "train"]).output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains(note["updated_at"].as_str().unwrap()));
+    assert!(text.ends_with("  first\nsecond  \n"));
+    assert!(fleet.json(&["note", "get", "twin"], 0)["data"]["text"].is_null());
+    assert_eq!(
+        fleet.json(&["daemon", "status"], 0)["data"]["running"],
+        false
+    );
+    fleet.json(&["daemon", "start"], 0);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut feed = client.dashboard();
+    let before = feed.next_frame().unwrap();
+    let draft = before.settings.organization.note("train").unwrap();
+    assert_eq!(draft.text, "  first\nsecond  ");
+    set("external");
+    assert_eq!(
+        feed.next_frame()
+            .unwrap()
+            .settings
+            .organization
+            .note("train")
+            .unwrap()
+            .text,
+        "external"
+    );
+    assert!(set(" \n")["text"].is_null());
+    set("again");
+    assert!(fleet.json(&["note", "clear", "train"], 0)["data"]["updated_at"].is_null());
+    let good = set("committed");
+    let path = fleet.0.path().join("Fleetop/layout.json");
+    std::fs::write(&path, "{broken").unwrap();
+    let failed = fleet.json(&["note", "set", "train", "lost"], 1);
+    assert_eq!(failed["status"], "error");
+    assert_eq!(fleet.json(&["note", "get", "train"], 0)["data"], good);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "{broken");
+    assert_eq!(
+        fleet.json(&["note", "get", "Lab", "--bad"], 2)["errors"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn visibility_batches_are_atomic_before_monitoring_and_shared_with_the_dashboard() {
     let fleet = Fleet::new();
     fleet.configure("Host train eval", r#"{"names":{"train":"Lab"},"pins":["train"],"notes":{"train":{"text":"keep","updated":1}}}"#);

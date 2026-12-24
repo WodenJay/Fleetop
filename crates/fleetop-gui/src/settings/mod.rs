@@ -135,7 +135,7 @@ pub struct Layout {
     #[serde(skip)]
     pub error: Option<String>,
     #[serde(skip)]
-    drafts: HashMap<String, String>,
+    pub pending_note: Option<Draft>,
     pub theme: Appearance,
     pub alert_sound: AlertSound,
     pub close: CloseAction,
@@ -145,6 +145,7 @@ pub struct Layout {
     pub shortcut_mode: ShortcutMode,
     pub scale: Scale,
     pub mode: Mode,
+    pub users_view: bool,
     window_sizes: HashMap<Mode, Size<Pixels>>,
     window_origin: Option<Point<Pixels>>,
     pub tile: bool,
@@ -155,6 +156,12 @@ pub struct Layout {
     organization: Organization,
     collapsed: HashSet<String>,
     ignored: HashMap<String, Vec<IgnoreRule>>,
+}
+
+pub struct Draft {
+    pub alias: String,
+    pub text: String,
+    pub original: Option<settings::Note>,
 }
 
 impl std::ops::Deref for Layout {
@@ -254,19 +261,22 @@ impl Layout {
         }
     }
 
-    pub fn note_input(&mut self, alias: &str) -> Option<String> {
-        self.drafts
-            .remove(alias)
-            .or_else(|| self.note(alias).map(|n| n.text.clone()))
-    }
-
-    pub fn commit_note(&mut self, alias: &str, text: &str, updated: i64) {
-        self.commit(|layout| layout.set_note(alias, text, updated));
-        if self.error.is_some() {
-            self.drafts.insert(alias.into(), text.into());
-        } else {
-            self.drafts.remove(alias);
+    pub fn commit_note(&mut self, draft: Draft, updated: i64) {
+        let Draft {
+            alias,
+            text,
+            original,
+        } = &draft;
+        if !self.note_changed(alias, text) {
+            return;
         }
+        if self.note(alias) == original.as_ref() {
+            self.commit(|layout| layout.set_note(alias, text, updated));
+            if self.error.is_none() {
+                return;
+            }
+        }
+        self.pending_note = Some(draft);
     }
 
     pub fn toggle(&mut self, group: &str) {
@@ -312,6 +322,16 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::model::Snapshot;
+
+    #[test]
+    fn fresh_dashboard_defaults_to_servers_and_remembers_users() {
+        let mut layout: Layout = serde_json::from_str("{}").unwrap();
+        assert!(!layout.users_view);
+        layout.users_view = true;
+        let restored: Layout =
+            serde_json::from_value(serde_json::to_value(layout).unwrap()).unwrap();
+        assert!(restored.users_view);
+    }
 
     fn process_with_args(args: &str) -> crate::model::Process {
         let host = crate::monitor::sample_frame(
@@ -372,7 +392,11 @@ args 42 1 {args}
             mode: Mode::Overview,
             ..Default::default()
         };
-        layout.drafts.insert("train".into(), "draft".into());
+        let draft = Draft {
+            alias: "train".into(),
+            text: "draft".into(),
+            original: None,
+        };
         let mut settings = fleetop_core::daemon::Settings::default();
         settings.organization.rename("train", "Training");
         settings.organization.set_note("train", "external", 1);
@@ -381,7 +405,9 @@ args 42 1 {args}
         assert_eq!(layout.mode, Mode::Overview);
         assert_eq!(layout.display_name("train"), "Training");
         assert_eq!(layout.note("train").unwrap().text, "external");
-        assert_eq!(layout.note_input("train").unwrap(), "draft");
+        layout.commit_note(draft, 3);
+        assert_eq!(layout.pending_note.unwrap().text, "draft");
+        assert_eq!(layout.organization.note("train").unwrap().text, "external");
     }
 
     #[test]
@@ -444,9 +470,16 @@ args 42 1 {args}
         });
         assert!(layout.error.is_some());
         assert!(layout.hidden.contains("private"));
-        layout.commit_note("private", "pending", 100);
+        layout.commit_note(
+            Draft {
+                alias: "private".into(),
+                text: "pending".into(),
+                original: None,
+            },
+            100,
+        );
         assert!(layout.note("private").is_none());
-        assert_eq!(layout.note_input("private").as_deref(), Some("pending"));
+        assert_eq!(layout.pending_note.unwrap().text, "pending");
         assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
     }
 

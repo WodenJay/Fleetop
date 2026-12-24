@@ -1,5 +1,6 @@
 use super::{dot, dp, palette, row};
-use crate::app::Fleetop;
+use crate::{app::Fleetop, settings::Draft};
+use fleetop_core::settings::Note;
 use gpui_kit::{
     component::{
         Icon, Sizable, ThemeStyled,
@@ -17,16 +18,22 @@ use time::{OffsetDateTime, UtcOffset};
 pub(super) struct Editor {
     pub(super) alias: String,
     input: Entity<TextareaState>,
+    original: Option<Note>,
 }
 
 impl Fleetop {
     pub(super) fn edit_note(&mut self, alias: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.finish_note(cx) {
+            return;
+        }
+        let original = self.layout.note(alias).cloned();
         let input = cx.new(|cx| {
             let mut state = TextareaState::new(window, cx)
                 .auto_grow(3, 9)
                 .submit_on_enter(true)
                 .placeholder("What's running here?");
-            if let Some(text) = self.layout.note_input(alias) {
+            if let Some(note) = &original {
+                let text = note.text.clone();
                 let end = text.len();
                 state = state.default_value(text);
                 state.set_selected_range(end..end, cx);
@@ -48,32 +55,141 @@ impl Fleetop {
         self.overlays.edit(Editor {
             alias: alias.into(),
             input,
+            original,
         });
         cx.notify();
     }
 
-    pub(crate) fn finish_note(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn finish_note(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(editor) = self.overlays.take_editor() {
             self.save_draft(editor, cx);
             cx.notify();
         }
+        self.layout.pending_note.is_none()
     }
 
     pub(super) fn save_draft(&mut self, editor: Editor, cx: &mut Context<Self>) {
-        let text = editor.input.read(cx).value();
-        self.save_note(&editor.alias, &text, cx);
+        let text = editor.input.read(cx).value().to_string();
+        self.save_note(
+            Draft {
+                alias: editor.alias,
+                text,
+                original: editor.original,
+            },
+            cx,
+        );
     }
 
-    pub(super) fn save_note(&mut self, alias: &str, text: &str, cx: &mut Context<Self>) {
-        if !self.layout.note_changed(alias, text) {
+    pub(super) fn clear_note(&mut self, alias: &str, cx: &mut Context<Self>) {
+        if self.layout.pending_note.is_some() {
             return;
         }
+        let original = match self.overlays.take_editor() {
+            Some(editor) if editor.alias == alias => editor.original,
+            Some(editor) => {
+                self.save_draft(editor, cx);
+                return;
+            }
+            None => self.layout.note(alias).cloned(),
+        };
+        self.save_note(
+            Draft {
+                alias: alias.into(),
+                text: String::new(),
+                original,
+            },
+            cx,
+        );
+    }
+
+    fn save_note(&mut self, draft: Draft, cx: &mut Context<Self>) {
+        let alias = draft.alias.clone();
+        let changed = self.layout.note_changed(&alias, &draft.text);
         self.layout
-            .commit_note(alias, text, OffsetDateTime::now_utc().unix_timestamp());
-        if self.layout.error.is_none() {
-            self.motion.note_saved = Some((alias.into(), Instant::now()));
+            .commit_note(draft, OffsetDateTime::now_utc().unix_timestamp());
+        if changed && self.layout.pending_note.is_none() {
+            self.motion.note_saved = Some((alias, Instant::now()));
         }
         cx.notify();
+    }
+
+    pub(super) fn pending_note(&self, cx: &Context<Self>) -> Option<Div> {
+        let draft = self.layout.pending_note.as_ref()?;
+        let latest = self.layout.note(&draft.alias).cloned();
+        let conflict = latest != draft.original;
+        let p = palette(cx);
+        let preview = |id, text: &str| {
+            div()
+                .id(id)
+                .max_h(dp(110.))
+                .overflow_y_scroll()
+                .p(dp(8.))
+                .rounded(dp(6.))
+                .bg(rgb(p.bg))
+                .child(if text.trim().is_empty() {
+                    "(No note)".to_owned()
+                } else {
+                    text.to_owned()
+                })
+        };
+        let title = if conflict {
+            "Note changed elsewhere"
+        } else {
+            "Could not save note"
+        };
+        let panel = div()
+            .popover_style(cx)
+            .w(dp(360.))
+            .p(dp(16.))
+            .flex()
+            .flex_col()
+            .gap(dp(10.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{title} · {}", draft.alias)),
+            )
+            .child("Your draft")
+            .child(preview("draft", &draft.text))
+            .child("Latest note")
+            .child(preview("latest", latest.as_ref().map_or("", |n| &n.text)))
+            .child(
+                row()
+                    .justify_end()
+                    .gap(dp(8.))
+                    .child(
+                        Button::new("accept-note")
+                            .small()
+                            .label("Use latest")
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.layout.pending_note = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("retry-note")
+                            .small()
+                            .primary()
+                            .label(if conflict { "Keep draft" } else { "Retry" })
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(mut draft) = app.layout.pending_note.take() {
+                                    draft.original = latest.clone();
+                                    app.save_note(draft, cx);
+                                }
+                            })),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(p.bg).opacity(0.6))
+                .child(panel),
+        )
     }
 
     pub(super) fn note_glow(&self) -> Option<(&str, f32)> {
@@ -283,8 +399,7 @@ pub(super) fn button(
                                 .xsmall()
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     cx.stop_propagation();
-                                    app.overlays.take_editor();
-                                    app.save_note(&host, "", cx);
+                                    app.clear_note(&host, cx);
                                 })),
                         )
                     }),

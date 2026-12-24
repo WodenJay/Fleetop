@@ -1,5 +1,7 @@
 mod chart;
 mod dashboard;
+mod users;
+pub(crate) use users::Users;
 mod detail;
 mod filter;
 mod metrics;
@@ -337,5 +339,6 @@ impl Render for Fleetop {
                     })),
             )
             .child(self.drag_layer(width, cx))
+            .children(self.pending_note(cx))
     }
 }

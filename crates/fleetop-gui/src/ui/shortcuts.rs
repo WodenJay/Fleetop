@@ -92,7 +92,7 @@ impl Fleetop {
         KeyState {
             dialog: window.has_active_dialog(cx),
             recording: self.settings.as_ref().is_some_and(SettingsPanel::recording),
-            note: self.overlays.editing(),
+            note: self.overlays.editing() || self.layout.pending_note.is_some(),
             picker: self.picker_open(),
             settings: self.settings.is_some(),
             detail: self.overlays.detail().is_some(),
@@ -126,6 +126,7 @@ impl Fleetop {
                     Shortcut::Pass | Shortcut::Capture(_) => return,
                     Shortcut::CancelNote => {
                         app.overlays.take_editor();
+                        app.layout.pending_note = None;
                         cx.notify();
                     }
                     Shortcut::ClearSelection => {
