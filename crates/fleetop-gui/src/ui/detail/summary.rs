@@ -76,7 +76,7 @@ fn gpu_memory(host: &Snapshot, colors: &UserColors, p: Colors) -> Div {
             },
             p,
         ))
-        .child(value(metrics::memory_units(&sum, host.vendor_labels())))
+        .child(value(memory(&sum)))
         .child(
             track(6., p).when_some(sum.total_mib.filter(|t| *t > 0), |bar, total| {
                 bar.children(users.iter().map(|(name, mib)| {
@@ -90,7 +90,7 @@ fn gpu_memory(host: &Snapshot, colors: &UserColors, p: Colors) -> Div {
                 Some(
                     div()
                         .text_color(rgb(colors.color(name, &host.ssh_user, p)))
-                        .child(format!("{name} {}", gb(Some(mib), host.vendor_labels()))),
+                        .child(format!("{name} {}", metrics::allocation(Some(mib)))),
                 )
             }),
         ))

@@ -68,12 +68,7 @@ pub fn status<'a>(host: &'a Snapshot, rule: &IgnoreRule) -> Status<'a> {
     {
         return Status::Running(command);
     }
-    // A conditions query can fail even when the inventory and process list succeeded.
-    let missing_inventory = host
-        .vendor_errors
-        .iter()
-        .any(|vendor| !host.gpus.iter().any(|g| g.id.vendor == *vendor));
-    if missing_inventory
+    if host.inventory_failed()
         || host.gpus.iter().any(|g| !g.processes_complete)
         || jobs.iter().any(|job| rule.could_match(job))
     {

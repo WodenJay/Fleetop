@@ -25,7 +25,7 @@ impl ProcessRow for Process {
                     d.index.clone()
                 };
                 if expanded {
-                    format!("{name}: {}", gb(d.mib, qualified))
+                    format!("{name}: {}", metrics::allocation(d.mib))
                 } else {
                     name
                 }
@@ -118,13 +118,37 @@ const COLUMNS: [(Column, &str, f32); 7] = [
     (Column::Command, "COMMAND", 0.),
 ];
 
+fn unavailable(host: &Snapshot) -> String {
+    let reasons = host
+        .diagnostics
+        .iter()
+        .filter(|d| d.measurement == crate::model::Measurement::Processes)
+        .map(|d| d.message())
+        .collect::<Vec<_>>();
+    if !reasons.is_empty() {
+        reasons.join(" · ")
+    } else if host.vendor_labels() {
+        "Device process data unavailable.".into()
+    } else {
+        "GPU process data unavailable.".into()
+    }
+}
+
 fn process_count(host: &Snapshot, count: usize) -> String {
-    let partial: BTreeSet<_> = host
+    let mut partial: BTreeSet<_> = host
         .gpus
         .iter()
         .filter(|g| !g.processes_complete)
         .map(|g| g.id.vendor)
         .collect();
+    partial.extend(
+        host.diagnostics
+            .iter()
+            .filter(|d| {
+                d.measurement == crate::model::Measurement::Inventory && d.code.is_failure()
+            })
+            .map(|d| d.vendor),
+    );
     if partial.is_empty() {
         return format!("{count} running");
     }
@@ -178,17 +202,11 @@ impl Table {
             }
         }
         let Some(jobs) = host.processes.as_deref() else {
-            return div()
-                .child(title)
-                .child(
-                    panel(colors)
-                        .text_color(rgb(colors.muted))
-                        .child(if qualified {
-                            "Device process data unavailable."
-                        } else {
-                            "GPU process data unavailable."
-                        }),
-                );
+            return div().child(title).child(
+                panel(colors)
+                    .text_color(rgb(colors.muted))
+                    .child(unavailable(host)),
+            );
         };
         if rules.is_empty() {
             title = title.child(process_count(host, jobs.len()));
@@ -291,7 +309,7 @@ fn process(
                 .child(p.pid.to_string()),
         )
         .child(cell(2).child(devices))
-        .child(cell(3).child(gb(p.memory_mib(), qualified)))
+        .child(cell(3).child(metrics::allocation(p.memory_mib())))
         .child(
             cell(4).child(
                 p.cpu_percent
@@ -345,6 +363,38 @@ fn process(
 #[cfg(test)]
 mod tests {
     use super::{Column, Process, ProcessRow, Table};
+
+    #[test]
+    fn incomplete_visibility_explains_an_unavailable_list() {
+        let host = crate::monitor::sample_frame(b"@fleetop:gpu\n@fleetop:source amd\n0,MI250,0,0,65536\n@fleetop:gpu-status 0\n@fleetop:process\n@fleetop:end\n");
+        assert_eq!(
+            super::unavailable(&host),
+            "AMD 0 processes: limited visibility"
+        );
+    }
+
+    #[test]
+    fn single_vendor_uses_binary_units_even_for_small_allocations() {
+        let host = crate::monitor::sample_frame(
+            b"@fleetop:gpu
+0,H100,0,80,81920
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 42 80
+gpu 0
+@fleetop:system
+MemTotal: 16777216 kB
+MemAvailable: 8388608 kB
+@fleetop:end\n",
+        );
+        let job = &host.processes.as_ref().unwrap()[0];
+        assert_eq!(job.device_labels(&host, true), ["GPU 0: 80 MiB"]);
+        assert_eq!(super::metrics::memory(&host.ram), "8/16 GiB");
+        assert_eq!(
+            super::metrics::memory(&host.gpus[0].memory),
+            "80 MiB/80 GiB"
+        );
+    }
 
     #[test]
     fn shared_job_lists_each_vendor_and_only_reported_memory() {

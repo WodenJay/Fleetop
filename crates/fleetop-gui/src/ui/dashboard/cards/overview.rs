@@ -3,7 +3,7 @@ use crate::{
     model::{Occupancy, Snapshot},
     ui::{
         Colors, MONO, dp,
-        metrics::{memory_units, percent},
+        metrics::{memory, percent},
         motion::GpuDisplay,
         organize, palette, row, status, status_dot,
     },
@@ -60,7 +60,7 @@ fn reading(view: &GpuDisplay) -> String {
     });
     let qualified = view.host.vendor_labels();
     let usage = percent(gpu.utilization);
-    let memory = memory_units(&gpu.memory, qualified);
+    let memory = memory(&gpu.memory);
     if qualified {
         let vendor = gpu.id.vendor;
         format!(

@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
-    model::{Snapshot, Vendor},
+    model::{Cause, Snapshot, Vendor},
     ui::{
-        metrics::{memory_units, percent},
+        metrics::{memory, percent},
         motion::{GpuDisplay, Motion},
     },
 };
@@ -81,6 +81,17 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
         None if vendor == Vendor::Ascend => format!("{w} W"),
         None => format!("{w:.0} W"),
     });
+    let unsupported = host
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            d.vendor == vendor
+                && d.index.as_ref() == Some(&gpu.index)
+                && d.code == Cause::Unsupported
+        })
+        .map(|d| d.measurement.label())
+        .collect::<Vec<_>>()
+        .join(", ");
     let readings = [
         (
             if vendor == Vendor::Tpu {
@@ -88,7 +99,7 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
             } else {
                 "MEMORY"
             },
-            Some(memory_units(&gpu.memory, qualified)),
+            Some(memory(&gpu.memory)),
         ),
         ("TEMP", gpu.temperature_c.map(|n| format!("{n}°C"))),
         (
@@ -126,6 +137,14 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
             )
         })
         .child(title)
+        .when(!unsupported.is_empty(), |panel| {
+            panel.child(
+                div()
+                    .text_size(dp(10.5))
+                    .text_color(rgb(p.muted))
+                    .child(format!("Unsupported: {unsupported}")),
+            )
+        })
         .child(div().h(dp(76.)).child(chart::chart(
             &view.observed.utilization_history,
             Some(&view.observed.memory_history),

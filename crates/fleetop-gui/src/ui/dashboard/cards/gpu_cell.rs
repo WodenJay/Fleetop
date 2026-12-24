@@ -1,7 +1,7 @@
 use gpui_kit::{prelude::*, *};
 
 use crate::ui::dp;
-use crate::ui::metrics::{memory_segment, memory_units, percent, segment, track};
+use crate::ui::metrics::{memory, memory_segment, percent, segment, track};
 use crate::{
     model::{Allocation, Occupancy},
     ui::{Colors, MONO, dot, motion::GpuDisplay, row},
@@ -192,7 +192,7 @@ fn readings(column: Div, view: &GpuDisplay<'_>, p: Colors, include_usage: bool) 
                 .line_height(dp(11.))
                 .text_color(rgb(p.secondary))
                 .whitespace_nowrap()
-                .child(memory_units(&gpu.memory, view.host.vendor_labels())),
+                .child(memory(&gpu.memory)),
         )
         .child(
             track(6., p).when_some(gpu.memory.total_mib.filter(|t| *t > 0), |bar, total| {

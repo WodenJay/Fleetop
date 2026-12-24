@@ -1,4 +1,6 @@
+mod diagnostic;
 mod history;
+pub use diagnostic::{Cause, Diagnostic, Measurement};
 pub mod ignored;
 pub use history::Sample;
 pub use ignored::IgnoreRule;
@@ -112,6 +114,7 @@ pub struct Snapshot {
     pub last_seen: Option<OffsetDateTime>,
     pub failure: Option<Failure>,
     pub vendor_errors: Vec<Vendor>,
+    pub diagnostics: Vec<Diagnostic>,
     pub alias: String,
     pub ssh_user: String,
     pub cpu_percent: Option<u8>,
@@ -203,7 +206,7 @@ pub struct Gpu {
 #[derive(Clone)]
 pub struct Allocation {
     pub user: String,
-    /// Sum of reported job memory, absent if no job reports a value.
+    /// Sum of reported job memory, absent for missing or contradictory evidence.
     pub mib: Option<u64>,
 }
 
@@ -236,6 +239,16 @@ impl Snapshot {
     pub(crate) fn refresh_allocations(&mut self) {
         let Some(jobs) = &self.processes else { return };
         for gpu in &mut self.gpus {
+            // Include anonymous and ignored jobs in the consistency check, never in attribution.
+            let reported = jobs
+                .iter()
+                .chain(&self.ignored_processes)
+                .flat_map(|job| &job.devices)
+                .filter(|d| d.id == gpu.id)
+                .filter_map(|d| d.mib)
+                .try_fold(0u64, u64::checked_add);
+            let consistent =
+                reported.is_some_and(|sum| gpu.memory.used_mib.is_none_or(|used| sum <= used));
             let mut users = BTreeMap::<String, Option<u64>>::new();
             gpu.has_jobs = false;
             for job in jobs {
@@ -243,8 +256,8 @@ impl Snapshot {
                     gpu.has_jobs = true;
                     if let Some(user) = &job.user {
                         let known = users.entry(user.clone()).or_default();
-                        if let Some(mib) = device.mib {
-                            *known = Some(known.unwrap_or_default().saturating_add(mib));
+                        if consistent && let Some(mib) = device.mib {
+                            *known = Some(known.unwrap_or_default() + mib);
                         }
                     }
                 }

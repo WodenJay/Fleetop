@@ -58,6 +58,101 @@ args 3 3 780061006200
 }
 
 #[test]
+fn restricted_job_list_on_one_device_does_not_hide_a_confirmed_free_sibling() {
+    let host = sample(
+        b"@fleetop:gpu
+0,T4,0,0,16384,Disabled,GPU-a
+1,T4,0,0,16384,Disabled,GPU-b
+@fleetop:gpu-status 0
+@fleetop:process
+gpu GPU-a
+query-failed denied GPU-b
+@fleetop:end\n",
+    );
+    assert_eq!(host.free_gpus(), 1);
+    assert_eq!(host.gpus[1].occupancy(), Occupancy::Unknown);
+    assert!(host.processes.is_none());
+    assert_eq!(
+        host.diagnostics[0].message(),
+        "NVIDIA 1 processes: permission denied"
+    );
+}
+
+#[test]
+fn anonymous_jobs_can_contradict_named_attribution_without_erasing_work() {
+    let host = sample(
+        b"@fleetop:gpu
+0,T4,0,80,16384
+1,T4,0,-,16384
+@fleetop:gpu-status 0
+@fleetop:process
+job 0 42 70
+job 0 43 40
+job 1 42 -
+ps 42 lee 0 12
+@fleetop:end\n",
+    );
+    assert_eq!(host.gpus_used_by_login(), 2);
+    assert_eq!(host.gpus[0].allocations[0].mib, None);
+    assert_eq!(host.gpus[1].allocations[0].mib, None);
+    assert_eq!(
+        host.gpus[0].memory_by_user().collect::<Vec<_>>(),
+        [(None, 80)]
+    );
+    assert!(host.gpus[1].memory_by_user().next().is_none());
+    assert_eq!(host.processes.unwrap()[0].devices[0].mib, Some(70));
+}
+
+#[test]
+fn mixed_measurements_keep_healthy_capacity_and_safe_reasons_until_recovery() {
+    let mut host = sample(
+        b"@fleetop:gpu
+0,T4,0,0,16384
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+@fleetop:conditions
+0,broken,0,70,[Not Supported],-,100
+@fleetop:source amd
+0,MI250,-,-,65536
+@fleetop:gpu-status 0
+@fleetop:process
+query-failed denied
+@fleetop:source ascend
+secret server details
+@fleetop:gpu-status 137
+@fleetop:source tpu
+@fleetop:gpu-status 127
+@fleetop:system
+cores 8
+@fleetop:end\n",
+    );
+    assert_eq!(host.cores, Some(8));
+    assert_eq!(host.gpus[0].power_w, Some(0.));
+    assert_eq!(totals([&host].into_iter()).nvidia().free, 1);
+    assert!(host.processes.is_none());
+    let messages = host
+        .diagnostics
+        .iter()
+        .map(|d| d.message())
+        .collect::<Vec<_>>();
+    for expected in [
+        "NVIDIA 0 temperature: invalid response",
+        "NVIDIA 0 fan: unsupported",
+        "AMD processes: permission denied",
+        "Ascend inventory: timed out",
+        "TPU inventory: tool absent",
+    ] {
+        assert!(messages.iter().any(|s| s == expected), "{messages:?}");
+    }
+    assert!(!messages.join(" ").contains("secret"));
+    host.observe(sample(b"@fleetop:gpu\n0,T4,0,0,16384\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\n@fleetop:end\n"));
+    assert!(host.diagnostics.is_empty());
+    assert_eq!(host.gpus.len(), 1);
+    assert!(host.processes.unwrap().is_empty());
+}
+
+#[test]
 fn partial_frame_preserves_healthy_devices_and_diagnostics() {
     let frame = b"@fleetop:gpu
 0,H100,-,0,81920
@@ -72,6 +167,11 @@ gpu 0
     assert_eq!(host.alias, "lab");
     assert_eq!(host.ssh_user, "lee");
     assert_eq!(host.vendor_errors, [Vendor::Amd]);
+    assert!(
+        host.processes.is_none(),
+        "missing inventory cannot prove no jobs"
+    );
+    assert_eq!(host.diagnostics[0].message(), "AMD inventory: query failed");
     assert_eq!(host.gpus[0].occupancy(), Occupancy::Free);
     assert_eq!(host.gpus[0].utilization, None);
     assert_eq!(host.gpus[0].memory.used_mib, Some(0));

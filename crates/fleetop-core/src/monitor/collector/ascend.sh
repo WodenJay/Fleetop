@@ -1,6 +1,9 @@
 if command -v npu-smi >/dev/null; then
         collect ascend <<'ASCEND'
-report=$(npu-smi info 2>&1) || exit 1
+report=$(npu-smi info 2>&1) || case "$report" in
+    *'Permission denied'*) exit 126 ;;
+    *) exit 1 ;;
+esac
 printf '%s\n' "$report" | awk -F '|' '
     function readings(row, labels,    i, n, fields) {
         gsub(/ *\/ */, "/", row)
@@ -13,6 +16,7 @@ printf '%s\n' "$report" | awk -F '|' '
         if (m[2] > 0 && m[1] <= m[2]) return m[1] "," m[2]
         return ""
     }
+    /Permission denied|Access restricted/ { denied = 1; partial = 1; next }
     /^[+| =-]*$/ { next }
     !/^ *\|.*\| *$/ { partial = 1; next }
     {
@@ -78,14 +82,16 @@ printf '%s\n' "$report" | awk -F '|' '
     }
     { partial = 1 }
     END {
-        if (!length(card)) exit 1
+        if (!length(card)) exit (denied ? 126 : 65)
         if (!jobs) print "@fleetop:process"
         for (n in count) if (empty[n] == reported[n]) partial = 1
-        if (partial || pending) print "query-failed"
+        if (partial || pending) print "query-failed", (denied ? "denied" : "malformed")
         else for (id in card) if (occupied[id] || empty[card[id]]) print "gpu", id
         print "@fleetop:conditions"
         for (id in card) print id "," temp[id] "," (card_power || count[card[id]] == 1 ? power[id] : "-")
     }
 '
 ASCEND
+    else
+        absent ascend
     fi

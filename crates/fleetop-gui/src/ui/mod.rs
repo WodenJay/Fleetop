@@ -103,13 +103,14 @@ fn status(host: &Snapshot, p: Colors) -> Option<Div> {
         );
     }
     if !host.vendor_errors.is_empty() {
-        let names = host
-            .vendor_errors
-            .iter()
-            .map(|v| v.label())
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Some(message.child(format!("{names} query failed")));
+        return Some(
+            message.children(
+                host.diagnostics
+                    .iter()
+                    .filter(|d| d.code.is_failure())
+                    .map(|d| div().child(d.message())),
+            ),
+        );
     }
     if !host.live() {
         return Some(message.child("Connecting…"));

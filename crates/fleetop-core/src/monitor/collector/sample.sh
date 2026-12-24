@@ -5,24 +5,34 @@ export LC_ALL=C
 # missing measurements. Under @fleetop:process emit job <local> <pid> <MiB|->
 # and gpu <local> only for complete visibility. Exit nonzero on query failure.
 
-# Bound the whole source, not each subquery. Even four stalled sources fit
-# inside the 15-second frame deadline. Never publish partial timeout output.
+absent() {
+    printf '@fleetop:source %s\n@fleetop:gpu-status 127\n' "$1"
+}
+
+# Even four stalled sources fit inside the 15-second frame deadline.
+# Only a section boundary commits the preceding query on timeout.
 collect() {
     printf '@fleetop:source %s\n' "$1"
-    if rows=$(timeout -s KILL 3 sh -s); then
-        # Keep remote diagnostics and invalid bytes out of the frame protocol.
-        printf '%s\n' "$rows" | tr -cd '\11\12\40-\176' | awk '
-            /^@fleetop:(process|conditions)$/ {
-                if (!done) print "@fleetop:gpu-status 0"
-                done = 1
-            }
-            /^@fleetop:/ && !/^@fleetop:(process|conditions)$/ { print "invalid"; next }
-            { print }
-            END { if (!done) print "@fleetop:gpu-status 0" }
-        '
-    else
-        printf '%s\n' '@fleetop:gpu-status 1'
-    fi
+    rows=$(timeout -s KILL 3 sh -s 2>/dev/null)
+    status=$?
+    case "$status" in
+        0) ;;
+        124|137)
+            section=$(printf '%s\n' "$rows" | awk '/^@fleetop:(process|conditions)$/ { section=$0 } END { print section }')
+            if [ -z "$section" ]; then printf '@fleetop:gpu-status %s\n' "$status"; return; fi
+            rows="${rows%"$section"*}$section
+query-failed timeout" ;;
+        *) printf '@fleetop:gpu-status %s\n' "$status"; return ;;
+    esac
+    printf '%s\n' "$rows" | tr -cd '\11\12\40-\176' | awk '
+        /^@fleetop:(process|conditions)$/ {
+            if (!done) print "@fleetop:gpu-status 0"
+            done = 1
+        }
+        /^@fleetop:/ && !/^@fleetop:(process|conditions)$/ { print "invalid"; next }
+        { print }
+        END { if (!done) print "@fleetop:gpu-status 0" }
+    '
 }
 
 processes() {
