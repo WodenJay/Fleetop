@@ -42,15 +42,20 @@ jobs:
       - name: Build the standalone terminal client
         shell: bash
         run: |
-          cargo build --locked -p fleetop-cli
+          cargo install --locked --debug --force --path crates/fleetop-cli --root target/cli
           dependencies=$(cargo tree --locked -p fleetop-cli --prefix none)
           if grep -E '^(gpui|fleetop-gui)' <<< "$dependencies"; then exit 1; fi
+          tag=v$(cargo metadata --locked --no-deps --format-version=1 | jq -er '.packages[] | select(.name == "fleetop-cli").version')
+          target=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')-$(uname -m)
+          if [[ $target == macos-arm64 ]]; then target=macos-aarch64; fi
+          archive=$(bash packaging/cli.sh "$tag" "$target" target/cli/bin)
+          FLEETOP_TEST_CLI="$GITHUB_WORKSPACE/$archive" cargo test --locked -p fleetop-cli --test package
       - name: Build the desktop and compare release versions
         shell: bash
         run: |
           cargo build --locked -p fleetop-gui
           version=$(cargo metadata --locked --no-deps --format-version=1 | jq -er '[.packages[].version] | unique | select(length == 1) | first')
-          [[ $(target/debug/fleetop --version) == "fleetop $version" ]]
+          [[ $(target/cli/bin/fleetop --version) == "fleetop $version" ]]
           [[ $(target/debug/fleetop-gui --version) == "fleetop-gui $version" ]]
       - run: cargo test --workspace --locked --all-targets --all-features
       - run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
