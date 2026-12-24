@@ -193,7 +193,7 @@ fn main() {
                         .nth(2)
                         .is_some_and(|arg| arg == "--tray")
                 {
-                    activation::run(view, relaunches, cx).await;
+                    activation::run(view, shortcut, relaunches, cx).await;
                 }
                 anyhow::Ok(())
             })

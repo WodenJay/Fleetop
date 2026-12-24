@@ -287,6 +287,18 @@ function Show-FromTray($action = '--show') {
     $request.Dispose()
     $start.Arguments = '--ui-smoke --tray'
 }
+function Start-ColdPeek {
+    Remove-Item "$root\gui.pid","$root\peek.shown" -ErrorAction Ignore
+    Show-FromTray '--press'
+    for ($i=0; $i -lt 100 -and !(Test-Path "$root\peek.shown"); $i++) { Start-Sleep -Milliseconds 50 }
+    Get-FixtureGui
+}
+function Edit-PeekNote([char]$letter) {
+    if ($Mode -eq 'overview') { Click 271 192 } else { Click 1115 213 }
+    Wait-Frames $window 450
+    Send-Input $window 0x102 ([int]$letter) 1
+    Wait-Frames $window 250
+}
 function Test-Interaction($process) {
     $window = $process.MainWindowHandle
     $dpi = [Shot]::GetDpiForWindow($window) / 96.0
@@ -451,7 +463,14 @@ function Test-Interaction($process) {
             return
         }
         'coldpeek' {
-            Assert-OneActivationRequest $window 'tray after Peek'
+            Assert-OneActivationRequest $window 'Keep peek after idle expiry'
+            Click 688 512
+            Wait-Frames $window 500
+            $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+            if ($saved.text -ne ($notes['lab-01'].text + 'XY')) { throw 'Failed to recover the draft' }
+            if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000)) { throw 'Main window retained after close' }
+            Write-Output "PASS: $Mode $Scenario"
+            return
         }
         'toggle' {
             Assert-OneActivationRequest $window 'cold Toggle'
@@ -889,20 +908,22 @@ if ($usesCli) {
 }
 if ($Scenario -eq 'background') { $start.EnvironmentVariables['FLEETOP_RESUME'] = '{"background":true}' }
 $notes = @{}
-if (!$Scenario -or $Scenario -in 'notes','stop') {
+if (!$Scenario -or $Scenario -in 'notes','coldpeek','stop') {
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $notes['lab-01'] = @{ text = "Reserved for evaluation`nCheck results before restarting."; updated = $now - 11520 }
     $notes['lab-03'] = @{ text = 'Training overnight'; updated = $now - 600 }
 }
 foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
     foreach ($scale in 'normal','large') {
-        @{
+        $layout = @{
             mode = $Mode.ToLowerInvariant(); theme = $theme; scale = $scale
             shortcut_mode = $(if ($Scenario -in 'tray','coldpeek','peek') { 'hold' } else { 'toggle' })
             groups = @(@{name='Training'; aliases=$aliases[0..7]}, @{name='Research'; aliases=$aliases[8..11]})
             hidden = @('lab-08'); names = @{'lab-03'='long-training-node-03'}
             notes = $notes; collapsed = @(if ($Scenario -eq 'draft') { 'Training','Research' })
-        } | ConvertTo-Json -Depth 5 | Set-Content "$root\Fleetop\layout.json" -Encoding ASCII
+        }
+        if ($Scenario -eq 'coldpeek') { $layout.window_sizes = @{$Mode = @{width=1100;height=800}} }
+        $layout | ConvertTo-Json -Depth 5 | Set-Content "$root\Fleetop\layout.json" -Encoding ASCII
         $p = [Diagnostics.Process]::Start($start)
         try {
             if ($Scenario -eq 'select') {
@@ -928,15 +949,13 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                     $p.Dispose()
                     $p = Get-FixtureGui
                     if ($Scenario -eq 'coldpeek') {
-                        Start-Sleep -Milliseconds 1200
+                        for ($i=0; $i -lt 100 -and !(Test-Path "$root\idle"); $i++) { Start-Sleep -Milliseconds 50 }
+                        Start-Sleep -Milliseconds 800
                         if ((Test-Path "$root\peek.shown") -or [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Early release flashed Peek' }
-                        $p.Kill()
-                        if (!$p.WaitForExit(5000)) { throw 'Fixture did not exit' }
+                        Set-Content "$root\clock" 60 -Encoding ASCII
+                        if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw 'Cancelled cold Peek left a resident GUI' }
                         $p.Dispose()
-                        Remove-Item "$root\gui.pid"
-                        Show-FromTray '--press'
-                        for ($i=0; $i -lt 50 -and !(Test-Path "$root\gui.pid"); $i++) { Start-Sleep -Milliseconds 100 }
-                        $p = Get-FixtureGui
+                        $p = Start-ColdPeek
                         for ($i=0; $i -lt 50; $i++) {
                             $peek = [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero)
                             if ($peek -ne [IntPtr]::Zero) { break }
@@ -944,11 +963,58 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                         }
                         if ($peek -eq [IntPtr]::Zero -or !(Test-Path "$root\peek.shown")) { throw 'Cold Peek missing' }
                         Wait-Frames $peek 850
-                        Save-Frame $peek "$root\screenshots\cold.png"
+                        $window = $peek
+                        $shots = "$root\screenshots"
+                        $dpi = [Shot]::GetDpiForWindow($peek) / 96.0
+                        Save-Frame $peek "$shots\cold.png"
+                        # The stage leaves a 105dp shadow margin and a 12dp gap above the content.
+                        Click 1025 36
+                        Wait-Frames $peek 400
+                        foreach ($ch in 'lab-01'.ToCharArray()) { Send-Input $peek 0x102 ([int]$ch) 1 }
+                        Capture searched
                         Show-FromTray '--release'
                         Wait-Frames $peek 650
                         if ([Shot]::IsWindowVisible($peek) -or (Test-Path "$root\activations.txt")) { throw 'Cold Peek remained visible or requested focus' }
-                        Show-FromTray
+                        Set-Content "$root\clock" 119 -Encoding ASCII
+                        Start-Sleep -Milliseconds 150
+                        Show-FromTray '--press'
+                        Wait-Frames $peek 850
+                        Set-Content "$root\clock" 120 -Encoding ASCII
+                        Capture warm
+                        if ($p.HasExited -or ![Shot]::IsWindowVisible($peek) -or (Get-Content "$root\gui.pid") -ne $p.Id) { throw 'Peek did not reuse the window and process' }
+                        if ((Changes cold searched 140 175 720 250) -lt 100 -or (Changes searched warm 140 175 720 250) -gt 50) { throw 'Warm Peek lost search' }
+                        Edit-PeekNote 'X'
+                        Capture editing
+                        Show-FromTray '--release'
+                        Wait-Frames $peek 650
+                        Set-Content "$root\clock" 179 -Encoding ASCII
+                        if ($p.WaitForExit(200)) { throw 'Repeat Peek did not reset expiry' }
+                        Set-Content "$root\clock" 180 -Encoding ASCII
+                        if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw 'Idle GUI did not exit' }
+                        $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+                        if ($saved.text -ne ($notes['lab-01'].text + 'X')) { throw 'Expiry lost the note draft' }
+                        $p.Dispose()
+                        $p = Start-ColdPeek
+                        Start-Sleep -Milliseconds 200
+                        $window = [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero)
+                        Capture fresh
+                        if ((Changes searched fresh 140 175 720 250) -lt 100) { throw 'New Peek retained search' }
+                        if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'GUI churn restarted monitoring' }
+                        Edit-PeekNote 'Y'
+                        $lock = [IO.File]::OpenRead("$root\Fleetop\layout.json")
+                        try {
+                            Show-FromTray '--release'
+                            Wait-Frames $window 650
+                            Set-Content "$root\clock" 240 -Encoding ASCII
+                            if ($p.WaitForExit(500)) { throw 'Expiry discarded an unsaved draft' }
+                        } finally { $lock.Dispose() }
+                        Show-FromTray '--press'
+                        Wait-Frames $window 850
+                        Capture retry
+                        Show-FromTray '--release'
+                        Show-FromTray '--press'
+                        Wait-Frames $window 650
+                        Set-Content "$root\clock" 300 -Encoding ASCII
                     }
                 } else {
                     $p.StandardInput.WriteLine('left-up')
