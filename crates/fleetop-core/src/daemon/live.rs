@@ -62,7 +62,7 @@ impl Jobs {
         // A failed vendor can hide another vendor's confirmed empty list.
         let mut scope = host.gpus.iter().filter(|g| selection.vendor(g.id.vendor));
         if !scope.clone().any(|g| g.processes_complete || g.has_jobs)
-            && (selection.evidence_failed() || (host.processes.is_none() && scope.next().is_some()))
+            && (selection.evidence_failed() || scope.next().is_some())
         {
             return None;
         }

@@ -178,13 +178,17 @@ fn hidden_rules_survive_restart_and_can_be_removed_offline() {
 #[test]
 fn requested_process_evidence_distinguishes_partial_empty_and_unavailable() {
     let fleet = Fleet::new();
-    fleet.configure("Host mixed empty denied limited", "{}");
+    fleet.configure("Host mixed empty denied limited incomplete", "{}");
     let gpu = "@fleetop:gpu\n0,T4,0,100,16000\n@fleetop:gpu-status 0\n@fleetop:process";
     let denied = "query-failed denied 0";
     fleet.frame("denied", &format!("{gpu}\n{denied}\n@fleetop:end"));
     fleet.frame("empty", &format!("{gpu}\ngpu 0\n@fleetop:end"));
     fleet.frame("limited", &format!("{gpu}\njob 0 4 80\n@fleetop:end"));
     fleet.frame("mixed", &format!("{gpu}\ngpu 0\njob 0 4 80\n@fleetop:source amd\n0,MI250X,0,300,64000,-,die-a\n@fleetop:gpu-status 0\n@fleetop:process\n{denied}\n@fleetop:end"));
+    fleet.frame("incomplete", &format!("{gpu}\ngpu 0\njob 0 4 80\n@fleetop:source amd\n0,MI250X,0,300,64000,-,die-a\n@fleetop:gpu-status 0\n@fleetop:process\n@fleetop:end"));
+    let scoped = fleet.json(&["ps", "incomplete", "--vendor", "amd"], 1);
+    assert!(scoped["data"]["jobs"].is_null());
+    assert_eq!(scoped["data"]["servers"][0]["processes"], "unavailable");
     let partial = fleet.json(&["ps", "mixed"], 3);
     assert_eq!(partial["errors"][0]["vendor"], "amd");
     assert_eq!(partial["data"]["jobs"][0]["memory_mib"], 80);
