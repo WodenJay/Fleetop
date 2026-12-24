@@ -58,7 +58,7 @@ pub(super) fn set(on: bool) -> io::Result<()> {
         return fs::remove_file(path);
     }
     let exe = env::current_exe()?;
-    let image = crate::appimage(&exe)?;
+    let image = super::super::appimage(&exe)?;
     let exe = image
         .as_ref()
         .unwrap_or(&exe)

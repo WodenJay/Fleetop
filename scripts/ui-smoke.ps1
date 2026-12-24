@@ -233,6 +233,13 @@ function Assert-OneActivationRequest($handle, $step) {
     }
     Remove-Item $log
 }
+function Show-FromTray {
+    $start.Arguments = '--ui-smoke --show'
+    $request = [Diagnostics.Process]::Start($start)
+    if (!$request.WaitForExit(5000) -or $request.ExitCode) { throw 'Tray show failed' }
+    $request.Dispose()
+    $start.Arguments = '--ui-smoke --tray'
+}
 function Test-Interaction($process) {
     $window = $process.MainWindowHandle
     $dpi = [Shot]::GetDpiForWindow($window) / 96.0
@@ -325,40 +332,29 @@ function Test-Interaction($process) {
             Assert-OneActivationRequest $window 'opening from the background'
         }
         'autostart' {
+            Assert-OneActivationRequest $window 'first tray click after login'
+            Show-FromTray
+            Wait-Frames $window 600
+            Assert-OneActivationRequest $window 'second tray click after login'
             Click 968 24
             Capture general
             Click 1058 216
             Capture enabled
-            $run = "HKCU:\Software\Fleetop-Smoke-$($process.Id)\Software\Microsoft\Windows\CurrentVersion\Run"
-            $command = Get-ItemPropertyValue $run Fleetop
-            if ($command -ne ('"' + $start.FileName + '" --autostart')) { throw "Unexpected startup command: $command" }
+            if ((Get-Content "$root\login" -Encoding UTF8) -ne ('"' + $start.FileName + '" --autostart')) { throw 'Wrong login command' }
             Click 1053 265
             Capture quit
-            if ((Get-ItemProperty $run).Fleetop) { throw 'Quit left automatic startup enabled' }
-            Click 980 265
-            Capture restored
-            if ((Get-ItemPropertyValue $run Fleetop) -ne $command) { throw 'Hide to tray did not restore automatic startup' }
-            # Task Manager keeps the command and records a separate veto.
-            $approved = "$(Split-Path $run)\Explorer\StartupApproved\Run"
-            New-Item $approved -Force | Out-Null
-            New-ItemProperty $approved Fleetop -PropertyType Binary -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) | Out-Null
-            Send-Input $window 0x006 0 0
-            Send-Input $window 0x006 1 0
+            if (!(Test-Path "$root\login")) { throw 'Close preference disabled login' }
+            Click 1058 216
             Capture disabled
-            if ((Changes restored disabled 1038 200 42 30) -lt 15) { throw 'Switch ignored Windows startup settings' }
-            Click 1053 265
-            Wait-Frames $window 300
-            if ((Get-ItemProperty $run).Fleetop) { throw 'Quit kept a disabled startup command' }
-            Click 980 265
-            Wait-Frames $window 300
-            if ((Get-ItemProperty $run).Fleetop -or (Get-ItemPropertyValue $approved Fleetop)[0] -ne 3) { throw 'Windows veto was lost' }
+            if (Test-Path "$root\login") { throw 'Cannot disable login independently' }
+            if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Duplicate monitoring' }
         }
         'tray' {
             Assert-OneActivationRequest $window 'startup'
             foreach ($step in 'close','click','close','relaunch') {
                 $visible = $step -notin 'close'
                 if ($step -eq 'close' -and !$process.CloseMainWindow()) { throw 'Close request failed' }
-                if ($step -eq 'click') { $process.StandardInput.WriteLine('left-up') }
+                if ($step -eq 'click') { Show-FromTray }
                 # A second launch must show the running instance, then exit.
                 if ($step -eq 'relaunch' -and !([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Relaunch did not exit' }
                 for ($i=0; $i -lt 50; $i++) {
@@ -375,7 +371,7 @@ function Test-Interaction($process) {
         }
         'peek' {
             Assert-OneActivationRequest $window 'startup'
-            foreach ($state in 'inactive','active','keep') {
+            foreach ($state in 'inactive','active','keep','tray') {
                 # Simulate activation only inside the fixture, never take desktop focus.
                 if ($state -eq 'active') { Send-Input $window 0x006 1 0 }
                 # Use tray messages so the fixture never grabs a global shortcut.
@@ -386,11 +382,11 @@ function Test-Interaction($process) {
                 Wait-Frames $peek 650
                 Save-Frame $peek "$shots\peek-$state.png"
                 if ([Shot]::IsWindowVisible($window)) { throw 'Main window still visible during Peek' }
-                $process.StandardInput.WriteLine('middle-up')
+                if ($state -eq 'tray') { Show-FromTray } else { $process.StandardInput.WriteLine('middle-up') }
                 if ($state -eq 'keep') { $process.StandardInput.WriteLine('middle-down') }
                 Wait-Frames $peek 650
                 if ([Shot]::IsWindowVisible($peek)) { throw 'Peek did not close' }
-                if ($state -ne 'keep') {
+                if ($state -notin 'keep','tray') {
                     if ([Shot]::OtherVisibleWindow($process.Id, $peek) -ne [IntPtr]::Zero) { throw 'Main window returned after Peek' }
                     $process.StandardInput.WriteLine('left-up')
                 }
@@ -609,7 +605,7 @@ function Test-Interaction($process) {
 $start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop-gui.exe", '--ui-smoke')
 $usesTray = $Scenario -in 'tray','background','autostart','peek','accelerators'
 if ($usesTray) { $start.Arguments += ' --tray' }
-if ($Scenario -eq 'autostart') { $start.Arguments += ' --autostart' }
+if ($Scenario -eq 'autostart') { $start.Arguments = '--autostart' }
 $start.UseShellExecute = $false
 $start.RedirectStandardInput = $usesTray
 $start.CreateNoWindow = $true
@@ -660,8 +656,11 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                 if (Test-Path "$root\activations.txt") { throw 'Background start requested focus' }
                 if ([Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Window visible after a background start' }
                 if ($Scenario -eq 'autostart') {
-                    $start.Arguments = '--ui-smoke --tray'
-                    if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Manual launch did not exit' }
+                    if ((Test-Path "$root\gui.pid") -or !(Test-Path "$root\lab-01.sessions")) { throw 'Expected monitoring without GUI' }
+                    Show-FromTray
+                    for ($i=0; $i -lt 50 -and !(Test-Path "$root\gui.pid"); $i++) { Start-Sleep -Milliseconds 100 }
+                    $p.Dispose()
+                    $p = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
                 } else {
                     $p.StandardInput.WriteLine('left-up')
                 }
@@ -678,9 +677,6 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
             Save-Window $p 440 "$root\screenshots\$theme-$scale-narrow.png"
         } finally {
             if (!$p.HasExited -and ($usesTray -or !$p.CloseMainWindow() -or !$p.WaitForExit(5000))) { $p.Kill() }
-            if ($Scenario -eq 'autostart') {
-                Remove-Item "HKCU:\Software\Fleetop-Smoke-$($p.Id)" -Recurse -ErrorAction Ignore
-            }
             $p.Dispose()
             $argsBeforeStop = $start.Arguments
             $start.Arguments = '--ui-smoke --stop'
