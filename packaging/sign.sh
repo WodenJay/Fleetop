@@ -17,7 +17,9 @@ if [[ $GITHUB_EVENT_NAME == push ]]; then
 fi
 cd dist
 files=(fleetop-"$1"-windows-x86_64.zip fleetop-"$1"-linux-{aarch64,x86_64}.AppImage
-       fleetop-"$1"-macos-{aarch64,x86_64}.{dmg,zip})
+       fleetop-"$1"-macos-{aarch64,x86_64}.{dmg,zip}
+       fleetop-cli-"$1"-windows-x86_64.zip
+       fleetop-cli-"$1"-{linux,macos}-{aarch64,x86_64}.tar.gz)
 [[ $(find . -mindepth 1 | wc -l) == ${#files[@]} ]]
 sha256sum "${files[@]}" > SHA256SUMS
 openssl pkeyutl -sign -rawin -inkey "$work/key" -in SHA256SUMS -out SHA256SUMS.sig

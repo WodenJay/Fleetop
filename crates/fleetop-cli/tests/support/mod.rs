@@ -5,9 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub struct Fleet(pub tempfile::TempDir);
+pub struct Fleet(pub tempfile::TempDir, pub std::path::PathBuf);
 
-fn command(program: &str) -> Command {
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -28,7 +28,10 @@ impl Drop for Fleet {
 
 impl Fleet {
     pub fn new() -> Self {
-        Self(tempfile::tempdir().unwrap())
+        Self(
+            tempfile::tempdir().unwrap(),
+            env!("CARGO_BIN_EXE_fleetop").into(),
+        )
     }
 
     pub fn configure(&self, config: &str, settings: &str) {
@@ -76,8 +79,9 @@ impl Fleet {
     }
 
     pub fn cli(&self, args: &[&str]) -> Command {
-        let mut cmd = command(env!("CARGO_BIN_EXE_fleetop"));
-        cmd.env("FLEETOP_HOME", self.0.path())
+        let mut cmd = command(&self.1);
+        cmd.current_dir(self.0.path())
+            .env("FLEETOP_HOME", self.0.path())
             .env("PATH", self.0.path())
             .args(args);
         cmd
