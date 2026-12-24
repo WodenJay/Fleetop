@@ -18,6 +18,14 @@ fn alert_survives_restart_and_fires_once_without_clients() {
         first.servers[0].last_sample_at,
         connect().status(&[]).unwrap().servers[0].last_sample_at
     );
+    {
+        let mut watcher = connect();
+        let mut query = fleetop_core::daemon::StatusOptions::default();
+        query.filter.search = Some("no-match".into());
+        let mut filtered = watcher.subscribe(vec![]).with_options(query);
+        assert!(filtered.next_status().unwrap().servers.is_empty());
+        assert!(filtered.refresh().unwrap().servers.is_empty());
+    }
     let pending = connect().dashboard().next_frame().unwrap().alerts.remove(0);
     assert!(pending.triggered.is_none());
     connect().shutdown().unwrap();

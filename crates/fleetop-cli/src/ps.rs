@@ -23,6 +23,7 @@ Arguments:
 
 Options:
 {watch_help}
+{filter_help}
   --group NAME      Select an original group; repeat for a union, no aliases
   --pinned          Restrict the selection to pinned servers
   --fresh           Wait for a sample completed after this request
@@ -31,7 +32,8 @@ Options:
   --all             Include and mark ignored jobs without changing counts
   --ignored         List rule IDs and current status instead of jobs;
                     incompatible with --all and --sort. Only running matches
-                    can show arguments with --full-command.
+                    can show arguments with --full-command. Vendor filters
+                    require a running match on that vendor.
   --sort FIELD      Ascending: user, pid, device (default), command
                     Descending: memory, cpu, runtime
   --full-command    Reveal available arguments, which may contain secrets

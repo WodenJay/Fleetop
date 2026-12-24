@@ -75,7 +75,10 @@ fn exact_rules_reclassify_all_instances_and_outlive_the_pid() {
     let counts = &status["data"]["summary"]["vendors"]["nvidia"];
     assert_eq!(counts["mine"], 0);
     assert_eq!(counts["free"], 1);
-    let rules = fleet.json(&["ps", "--ignored", "--wide"], 0);
+    let all = fleet.json(&["ps", "--all", "--search", "secret", "--mine"], 0);
+    assert_eq!(all["data"]["jobs"].as_array().unwrap().len(), 2);
+    assert!(!all.to_string().contains("secret"));
+    let rules = fleet.json(&["ps", "--ignored", "--wide", "--search", "SECRET"], 0);
     assert!(!rules.to_string().contains("secret"));
     let id = rules["data"]["rules"][0]["id"].as_str().unwrap();
     let unknown = fleet.json(
@@ -186,6 +189,11 @@ fn requested_process_evidence_distinguishes_partial_empty_and_unavailable() {
     assert_eq!(partial["errors"][0]["vendor"], "amd");
     assert_eq!(partial["data"]["jobs"][0]["memory_mib"], 80);
     assert_eq!(partial["data"]["servers"][0]["processes"], "partial");
+    fleet.json(&["ps", "mixed", "--vendor", "nvidia"], 0);
+    let denied_vendor = fleet.json(&["ps", "mixed", "--vendor", "amd"], 1);
+    assert!(denied_vendor["data"]["jobs"].is_null());
+    fleet.json(&["devices", "mixed", "--vendor", "nvidia"], 0);
+    fleet.json(&["free", "mixed", "--vendor", "nvidia"], 0);
     let failed = fleet.json(&["ps", "denied", "--require-match"], 1);
     assert_eq!(failed["errors"][0]["alias"], "denied");
     assert!(failed["data"]["jobs"].is_null());
@@ -233,6 +241,9 @@ args 1 777 2f62696e2f72756e0073656372657400
     assert!(!response.to_string().contains("secret"));
     let status = fleet.json(&["status", "--by-user"], 0).to_string();
     assert!(!status.contains("secret") && !status.contains("jobs"));
+    let searched = fleet.json(&["ps", "--search", "SeCrEt"], 0);
+    assert_eq!(searched["data"]["jobs"], json!([train]));
+    assert!(!searched.to_string().contains("secret"));
     let scoped = fleet.json(&["ps", "--group", "Lab", "--pinned"], 0);
     assert_eq!(scoped["data"]["jobs"], json!([train]));
     let devices = fleet.json(&["devices", "train"], 0).to_string();

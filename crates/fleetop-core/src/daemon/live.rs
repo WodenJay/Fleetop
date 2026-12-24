@@ -1,5 +1,6 @@
 use super::{Alert, Info, alerts};
 use crate::{
+    filter::{Filter, Selection},
     model::{Diagnostic, Measurement, Memory, Occupancy, Snapshot, Vendor},
     monitor,
     settings::{GroupScope, Organization, SettingsFile},
@@ -18,6 +19,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StatusOptions {
     pub scope: GroupScope,
+    pub filter: Filter,
+    pub device_rows: bool,
     pub fresh: bool,
     pub timeout: Duration,
     pub jobs: Jobs,
@@ -27,6 +30,8 @@ impl Default for StatusOptions {
     fn default() -> Self {
         Self {
             scope: GroupScope::default(),
+            filter: Filter::default(),
+            device_rows: false,
             fresh: false,
             timeout: Duration::from_secs(15),
             jobs: Jobs::None,
@@ -42,26 +47,23 @@ pub enum Jobs {
 }
 
 impl Jobs {
-    fn collect(self, host: &Snapshot) -> Option<Vec<Job>> {
+    fn collect(self, host: &Snapshot, selection: &Selection) -> Option<Vec<Job>> {
         if self == Self::None {
             return None;
         }
         // A failed vendor can hide another vendor's confirmed empty list.
-        if host.processes.is_none() {
-            let complete_scope = host.gpus.iter().any(|g| g.processes_complete);
-            let no_devices = host.gpus.is_empty()
-                && !host.inventory_failed()
-                && !host
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.measurement == Measurement::Processes && d.code.is_failure());
-            return (complete_scope || no_devices).then(Vec::new);
+        let mut scope = host.gpus.iter().filter(|g| selection.vendor(g.id.vendor));
+        if !scope.clone().any(|g| g.processes_complete || g.has_jobs)
+            && (selection.evidence_failed() || (host.processes.is_none() && scope.next().is_some()))
+        {
+            return None;
         }
         let Self::List { all, full_command } = self else {
             return Some(Vec::new());
         };
         Some(
             host.jobs(all)
+                .filter(|(p, _)| selection.process(p))
                 .map(|(p, ignored)| Job {
                     ignored: all.then_some(ignored),
                     pid: p.pid,
@@ -176,6 +178,8 @@ impl Server {
         eligible: bool,
         timed_out: bool,
         jobs: Jobs,
+        selection: &Selection,
+        devices: &[&crate::model::Gpu],
     ) -> Self {
         let mut row = Self {
             alias: host.alias.clone(),
@@ -205,10 +209,11 @@ impl Server {
             row.state = State::Online;
             row.cpu_percent = host.cpu_percent;
             row.memory = host.ram.clone();
-            row.jobs = jobs.collect(host);
+            row.jobs = jobs.collect(host, selection);
             row.diagnostics = host
                 .diagnostics
                 .iter()
+                .filter(|d| selection.vendor(d.vendor))
                 .filter(|d| {
                     if jobs != Jobs::None {
                         return matches!(
@@ -227,8 +232,7 @@ impl Server {
                 })
                 .cloned()
                 .collect();
-            row.devices = host
-                .gpus
+            row.devices = devices
                 .iter()
                 .map(|gpu| Device {
                     vendor: gpu.id.vendor,
@@ -926,67 +930,82 @@ impl Readings {
         requested: Option<OffsetDateTime>,
         timed_out: bool,
     ) -> (u64, Status) {
-        let hosts = self.selected(aliases, options);
         let now = OffsetDateTime::now_utc();
-        let current = |h: &Snapshot| eligible(h, now, requested);
         let mut summary = Totals::default();
         let mut groups = BTreeMap::<String, Totals>::new();
-        for host in hosts.clone() {
-            let group = self
-                .document
-                .settings
-                .organization
-                .original_group(&host.alias);
+        let settings = &self.document.settings;
+        let mut servers = Vec::new();
+        let mut device_data = BTreeMap::new();
+        let mut live = Vec::new();
+        for host in self.selected(aliases, options) {
+            let selection = options
+                .filter
+                .on(host, settings.organization.display_name(&host.alias));
+            let eligible = eligible(host, now, requested);
+            if eligible
+                && !options.device_rows
+                && options.jobs == Jobs::None
+                && !selection.server()
+                && !selection.evidence_failed()
+            {
+                continue;
+            }
+            let devices: Vec<_> = host
+                .gpus
+                .iter()
+                .filter(|gpu| !options.device_rows || selection.device(gpu))
+                .collect();
+            if eligible {
+                live.push(host);
+                device_data.insert(
+                    host.alias.clone(),
+                    super::devices::DeviceData::new(host, &devices, &selection),
+                );
+            }
+            let mut server = Server::status(
+                host,
+                now,
+                eligible,
+                timed_out,
+                options.jobs,
+                &selection,
+                &devices,
+            );
+            let group = settings.organization.original_group(&host.alias);
             let totals = groups.entry(group.to_owned()).or_default();
-            if host.failure.is_some() || current(host) {
+            if host.failure.is_some() || eligible {
                 summary.observe_at(host, now);
                 totals.observe_at(host, now);
             }
-        }
-        let users = crate::users::summarize(hosts.clone().filter(|h| current(h)));
-        let device_data = hosts
-            .clone()
-            .filter(|h| current(h))
-            .map(|h| (h.alias.clone(), super::devices::DeviceData::new(h)))
-            .collect();
-        let servers = hosts
-            .map(|h| {
-                let mut server = Server::status(h, now, current(h), timed_out, options.jobs);
-                if let Jobs::Rules { full_command } = options.jobs {
-                    use crate::model::ignored::{Status, status};
-                    for rule in self
-                        .document
-                        .settings
-                        .ignored
-                        .get(&h.alias)
-                        .into_iter()
-                        .flatten()
-                    {
-                        let observed = if current(h) {
-                            status(h, rule)
-                        } else {
-                            Status::Unknown
-                        };
-                        let (state, command) = match observed {
-                            Status::Running(text) => {
-                                ("running", full_command.then(|| text.to_owned()))
-                            }
-                            Status::NotRunning => ("not_running", None),
-                            Status::Unknown => ("unknown", None),
-                        };
-                        server.rules.push(RuleRow {
-                            alias: h.alias.clone(),
-                            id: rule.id.clone(),
-                            user: rule.user.clone(),
-                            program: rule.program.clone(),
-                            status: state.into(),
-                            command,
-                        });
+            if let Jobs::Rules { full_command } = options.jobs {
+                use crate::model::ignored::{Status, status};
+                for rule in settings.ignored.get(&host.alias).into_iter().flatten() {
+                    if !selection.rule(rule, eligible) {
+                        continue;
                     }
+                    let observed = if eligible {
+                        status(host, rule)
+                    } else {
+                        Status::Unknown
+                    };
+                    let (state, command) = match observed {
+                        Status::Running(text) => ("running", full_command.then(|| text.to_owned())),
+                        Status::NotRunning => ("not_running", None),
+                        Status::Unknown => ("unknown", None),
+                    };
+                    server.rules.push(RuleRow {
+                        alias: host.alias.clone(),
+                        id: rule.id.clone(),
+                        user: rule.user.clone(),
+                        program: rule.program.clone(),
+                        status: state.into(),
+                        command,
+                    });
                 }
-                server
-            })
-            .collect();
+            }
+            servers.push(server);
+        }
+        let users = crate::users::summarize(live.into_iter());
         (
             self.revision,
             Status {

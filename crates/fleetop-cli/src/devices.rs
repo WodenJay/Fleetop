@@ -19,6 +19,9 @@ Options:
   --group NAME      Select an original group. Repeat to combine groups.
                     Cannot be used with aliases.
   --pinned          Limit the selection to pinned servers
+{filter_help}
+  --model TEXT      Match part of the model only, ignoring case
+  --state STATE     Select free, taken or unknown devices
 {watch_help}
   --fresh           Wait for a completed sample after this request
   --timeout SEC     Maximum wait across servers, positive seconds (default: 15)
@@ -29,7 +32,7 @@ Options:
   --no-color        Disable terminal color (also set NO_COLOR)
   -h, --help        Show this guide
 
-Starts background monitoring for all unhidden servers. Reuses connected
+Matching devices keep all co-users. Starts background monitoring for all unhidden servers. Reuses connected
 samples up to 3 seconds old. Free requires complete process visibility, no
 non-ignored jobs and no positive utilization. Ignored jobs count toward measured
 memory but not user totals. A trailing + marks partial memory. An em dash
