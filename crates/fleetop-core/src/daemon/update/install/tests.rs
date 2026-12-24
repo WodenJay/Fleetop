@@ -78,7 +78,26 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
                 }
             }
             fs::remove_file(home.join(format!("{alias}-1024")))?;
-            let version = if reject { "0.0.0" } else { crate::VERSION };
+            // On an interactive Windows station, reject a version-correct GUI
+            // after resident readiness, not merely a mismatched resident.
+            #[cfg(windows)]
+            let reject_gui = reject && full && daemon::tray::desktop_available();
+            #[cfg(unix)]
+            let reject_gui = false;
+            #[cfg(windows)]
+            if reject_gui {
+                version_stub(home, "fleetop-gui.exe")?;
+                fs::copy(
+                    home.join("fleetop-gui.exe"),
+                    work.path().join("fleetop-gui.exe"),
+                )?;
+                set.check(work.path(), crate::VERSION)?;
+            }
+            let version = if reject && !reject_gui {
+                "0.0.0"
+            } else {
+                crate::VERSION
+            };
             let mut command = set.helper(work.path(), &set.resident(bin), version)?;
             let mut helper = Owned(
                 command
@@ -105,6 +124,9 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             let next = connect()?.info()?;
             assert_ne!(pid, next.pid);
             pid = next.pid;
+            if reject_gui {
+                set.verify(bin, crate::VERSION, true)?;
+            }
             if reject {
                 let status = connect()?.update(super::super::Action::Status)?;
                 assert!(status.error.unwrap().contains("restored"));
@@ -149,29 +171,36 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
 }
 
 #[cfg(windows)]
-#[test]
-fn version_only_gui_cannot_acknowledge_startup() -> Result<()> {
-    let fleet = Fleet::new();
-    let bin = fleet.0.path();
+fn version_stub(bin: &Path, name: &str) -> Result<()> {
     let source = bin.join("stub.rs");
     fs::write(
         &source,
         r#"#![windows_subsystem = "windows"]
-fn main() { println!("{} 1", std::env::current_exe().unwrap().file_stem().unwrap().to_str().unwrap()); }"#,
+fn main() { println!("{} {}", std::env::current_exe().unwrap().file_stem().unwrap().to_str().unwrap(), env!("STUB_VERSION")); }"#,
     )?;
     assert!(
         crate::support::command("rustc")
+            .env("STUB_VERSION", crate::VERSION)
             .arg(source)
             .arg("-o")
-            .arg(bin.join("fleetop.exe"))
+            .arg(bin.join(name))
             .status()?
             .success()
     );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn version_only_gui_cannot_acknowledge_startup() -> Result<()> {
+    let fleet = Fleet::new();
+    let bin = fleet.0.path();
+    version_stub(bin, "fleetop.exe")?;
     fs::copy(bin.join("fleetop.exe"), bin.join("fleetop-gui.exe"))?;
-    Installation::package(false).verify(bin, "1", true)?;
+    Installation::package(false).verify(bin, crate::VERSION, true)?;
     let full = Installation::package(true);
-    full.verify(bin, "1", false)?;
-    assert!(full.verify(bin, "1", true).is_err());
+    full.verify(bin, crate::VERSION, false)?;
+    assert!(full.verify(bin, crate::VERSION, true).is_err());
     Ok(())
 }
 
