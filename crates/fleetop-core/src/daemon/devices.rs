@@ -88,16 +88,26 @@ impl DeviceDetails {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct DeviceData {
+    qualified: bool,
     diagnostics: Vec<Diagnostic>,
     details: Vec<DeviceDetails>,
 }
 
 impl DeviceData {
-    pub(super) fn new(host: &Snapshot) -> Self {
+    pub(super) fn new(
+        host: &Snapshot,
+        devices: &[&Gpu],
+        selection: &crate::filter::Selection,
+    ) -> Self {
         Self {
-            diagnostics: host.diagnostics.clone(),
-            details: host
-                .gpus
+            qualified: host.vendor_labels(),
+            diagnostics: host
+                .diagnostics
+                .iter()
+                .filter(|d| selection.vendor(d.vendor))
+                .cloned()
+                .collect(),
+            details: devices
                 .iter()
                 .map(|gpu| DeviceDetails::new(host, gpu))
                 .collect(),
@@ -106,6 +116,10 @@ impl DeviceData {
 }
 
 impl Status {
+    pub(crate) fn vendor_labels(&self, alias: &str) -> bool {
+        self.device_data.get(alias).is_some_and(|d| d.qualified)
+    }
+
     pub fn device_diagnostics(&self, alias: &str) -> &[Diagnostic] {
         self.device_data
             .get(alias)

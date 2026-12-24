@@ -185,7 +185,8 @@ impl Client {
             edit(&aliases, &mut settings)?;
             return client.commit(revision, settings).map(drop);
         }
-        let (aliases, mut file, fields) = crate::inventory::open()?;
+        let (sources, mut file, fields) = crate::inventory::open()?;
+        let aliases = sources.aliases;
         let mut document = live::Document::open(fields)?;
         document
             .settings
@@ -505,6 +506,11 @@ impl Subscription<'_> {
     }
 
     fn read(&mut self, wait: bool) -> io::Result<Status> {
+        if self.after.is_none() && !self.options.scope.groups.is_empty() {
+            self.options
+                .scope
+                .bind(&self.client.settings()?.1.organization);
+        }
         self.client.frame(&mut self.after, |after| Request::Status {
             aliases: self.aliases.clone(),
             after,
@@ -540,10 +546,10 @@ fn serve() -> io::Result<Connection> {
     let guard = startup_lock()?;
     let mut listener = endpoint(home().as_deref())?.listen()?;
     drop(guard);
-    let (aliases, file, fields) = crate::inventory::open()?;
+    let (sources, file, fields) = crate::inventory::open()?;
     let document = live::Document::open(fields)?;
     let executor = async_executor::LocalExecutor::new();
-    let live = live::Live::start(aliases, file, document);
+    let live = live::Live::start(sources, file, document);
     let (changes, pending) = async_channel::unbounded();
     let resident = live.clone();
     let clients = Arc::new(AtomicUsize::new(0));
@@ -574,10 +580,10 @@ fn serve() -> io::Result<Connection> {
                     if leased == aliases {
                         return true;
                     }
-                    let release = std::mem::replace(&mut leased, aliases.to_vec());
+                    leased = aliases.to_vec();
                     change(live::Change::Lease {
-                        acquire: leased.clone(),
-                        release,
+                        client: thread::current().id(),
+                        aliases: leased.clone(),
                     })
                     .is_some()
                 };
@@ -586,7 +592,6 @@ fn serve() -> io::Result<Connection> {
                         Request::Info => {
                             send(&mut conn, live.info(clients.load(Ordering::Relaxed)))
                         }
-                        Request::Inventory => send(&mut conn, live.inventory()),
                         Request::Alerts => send(&mut conn, live.alerts()),
                         Request::EditAlert(edit) => send(
                             &mut conn,
@@ -594,6 +599,12 @@ fn serve() -> io::Result<Connection> {
                                 (e.kind() == io::ErrorKind::InvalidInput, e.to_string())
                             }),
                         ),
+                        Request::Inventory => {
+                            if change(live::Change::Discover).is_none() {
+                                break;
+                            }
+                            send(&mut conn, live.inventory())
+                        }
                         Request::Status {
                             aliases,
                             after,
@@ -602,6 +613,9 @@ fn serve() -> io::Result<Connection> {
                         } => {
                             if after.is_none() {
                                 requested = options.fresh.then(time::OffsetDateTime::now_utc);
+                                if change(live::Change::Discover).is_none() {
+                                    break;
+                                }
                             }
                             if !lease(&aliases) {
                                 break;
