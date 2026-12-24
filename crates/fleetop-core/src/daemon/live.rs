@@ -1,6 +1,6 @@
 use super::Info;
 use crate::{
-    model::{Memory, Occupancy, Snapshot, Vendor},
+    model::{Diagnostic, Measurement, Memory, Occupancy, Snapshot, Vendor},
     monitor,
     settings::Organization,
     summary::{self, Totals},
@@ -26,7 +26,7 @@ pub struct Server {
     pub memory: Memory,
     pub devices: Vec<Device>,
     pub error: Option<String>,
-    pub vendor_errors: Vec<Vendor>,
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -56,7 +56,7 @@ impl From<&Snapshot> for Server {
             cpu_percent: None,
             memory: Memory::default(),
             devices: vec![],
-            vendor_errors: vec![],
+            diagnostics: vec![],
             error: None,
         };
         if let Some(failure) = &host.failure {
@@ -66,7 +66,21 @@ impl From<&Snapshot> for Server {
             row.state = State::Online;
             row.cpu_percent = host.cpu_percent;
             row.memory = host.ram.clone();
-            row.vendor_errors = host.vendor_errors.clone();
+            row.diagnostics = host
+                .diagnostics
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d.measurement,
+                        Measurement::Inventory
+                            | Measurement::Processes
+                            | Measurement::Utilization
+                            | Measurement::UsedMemory
+                            | Measurement::TotalMemory
+                    )
+                })
+                .cloned()
+                .collect();
             row.devices = host
                 .gpus
                 .iter()

@@ -50,6 +50,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                     if !inventory.contains(alias) || settings.hidden.contains(alias) {
                         errors.push(Error {
                             code: "unknown_alias",
+                            vendor: None,
                             alias: Some(alias.clone()),
                             message: format!("Unknown or hidden SSH alias: {alias}"),
                         });
@@ -60,6 +61,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                 let code = if errors.is_empty() { 1 } else { 2 };
                 errors.push(Error {
                     code: "settings_read",
+                    vendor: None,
                     message: e.to_string(),
                     alias: None,
                 });
@@ -83,6 +85,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                 1,
                 &[Error {
                     code: "daemon_error",
+                    vendor: None,
                     message: e.to_string(),
                     alias: None,
                 }],
@@ -92,6 +95,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     for row in &status.servers {
         if let Some(message) = &row.error {
             errors.push(Error {
+                vendor: None,
                 code: if row.state == State::Connecting {
                     "timeout"
                 } else {
@@ -101,11 +105,12 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                 message: format!("{}: {message}", row.alias),
             });
         }
-        for vendor in &row.vendor_errors {
+        for diagnostic in row.diagnostics.iter().filter(|d| d.code.is_failure()) {
             errors.push(Error {
                 code: "vendor_error",
                 alias: Some(row.alias.clone()),
-                message: format!("{}: {} readings unavailable.", row.alias, vendor.label()),
+                vendor: Some(diagnostic.vendor),
+                message: format!("{}: {}", row.alias, diagnostic.message()),
             });
         }
     }

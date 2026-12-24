@@ -87,6 +87,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                     code: "daemon_error",
                     message: e.to_string(),
                     alias: None,
+                    vendor: None,
                 }],
             );
         }

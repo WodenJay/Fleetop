@@ -64,6 +64,8 @@ pub struct Error {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<fleetop_core::model::Vendor>,
 }
 
 impl Error {
@@ -72,6 +74,7 @@ impl Error {
             code: "invalid_argument",
             message: message.into(),
             alias: None,
+            vendor: None,
         }
     }
 }

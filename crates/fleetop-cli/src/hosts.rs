@@ -89,6 +89,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             let code = if errors.is_empty() { 1 } else { 2 };
             errors.push(Error {
                 code: "settings_read",
+                vendor: None,
                 message: message.to_string(),
                 alias: None,
             });
@@ -99,6 +100,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         if !aliases.contains(alias) {
             errors.push(Error {
                 code: "unknown_alias",
+                vendor: None,
                 message: format!("Unknown SSH alias: {alias}"),
                 alias: Some(alias.clone()),
             });
@@ -108,6 +110,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         if group != "Hosts" && !settings.groups().any(|name| name == group) {
             errors.push(Error {
                 code: "unknown_group",
+                vendor: None,
                 message: format!("Unknown group: {group}"),
                 alias: None,
             });

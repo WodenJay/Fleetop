@@ -2,6 +2,26 @@ mod support;
 use support::Fleet;
 
 #[test]
+fn status_reports_only_failures_that_affect_the_overview() {
+    let fleet = Fleet::new();
+    fleet.configure("Host healthy mixed", "{}");
+    fleet.frame("healthy", "@fleetop:gpu\n0,H100,0,0,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\n@fleetop:conditions\nquery-failed\n@fleetop:end");
+    fleet.frame("mixed", "@fleetop:gpu\n0,H100,0,0,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\n@fleetop:source amd\n@fleetop:gpu-status 1\n@fleetop:end");
+    let result = fleet.json(&["status"], 3);
+    assert_eq!(result["data"]["summary"]["vendors"]["nvidia"]["free"], 2);
+    assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(result["errors"][0]["alias"], "mixed");
+    assert_eq!(result["errors"][0]["vendor"], "amd");
+    let text = fleet
+        .cli(&["status", "healthy", "--wide"])
+        .output()
+        .unwrap();
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("H100") && text.contains("1 free") && text.contains("Online"));
+}
+
+#[test]
 fn help_and_invalid_requests_never_start_monitoring() {
     let fleet = Fleet::new();
     for command in [

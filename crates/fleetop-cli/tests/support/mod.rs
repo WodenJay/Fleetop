@@ -48,6 +48,10 @@ impl Fleet {
         );
     }
 
+    pub fn frame(&self, alias: &str, frame: &str) {
+        fs::write(self.0.path().join(format!("{alias}.sample")), frame).unwrap();
+    }
+
     pub fn sample(&self, alias: &str, mib: u64) {
         fs::write(
             self.0.path().join(format!("{alias}.sample")),

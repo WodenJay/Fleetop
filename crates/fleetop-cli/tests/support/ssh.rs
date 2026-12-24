@@ -16,13 +16,18 @@ fn main() {
     writeln!(log, "collector").unwrap();
     if alias == "offline" { eprintln!("Connection refused"); return; }
     let mut tick = 0;
-    let mut last = 0;
+    let mut last = String::new();
     while root.exists() {
         thread::sleep(Duration::from_millis(40));
         let value = fs::read_to_string(root.join(format!("{alias}.sample"))).unwrap_or_default();
-        let Ok(mib) = value.parse::<u64>() else { continue; };
-        if last == mib { continue; }
-        last = mib;
+        if last == value || value.is_empty() { continue; }
+        last = value;
+        if last.starts_with("@fleetop:") {
+            println!("{}", last);
+            io::stdout().flush().unwrap();
+            continue;
+        }
+        let Ok(mib) = last.parse::<u64>() else { continue; };
         tick += 1;
         println!("@fleetop:gpu\n0,H100,0,0,81920\n1,H100,90,100,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\ngpu 1\njob 1 1 100\nps 1 lee 0 30\n@fleetop:system\ncpu {0} 0 0 {0} 0 0 0 0\nMemTotal: {1}\nMemAvailable: 1024\n@fleetop:end", tick, mib * 1024);
         io::stdout().flush().unwrap();
