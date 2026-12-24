@@ -39,7 +39,12 @@ Examples:
   fleetop status train eval --by-user --json
   fleetop status --watch --interval 0.5 --count 10";
 
-pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> ExitCode {
+pub fn run(
+    command: &str,
+    mut options: Options,
+    args: Vec<String>,
+    mut errors: Vec<Error>,
+) -> ExitCode {
     let mut aliases = vec![];
     let mut require_match = false;
     let mut by_user = false;
@@ -72,7 +77,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                     ));
                 }
             }
-            "--by-user" => by_user = true,
+            "--by-user" if command == "status" => by_user = true,
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))
             }
@@ -102,18 +107,22 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                     message: e.to_string(),
                     alias: None,
                 });
-                return output::failure("status", options.json, code, &errors);
+                return output::failure(command, options.json, code, &errors);
             }
         }
     }
     if !errors.is_empty() {
-        return output::failure("status", options.json, 2, &errors);
+        return output::failure(command, options.json, 2, &errors);
     }
     if options.help {
-        println!("{}", HELP.replace("{watch_help}", watch::HELP));
+        let help = match command {
+            "devices" => crate::devices::HELP,
+            _ => HELP,
+        };
+        println!("{}", help.replace("{watch_help}", watch::HELP));
         return ExitCode::SUCCESS;
     }
-    let display = |status: &Status| report(&options, status, require_match, by_user);
+    let display = |status: &Status| report(command, &options, status, require_match, by_user);
     let result = if watch.enabled {
         watch.run(aliases, query, options.json, display)
     } else {
@@ -124,7 +133,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     match result {
         Ok(code) => code,
         Err(e) => output::failure(
-            "status",
+            command,
             options.json,
             1,
             &[Error {
@@ -137,8 +146,15 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     }
 }
 
-fn report(options: &Options, status: &Status, require_match: bool, by_user: bool) -> ExitCode {
+fn report(
+    command: &str,
+    options: &Options,
+    status: &Status,
+    require_match: bool,
+    by_user: bool,
+) -> ExitCode {
     let mut errors = vec![];
+    let mut usable = false;
     for row in &status.servers {
         if let Some(message) = &row.error {
             errors.push(Error {
@@ -152,7 +168,16 @@ fn report(options: &Options, status: &Status, require_match: bool, by_user: bool
                 message: format!("{}: {message}", row.alias),
             });
         }
-        for diagnostic in row.diagnostics.iter().filter(|d| d.code.is_failure()) {
+        let diagnostics = if command == "devices" {
+            status.device_diagnostics(&row.alias)
+        } else {
+            &row.diagnostics
+        };
+        usable |= row.error.is_none()
+            && (command != "devices"
+                || !row.devices.is_empty()
+                || !diagnostics.iter().any(|d| d.code.is_failure()));
+        for diagnostic in diagnostics.iter().filter(|d| d.code.is_failure()) {
             errors.push(Error {
                 code: "vendor_error",
                 alias: Some(row.alias.clone()),
@@ -161,23 +186,23 @@ fn report(options: &Options, status: &Status, require_match: bool, by_user: bool
             });
         }
     }
+    let empty = match command {
+        "devices" => status.servers.iter().all(|s| s.devices.is_empty()),
+        _ => status.servers.is_empty(),
+    };
     let (outcome, code) = if errors.is_empty() {
-        (
-            "success",
-            if require_match && status.servers.is_empty() {
-                5
-            } else {
-                0
-            },
-        )
-    } else if status.summary.online == 0 {
+        ("success", if require_match && empty { 5 } else { 0 })
+    } else if !usable {
         ("error", 1)
     } else {
         ("partial", 3)
     };
-    if options.json {
+    if command == "devices" {
+        crate::devices::report(options, status, outcome, &errors);
+    } else if options.json {
         if by_user {
-            output::report("status", outcome, status, &errors);
+            let data = serde_json::json!({"servers": status.servers, "summary": status.summary, "users":status.users});
+            output::report("status", outcome, data, &errors);
         } else {
             let data = serde_json::json!({"servers": status.servers, "summary": status.summary});
             output::report("status", outcome, data, &errors);
@@ -187,6 +212,8 @@ fn report(options: &Options, status: &Status, require_match: bool, by_user: bool
         if by_user {
             render_users(options, status);
         }
+    }
+    if !options.json {
         for error in errors {
             eprintln!("{}", error.message);
         }

@@ -7,6 +7,8 @@ mod local;
 #[path = "windows.rs"]
 mod local;
 
+mod devices;
+pub use devices::{DeviceDetails, DeviceUser};
 mod live;
 pub use live::{Device, Server, State, Status, StatusOptions};
 use local::{Endpoint, Stream};

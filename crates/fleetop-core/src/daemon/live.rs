@@ -31,6 +31,7 @@ impl Default for StatusOptions {
 #[derive(Serialize, Deserialize)]
 pub struct Status {
     pub servers: Vec<Server>,
+    pub(super) device_data: std::collections::BTreeMap<String, super::devices::DeviceData>,
     pub summary: Totals,
     pub users: std::collections::BTreeMap<String, crate::users::Usage>,
 }
@@ -319,6 +320,11 @@ impl Readings {
             now,
         );
         let users = crate::users::summarize(hosts.clone().filter(|h| current(h)));
+        let device_data = hosts
+            .clone()
+            .filter(|h| current(h))
+            .map(|h| (h.alias.clone(), super::devices::DeviceData::new(h)))
+            .collect();
         let servers = hosts
             .map(|h| Server::status(h, now, current(h), timed_out))
             .collect();
@@ -326,6 +332,7 @@ impl Readings {
             self.revision,
             Status {
                 servers,
+                device_data,
                 summary,
                 users,
             },
