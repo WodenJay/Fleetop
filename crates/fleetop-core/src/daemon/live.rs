@@ -335,10 +335,6 @@ pub(super) enum Change {
         alias: String,
         pid: u32,
     },
-    Unignore {
-        alias: String,
-        id: String,
-    },
     Preferences(Fields),
     Reconnect(Vec<String>),
     #[serde(skip)]
@@ -450,38 +446,34 @@ impl Live {
         restart: &mut Vec<String>,
     ) -> io::Result<u64> {
         let mut r = self.readings.lock().unwrap();
-        let commit = |settings| Change::Commit {
-            revision: r.settings_revision,
-            settings: Box::new(settings),
-            preferences: Fields::new(),
+        let mut commit = |r: &mut Readings, settings: Settings, preferences| -> io::Result<()> {
+            document.save(file, &settings, preferences)?;
+            for host in &mut r.hosts {
+                host.apply_rules(settings.ignored.get(&host.alias).map_or(&[], Vec::as_slice));
+            }
+            r.settings = settings;
+            r.settings_revision += 1;
+            r.reconcile(&self.aliases);
+            Ok(())
         };
-        let change = match change {
+        match change {
             Change::Ignore { alias, pid } => {
-                let job = r
+                let (job, ignored) = r
                     .hosts
                     .iter()
                     .find(|h| h.alias == alias && h.live())
                     .and_then(|h| h.jobs(true).find(|(p, _)| p.pid == pid))
                     .ok_or_else(|| io::Error::other("PID not found in a live sample."))?;
-                if job.1 {
+                if ignored {
                     return Ok(r.settings_revision);
                 }
-                let rule = crate::model::IgnoreRule::from_process(job.0).ok_or_else(|| {
+                let rule = crate::model::IgnoreRule::from_process(job).ok_or_else(|| {
                     io::Error::other("Cannot establish the user and exact command for this PID.")
                 })?;
                 let mut settings = r.settings.clone();
                 settings.ignored.entry(alias).or_default().push(rule);
-                commit(settings)
+                commit(&mut r, settings, Fields::new())?;
             }
-            Change::Unignore { alias, id } => {
-                let mut settings = r.settings.clone();
-                settings.unignore(&alias, &id)?;
-                commit(settings)
-            }
-            other => other,
-        };
-        match change {
-            Change::Ignore { .. } | Change::Unignore { .. } => unreachable!(),
             Change::Preferences(preferences) => {
                 document.save(file, &r.settings, preferences)?;
                 return Ok(r.settings_revision);
@@ -494,13 +486,7 @@ impl Live {
                 if revision != r.settings_revision {
                     return Err(io::Error::other("Settings changed. Try your edit again."));
                 }
-                document.save(file, &settings, preferences)?;
-                for host in &mut r.hosts {
-                    host.apply_rules(settings.ignored.get(&host.alias).map_or(&[], Vec::as_slice));
-                }
-                r.settings = *settings;
-                r.settings_revision += 1;
-                r.reconcile(&self.aliases);
+                commit(&mut r, *settings, preferences)?;
             }
             Change::Lease { acquire, release } => {
                 for alias in release {

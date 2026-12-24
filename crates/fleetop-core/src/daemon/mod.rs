@@ -252,20 +252,16 @@ impl Client {
 
     pub fn ignore(alias: String, pid: u32) -> io::Result<()> {
         let mut client = Self::start()?;
-        client.status(std::slice::from_ref(&alias))?;
-        client.change(live::Change::Ignore { alias, pid }).map(drop)
+        let mut lease = client.subscribe(vec![alias.clone()]);
+        lease.next_status()?;
+        lease
+            .client
+            .change(live::Change::Ignore { alias, pid })
+            .map(drop)
     }
 
     pub fn unignore(alias: String, id: String) -> io::Result<()> {
-        if let Some(mut client) = Self::connect()? {
-            return client
-                .change(live::Change::Unignore { alias, id })
-                .map(drop);
-        }
-        let (_, mut file, fields) = crate::inventory::open()?;
-        let mut document = live::Document::open(fields)?;
-        document.settings.unignore(&alias, &id)?;
-        file.save(&document)
+        Self::edit(|_, settings| settings.unignore(&alias, &id))
     }
 
     pub fn reconnect(&mut self, aliases: Vec<String>) -> io::Result<()> {

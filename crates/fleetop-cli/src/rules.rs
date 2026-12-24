@@ -10,7 +10,7 @@ const IGNORE: &str = "Exclude a user's exact command from resource counts, inclu
 Usage: fleetop ignore [OPTIONS] ALIAS PID
 
 Arguments:
-  ALIAS  Unhidden SSH alias
+  ALIAS  SSH alias (hidden servers are contacted temporarily)
   PID    Positive process ID from a live sample with known user and command
 
 Starts monitoring all unhidden servers. All matching jobs are ignored immediately.
@@ -58,13 +58,9 @@ pub fn run(
             errors.push(Error::input("Specify an SSH alias."));
         } else {
             match Client::inventory() {
-                Ok((aliases, layout))
-                    if !aliases.contains(&alias) || (ignore && layout.hidden.contains(&alias)) =>
-                {
-                    errors.push(Error::input(format!(
-                        "Unknown or unavailable SSH alias: {alias}"
-                    )))
-                }
+                Ok((aliases, _)) if !aliases.contains(&alias) => errors.push(Error::input(
+                    format!("Unknown or unavailable SSH alias: {alias}"),
+                )),
                 Err(e) => {
                     return output::failure(
                         command,
