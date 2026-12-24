@@ -33,6 +33,9 @@ fn alert_survives_restart_and_fires_once_without_clients() {
     assert!(!incomplete.hosts[0].gpus[0].processes_complete);
     fleet.sample("train", 2048);
     assert!(feed.next_frame().unwrap().alerts[0].triggered.is_none());
+    // An abandoned frame breaks the streak even if the stream immediately resumes.
+    fleet.frame("train", "@fleetop:gpu\n@fleetop:gpu\n2,H100,0,0,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 2\n@fleetop:end");
+    assert!(feed.next_frame().unwrap().alerts[0].triggered.is_none());
     drop(client);
     fleet.frame("train", "@fleetop:gpu\n@fleetop:source amd\n7,MI250X,0,20,64000,-,die-a\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 7\n@fleetop:end");
     fleet.wait_for("notifications");

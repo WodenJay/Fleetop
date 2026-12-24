@@ -54,6 +54,10 @@ impl Alert {
         host: &Snapshot,
         confirmation: &mut Confirmation,
     ) -> Option<Trigger> {
+        // A replacement SSH destination starts a new stream under the same alias.
+        if host.starts_sequence {
+            *confirmation = Confirmation::default();
+        }
         let now = OffsetDateTime::now_utc();
         match self.condition {
             Condition::AnyFree if confirmation.observe_at(Some(host), now) => Some(Trigger {

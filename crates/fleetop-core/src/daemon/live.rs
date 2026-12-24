@@ -868,7 +868,11 @@ impl Readings {
         let mut summary = Totals::default();
         let mut groups = BTreeMap::<String, Totals>::new();
         for host in hosts.clone() {
-            let group = self.document.settings.organization.original_group(&host.alias);
+            let group = self
+                .document
+                .settings
+                .organization
+                .original_group(&host.alias);
             let totals = groups.entry(group.to_owned()).or_default();
             if host.failure.is_some() || current(host) {
                 summary.observe_at(host, now);
