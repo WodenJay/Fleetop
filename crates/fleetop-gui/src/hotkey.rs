@@ -1,4 +1,6 @@
-use global_hotkey::hotkey::{HotKey, Modifiers};
+use fleetop_core::daemon::Client;
+pub use fleetop_core::daemon::shortcut::{DEFAULT, parse};
+use global_hotkey::hotkey::Modifiers;
 use gpui_kit::Keystroke;
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +28,6 @@ impl std::ops::DerefMut for Binding {
     }
 }
 
-pub const DEFAULT: &str = "Alt+F";
 const ALT: &str = if cfg!(target_os = "macos") {
     "Option"
 } else {
@@ -62,81 +63,40 @@ const SHIFTED: [(&str, &str); 21] = [
     ("~", "`"),
 ];
 
+#[derive(Default)]
 pub struct Registration {
-    /// `Ok(None)` in the UI harness, which must not take the user's shortcut.
-    manager: Result<Option<global_hotkey::GlobalHotKeyManager>, String>,
-    wanted: Option<String>,
-    active: Option<HotKey>,
+    recording: Option<Client>,
+    modifiers: Modifiers,
     pub error: Option<String>,
 }
 
 impl Registration {
-    /// Must run on the main thread: the OS delivers hotkeys to its event loop.
-    pub fn new() -> Self {
-        let manager = if crate::UI_SMOKE.get().is_some() {
-            Ok(None)
-        } else if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            Err("Global shortcuts are unavailable on Wayland".into())
-        } else {
-            global_hotkey::GlobalHotKeyManager::new()
-                .map(Some)
-                .map_err(|e| {
-                    eprintln!("Cannot initialize global shortcuts: {e}");
-                    "Global shortcuts are unavailable. Try restarting Fleetop.".into()
-                })
-        };
-        Self {
-            manager,
-            wanted: None,
-            active: None,
-            error: None,
-        }
-    }
-
-    pub fn active(&self) -> bool {
-        self.active.is_some()
-    }
-
     pub fn modifiers(&self) -> Modifiers {
-        self.active.map(|hotkey| hotkey.mods).unwrap_or_default()
+        self.modifiers
     }
 
-    /// Whether this session can register shortcuts at all.
     pub fn available(&self) -> bool {
-        matches!(self.manager, Ok(Some(_)))
+        self.error.is_none()
     }
 
-    /// Returns whether the shortcut changed, which drops the release of a held one.
-    pub fn set(&mut self, text: Option<&str>) -> bool {
-        if self.wanted.as_deref() == text {
-            return false;
-        }
-        self.wanted = text.map(Into::into);
-        if let (Ok(Some(manager)), Some(active)) = (&self.manager, self.active.take()) {
-            let _ = manager.unregister(active);
-        }
-        self.error = text.and_then(|text| self.register(text).err());
-        true
-    }
-
-    fn register(&mut self, text: &str) -> Result<(), String> {
-        let hotkey = parse(text).map_err(String::from)?;
-        let Some(manager) = self.manager.as_ref().map_err(Clone::clone)? else {
-            return Ok(());
+    pub fn sync(&mut self, binding: Option<&str>, recording: bool) {
+        self.modifiers = binding
+            .and_then(|text| parse(text).ok())
+            .map(|key| key.mods)
+            .unwrap_or_default();
+        let mut sync = || -> std::io::Result<Option<String>> {
+            let mut client = match self.recording.take() {
+                Some(client) => client,
+                None => Client::connect()?.ok_or_else(|| std::io::Error::other("Disconnected"))?,
+            };
+            let error = client.record_shortcut(recording)?;
+            if recording {
+                self.recording = Some(client);
+            }
+            Ok(error)
         };
-        match manager.register(hotkey) {
-            Ok(()) => {
-                self.active = Some(hotkey);
-                Ok(())
-            }
-            Err(global_hotkey::Error::AlreadyRegistered(_)) => {
-                Err(format!("{text} is already used by another app"))
-            }
-            Err(e) => {
-                eprintln!("Cannot register {text}: {e}");
-                Err(format!("Could not enable {text}. Try another shortcut."))
-            }
-        }
+        self.error = sync()
+            .unwrap_or_else(|_| Some("Cannot connect to Fleetop to enable shortcuts.".into()));
     }
 }
 
@@ -193,22 +153,6 @@ pub fn record(stroke: &Keystroke) -> Result<Option<String>, &'static str> {
     text.push_str(&main);
     parse(&text)?;
     Ok(Some(text))
-}
-
-/// Reads stored shortcut text, which may also be edited by hand.
-pub fn parse(text: &str) -> Result<HotKey, &'static str> {
-    let tokens: Vec<_> = text
-        .split('+')
-        .map(|token| match token.trim() {
-            win if win.eq_ignore_ascii_case("win") => "Super",
-            token => token,
-        })
-        .collect();
-    let hotkey: HotKey = tokens.join("+").parse().map_err(|_| "Unsupported key")?;
-    if hotkey.mods.is_empty() {
-        return Err("Add Ctrl, Alt, Shift or Win");
-    }
-    Ok(hotkey)
 }
 
 #[cfg(test)]
