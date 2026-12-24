@@ -77,6 +77,9 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
                         .write_all(b"rejected")?;
                 }
             }
+            // Startup verification may outlast the freshness window. Hold the
+            // first post-restart sample until the final resident is ready.
+            fs::remove_file(home.join(format!("{alias}.sample")))?;
             fs::remove_file(home.join(format!("{alias}-1024")))?;
             // On an interactive Windows station, reject a version-correct GUI
             // after resident readiness, not merely a mismatched resident.
@@ -131,12 +134,13 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
                 let status = connect()?.update(super::super::Action::Status)?;
                 assert!(status.error.unwrap().contains("restored"));
             }
+            fleet.sample(alias, 1024);
             fleet.wait_for(&format!("{alias}-1024"));
             assert_eq!(connect()?.dashboard().next_frame()?.alerts, before);
             assert_eq!(messages(), expected);
             fleet.sample(alias, 2048);
             expected.push_str(&format!("{alias} Glass\n"));
-            wait(|| messages() == expected)?;
+            wait(|| messages() == expected).context("post-update confirmation")?;
             assert!(!home.join(format!("{alias}.overlap")).exists());
         }
         assert!(old.0.wait()?.success());
