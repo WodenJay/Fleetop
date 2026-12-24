@@ -9,6 +9,7 @@ fn main() {
         let mut log = fs::File::options().create(true).append(true).open(root.join(format!("{alias}.resolutions"))).unwrap();
         writeln!(log, "resolved").unwrap();
         let config = fs::read_to_string(root.join(format!(".ssh/{alias}.conf"))).unwrap_or_default();
+        if root.join(format!("{alias}.unresolved")).exists() { std::process::exit(1); }
         for line in config.lines().filter(|line| line.starts_with("hostname ") || line.starts_with("user ") || line.starts_with("port ")) {
             println!("{line}");
         }

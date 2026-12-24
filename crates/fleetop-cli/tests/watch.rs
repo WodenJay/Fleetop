@@ -187,6 +187,34 @@ fn nested_includes_update_inventory_and_live_scopes() {
 }
 
 #[test]
+fn unresolved_retarget_discards_evidence_and_retries_without_another_edit() {
+    use std::fs;
+    let fleet = Fleet::new();
+    fleet.configure("Include *.conf\nHost stable", "{}");
+    let config = fleet.0.path().join(".ssh/train.conf");
+    fs::write(&config, "Host train\nhostname old").unwrap();
+    fleet.sample("train", 1024);
+    fleet.sample("stable", 2048);
+    fleet
+        .cli(&["daemon", "start"])
+        .env("FLEETOP_TEST_RETRY_MS", "750")
+        .output()
+        .unwrap();
+    fleet.json(&["status"], 0);
+    let failure = fleet.0.path().join("train.unresolved");
+    fs::write(&failure, "").unwrap();
+    fs::write(config, "Host train\nhostname new").unwrap();
+    let failed = fleet.json(&["status", "train"], 1);
+    assert!(failed["data"]["servers"][0]["age_seconds"].is_null());
+    fleet.sample("train", 4096);
+    fs::remove_file(failure).unwrap();
+    fleet.wait_for("train-4096");
+    fleet.json(&["status", "train"], 0);
+    assert_eq!(fleet.sessions("train"), 2);
+    assert_eq!(fleet.sessions("stable"), 1);
+}
+
+#[test]
 fn retarget_drops_history_without_restarting_neighbors() {
     use std::fs;
     let fleet = Fleet::new();

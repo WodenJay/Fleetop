@@ -559,7 +559,7 @@ impl Live {
     async fn discover(
         &self,
         executor: &LocalExecutor<'_>,
-        resolved: &mut HashMap<String, transport::Resolved>,
+        resolved: &mut HashMap<String, io::Result<transport::Resolved>>,
     ) {
         let sources = inventory::scan();
         // Only run OpenSSH when the expanded file set or its contents changed.
@@ -582,12 +582,26 @@ impl Live {
         };
         for check in checks {
             let (alias, result) = check.await;
-            if let Ok(config) = result {
-                resolved.insert(alias, config);
-            }
+            resolved.insert(alias, result);
         }
         let mut r = self.readings.lock().unwrap();
-        resolved.retain(|alias, config| r.retarget(alias, config.fingerprint));
+        resolved.retain(|alias, config| match config {
+            Ok(config) => r.retarget(alias, config.fingerprint),
+            Err(_) => {
+                // A failed lookup cannot vouch for the old collector. Keep an
+                // existing failure's retry budget, never its historical data.
+                r.confirmations.retain(|(_, target), _| target != alias);
+                let destination = r.revision + 1;
+                let host = r.hosts.iter_mut().find(|h| h.alias == *alias).unwrap();
+                *host = Snapshot {
+                    alias: alias.clone(),
+                    destination,
+                    failure: host.failure.take(),
+                    ..Default::default()
+                };
+                host.failure.is_none()
+            }
+        });
         if sources.aliases != r.sources.aliases {
             r.settings_revision += 1;
         }
@@ -792,13 +806,17 @@ impl Live {
         rows
     }
 
-    async fn collect(self: Arc<Self>, alias: String, mut resolved: Option<transport::Resolved>) {
+    async fn collect(
+        self: Arc<Self>,
+        alias: String,
+        mut resolved: Option<io::Result<transport::Resolved>>,
+    ) {
         let mut attempt: Option<mpsc::Sender<Result<(), String>>> = None;
         loop {
             let (send, recv) = async_channel::bounded(1);
             let connect = async {
                 let config = match resolved.take() {
-                    Some(config) => config,
+                    Some(config) => config?,
                     None => transport::resolve(&alias).await?,
                 };
                 {
