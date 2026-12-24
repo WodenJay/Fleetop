@@ -11,6 +11,7 @@ mod alerts;
 mod autostart;
 pub mod shortcut;
 mod tray;
+pub mod update;
 pub use alerts::{Alert, AlertDevice, Condition, Trigger};
 pub use tray::show as open_gui;
 mod devices;
@@ -105,6 +106,7 @@ enum AlertEdit {
 #[derive(Serialize, Deserialize)]
 enum Request {
     Info,
+    Update(update::Action),
     Autostart(Option<bool>),
     ShowGui,
     Shortcuts,
@@ -280,6 +282,11 @@ impl Client {
             }
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    pub fn update(&mut self, action: update::Action) -> io::Result<update::Status> {
+        send(&mut self.conn, Request::Update(action))?;
+        receive(&mut self.conn)
     }
 
     pub fn show_gui(&mut self) -> io::Result<()> {
@@ -689,6 +696,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                             &mut conn,
                             autostart::preference(change).map_err(|e| e.to_string()),
                         ),
+                        Request::Update(action) => send(&mut conn, live.updates().request(action)),
                         Request::Info => {
                             send(&mut conn, live.info(clients.load(Ordering::Relaxed)))
                         }

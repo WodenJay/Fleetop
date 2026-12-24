@@ -33,11 +33,6 @@ pub struct Handoff {
 }
 
 impl Resume {
-    pub(super) fn pass_to(&self, helper: &mut std::process::Command) -> anyhow::Result<()> {
-        helper.env(RESUME, serde_json::to_string(self)?);
-        Ok(())
-    }
-
     /// Call before any thread starts. Removes the variables, so that terminals
     /// opened from Fleetop do not inherit them.
     pub fn take() -> (Self, Option<Handoff>) {

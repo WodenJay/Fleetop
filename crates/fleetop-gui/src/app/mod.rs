@@ -1,5 +1,4 @@
 mod sessions;
-mod update;
 pub mod window;
 
 use sessions::Sessions;
@@ -19,8 +18,6 @@ pub use fleetop_core::summary::{Counts, Totals, totals};
 pub struct Fleetop {
     _shortcut: Subscription,
     pub main: window::MainWindow,
-    /// When the app last went to the background, or started.
-    pub last_shown: std::time::Instant,
     pub sessions: Sessions,
     pub search: Entity<InputState>,
     pub filters: crate::ui::FilterPanel,
@@ -44,10 +41,8 @@ impl Fleetop {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::watch_close(window, cx);
-        let updates =
-            cx.new(|cx| crate::ui::updates::Updates::new(layout.updates, resume.error, cx));
+        let updates = cx.new(|cx| crate::ui::updates::Updates::new(resume.error.is_some(), cx));
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
-        Self::watch_updates(&updates, cx);
         let search = cx.new(|cx| {
             InputState::new(window, cx)
                 .clean_on_escape()
@@ -77,7 +72,6 @@ impl Fleetop {
             sessions: Sessions::default(),
             _shortcut: Self::intercept_shortcuts(cx),
             main: window::MainWindow::new(window),
-            last_shown: std::time::Instant::now(),
             updates,
             settings: None,
             search,

@@ -1,25 +1,21 @@
 mod handoff;
+#[cfg(any(test, unix))]
 mod helper;
 #[cfg(unix)]
 mod swap;
-use super::Verified;
+use anyhow::Result;
 #[cfg(any(unix, test))]
-use anyhow::ensure;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, ensure};
 pub use handoff::Resume;
 #[cfg(unix)]
 use handoff::restart_dir;
-pub use helper::Prepared;
 #[cfg(unix)]
 pub use helper::run_helper;
-use std::{
-    fs,
-    io::Seek,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::path::PathBuf;
+#[cfg(any(unix, test))]
+use std::{fs, path::Path, process::Command};
 
-#[cfg(windows)]
+#[cfg(all(test, windows))]
 fn stage(package: fs::File, dir: &Path) -> Result<PathBuf> {
     let path = dir.join("fleetop-gui.exe");
     let mut archive = zip::ZipArchive::new(std::io::BufReader::new(package))?;
@@ -30,7 +26,7 @@ fn stage(package: fs::File, dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 fn stage(mut package: fs::File, dir: &Path) -> Result<PathBuf> {
     let zip = dir.join("update.zip");
     std::io::copy(&mut package, &mut fs::File::create(&zip)?)?;
@@ -56,7 +52,7 @@ fn stage(mut package: fs::File, dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(all(test, target_os = "linux"))]
 fn stage(mut package: fs::File, dir: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("fleetop.AppImage");
@@ -100,43 +96,6 @@ fn command(path: &Path) -> Command {
         cmd.env("APPIMAGE_EXTRACT_AND_RUN", "1");
         cmd
     }
-}
-
-const NOT_WRITABLE: super::Advice =
-    super::Advice("Could not write to the installation folder. Install the update manually.");
-
-#[cfg(windows)]
-fn staging(target: &Path) -> Result<PathBuf> {
-    // A running executable reports a sharing violation, unless access is denied anyway.
-    if let Err(err) = fs::OpenOptions::new().write(true).open(target)
-        && err.kind() == std::io::ErrorKind::PermissionDenied
-    {
-        return Err(err).context(NOT_WRITABLE);
-    }
-    // Not beside the target: on the desktop, the directory would show up as an icon.
-    let dir = crate::instance::directory();
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-/// Swapping the applications needs both on one file system.
-#[cfg(unix)]
-fn staging(target: &Path) -> Result<PathBuf> {
-    Ok(target.parent().context("Invalid install path")?.to_owned())
-}
-
-/// Does everything that can be done while Fleetop still runs.
-pub fn prepare(package: &Verified, resume: &Resume) -> Result<Prepared> {
-    let target = destination()?;
-    let work = tempfile::Builder::new()
-        .prefix(".fleetop-")
-        .tempdir_in(staging(&target)?)
-        .context(NOT_WRITABLE)?;
-    // The clone shares its position with a package that an earlier attempt has read.
-    let mut file = package.0.try_clone()?;
-    file.rewind()?;
-    stage(file, work.path())?;
-    Prepared::start(&target, work, resume)
 }
 
 #[cfg(unix)]
@@ -191,9 +150,6 @@ mod tests {
     #[test]
     fn installation_source_and_native_package() -> Result<()> {
         let Some(package) = std::env::var_os("FLEETOP_TEST_PACKAGE") else {
-            if !super::super::DISTRIBUTION {
-                assert!(super::super::download("v1.0.0", |_, _| {}).is_err());
-            }
             return Ok(());
         };
         ensure!(super::super::DISTRIBUTION, "Expected a distribution build");

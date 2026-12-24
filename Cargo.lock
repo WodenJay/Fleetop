@@ -1639,6 +1639,7 @@ dependencies = [
 name = "fleetop-core"
 version = "0.8.0"
 dependencies = [
+ "anyhow",
  "async-channel",
  "async-executor",
  "async-io",
@@ -1656,7 +1657,9 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-service-management",
+ "reqwest",
  "ring",
+ "semver",
  "serde",
  "serde_json",
  "shlex",
@@ -1686,9 +1689,6 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
- "reqwest",
- "ring",
- "semver",
  "serde",
  "serde_json",
  "shlex",

@@ -13,6 +13,7 @@ mod ps;
 mod query;
 mod reconnect;
 mod rules;
+mod update;
 mod visibility;
 mod watch;
 
@@ -25,6 +26,7 @@ Usage: fleetop [OPTIONS] [COMMAND]
 
 Commands:
   gui        Open or activate the Fleetop desktop
+  update     Check for or stage a verified Fleetop update
   daemon     Start, restart or check background monitoring
   status     Show live server and accelerator usage
   inspect    Show one server's system, accelerators, jobs and recent trends
@@ -143,6 +145,7 @@ fn main() -> ExitCode {
                         "hosts"
                             | "group"
                             | "daemon"
+                            | "update"
                             | "status"
                             | "inspect"
                             | "devices"
@@ -177,6 +180,7 @@ fn main() -> ExitCode {
         errors.push(Error::input("Use --version alone."));
     }
     match command {
+        "update" => return update::run(options, args, errors),
         "reconnect" => return reconnect::run(options, args, errors),
         "status" | "inspect" | "devices" | "free" | "ps" => {
             return query::run(command, options, args, errors);

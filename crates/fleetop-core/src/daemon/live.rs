@@ -419,6 +419,7 @@ struct Retry {
 type Pending = (Change, async_channel::Sender<Result<u64, String>>);
 
 struct Readings {
+    updates: Arc<super::update::Updates>,
     document: Document,
     file: SettingsFile,
     confirmations: HashMap<(String, String), crate::model::Confirmation>,
@@ -469,6 +470,7 @@ impl Live {
         document.cancel_hidden();
         let run_id = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         let mut readings = Readings {
+            updates: super::update::Updates::start(&document.preferences),
             document,
             file,
             confirmations: HashMap::new(),
@@ -488,6 +490,10 @@ impl Live {
             readings: Mutex::new(readings),
             changed: Condvar::new(),
         })
+    }
+
+    pub fn updates(&self) -> Arc<super::update::Updates> {
+        self.readings.lock().unwrap().updates.clone()
     }
 
     pub async fn manage(
@@ -1021,6 +1027,7 @@ impl Readings {
         self.file.save(&next)?;
         if next.preferences != self.document.preferences {
             super::shortcut::configure(&next.preferences);
+            self.updates.configure(&next.preferences);
         }
         self.confirmations.retain(|(id, alias), _| {
             next.alerts

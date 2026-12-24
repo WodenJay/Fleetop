@@ -12,9 +12,6 @@ workspace = true
 [dependencies]
 fleetop-core.workspace = true
 anyhow = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
-ring = "0.17"
-semver = "1"
 async-channel = "2"
 async-io = "2"
 async-process = "2"

@@ -1,0 +1,109 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+#[derive(Default)]
+struct Fixture {
+    gate: Option<std::sync::Barrier>,
+    checks: AtomicUsize,
+    downloads: AtomicUsize,
+}
+
+impl Source for Fixture {
+    fn automatic(&self, _: &str) -> bool {
+        true
+    }
+    fn latest(&self) -> anyhow::Result<Option<release::Release>> {
+        if self.checks.fetch_add(1, Ordering::SeqCst) == 0
+            && let Some(gate) = &self.gate
+        {
+            gate.wait();
+        }
+        Ok(Some(serde_json::from_str(
+            r#"{"tag_name":"v99.0.0","body":"Fixes","draft":false,"prerelease":false}"#,
+        )?))
+    }
+    fn download(
+        &self,
+        tag: &str,
+        progress: &dyn Fn(u64, Option<u64>),
+    ) -> anyhow::Result<release::Verified> {
+        self.downloads.fetch_add(1, Ordering::SeqCst);
+        release::fixture(tag, progress)
+    }
+}
+
+fn finished(updates: &Arc<Updates>) -> Status {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = updates.request(Action::Status);
+        if !status.busy() {
+            return status;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn simultaneous_clients_share_one_check_and_one_verified_package() {
+    let source = Arc::new(Fixture {
+        gate: Some(std::sync::Barrier::new(2)),
+        ..Default::default()
+    });
+    let updates = Updates::new(source.clone(), UpdateMode::Manual);
+    updates.request(Action::Check);
+    updates.request(Action::Stage);
+    updates.request(Action::Stage);
+    source.gate.as_ref().unwrap().wait();
+    let status = finished(&updates);
+    assert_eq!(status.phase, Phase::Staged);
+    assert_eq!(status.received, 3);
+    assert_eq!(updates.request(Action::Stage), status);
+    assert_eq!(source.checks.load(Ordering::SeqCst), 1);
+    assert_eq!(source.downloads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn automatic_mode_stages_only_scheduled_updates() {
+    let source = Arc::new(Fixture::default());
+    let updates = Updates::new(source.clone(), UpdateMode::Automatic);
+    updates.request(Action::Check);
+    assert_eq!(finished(&updates).phase, Phase::Available);
+    updates.scheduled();
+    assert_eq!(finished(&updates).phase, Phase::Staged);
+    assert_eq!(source.downloads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn automatic_handoff_requires_background_and_rechecks_preference() {
+    use std::io::Read;
+    let updates = Updates::new(Arc::new(Fixture::default()), UpdateMode::Automatic);
+    updates.scheduled();
+    assert_eq!(finished(&updates).phase, Phase::Staged);
+    {
+        let state = updates.state.lock().unwrap();
+        assert!(state.handoff(true).is_none());
+        let package = state.handoff(false).unwrap();
+        let mut bytes = Vec::new();
+        (&package.file).read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"abc");
+    }
+    updates.configure(&serde_json::from_str(r#"{"updates":"manual"}"#).unwrap());
+    assert!(updates.state.lock().unwrap().handoff(false).is_none());
+    updates.request(Action::Stage);
+    assert!(updates.state.lock().unwrap().handoff(true).is_some());
+}
+
+#[test]
+fn manual_background_and_explicit_checks_only_report_availability() {
+    let source = Arc::new(Fixture::default());
+    let updates = Updates::new(source.clone(), UpdateMode::Manual);
+    updates.scheduled();
+    assert_eq!(finished(&updates).phase, Phase::Available);
+    updates.request(Action::Check);
+    let status = finished(&updates);
+    assert_eq!(status.version.as_deref(), Some("v99.0.0"));
+    assert_eq!(source.checks.load(Ordering::SeqCst), 2);
+    assert_eq!(source.downloads.load(Ordering::SeqCst), 0);
+}

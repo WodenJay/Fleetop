@@ -38,15 +38,7 @@ pub enum Appearance {
 
 pub use fleetop_core::sounds::AlertSound;
 
-/// Who downloads and installs updates. Checking for them happens either way.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum UpdateMode {
-    Manual,
-    #[default]
-    #[serde(other)]
-    Automatic,
-}
+pub use fleetop_core::daemon::update::UpdateMode;
 
 /// What the show/hide shortcut does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

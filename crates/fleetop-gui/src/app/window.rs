@@ -104,7 +104,6 @@ impl Fleetop {
         if !self.finish_note(cx) {
             return false;
         }
-        self.last_shown = std::time::Instant::now();
         self.main.last_display = window.display(cx).map(|display| display.id());
         self.save_window_size(window);
         self.suspend_settings(window, cx);

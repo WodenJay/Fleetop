@@ -34,8 +34,6 @@ pub(super) fn page(view: WeakEntity<Fleetop>, updates: Entity<Updates>) -> Setti
             };
             let _ = view.update(cx, |app, cx| {
                 app.edit_preferences(|layout| layout.updates = mode, cx);
-                app.updates
-                    .update(cx, |updates, cx| updates.set_mode(mode, cx));
             });
         },
     );
@@ -79,7 +77,7 @@ pub(super) fn page(view: WeakEntity<Fleetop>, updates: Entity<Updates>) -> Setti
     if crate::update::DISTRIBUTION {
         group = group.item(
             SettingItem::new("Update automatically", automatic)
-                .description("Installs updates and restarts while Fleetop is hidden in the tray."),
+                .description("Download verified updates in the background."),
         );
     }
     SettingPage::new("About")
