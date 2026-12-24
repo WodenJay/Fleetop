@@ -67,6 +67,18 @@ fn main() {
                         .unwrap();
                     return;
                 }
+                if let Some(arg @ ("--press" | "--release" | "--tap")) =
+                    std::env::args().nth(2).as_deref()
+                {
+                    let mut client = fleetop_core::daemon::Client::connect_isolated(&root)
+                        .unwrap()
+                        .unwrap();
+                    client.simulate_shortcut(arg != "--release").unwrap();
+                    if arg == "--tap" {
+                        client.simulate_shortcut(false).unwrap();
+                    }
+                    return;
+                }
                 UI_SMOKE.set(root).unwrap();
             }
         }
@@ -84,11 +96,15 @@ fn main() {
         }
         _ => {}
     }
+    let shortcut = std::env::args_os().any(|arg| arg == "--shortcut");
     let (resume, handoff) = update::Resume::take();
     let dir = instance::directory();
     let Some(_instance) =
         instance::acquire(&dir, handoff.is_some()).expect("lock Fleetop instance")
     else {
+        if shortcut {
+            return;
+        }
         // Only another desktop launch can own the GUI instance lock.
         #[cfg(windows)]
         // SAFETY: plain Win32 call; lets the running instance take the foreground.
@@ -119,7 +135,7 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let background = resume.background;
+            let background = resume.background || shortcut;
             cx.set_quit_mode(if background {
                 gpui_kit::QuitMode::Explicit
             } else {

@@ -20,6 +20,7 @@ use native::{Native, Screen};
 use std::time::{Duration, Instant};
 
 pub enum Event {
+    Connect,
     Press,
     Release(Release),
     /// The animation may have arrived at its end.
@@ -53,9 +54,8 @@ impl Peek {
         self.send(Event::Configure);
     }
 
-    /// The shortcut was unregistered, so its release will never arrive.
-    pub fn cancel(&self) {
-        self.send(Event::Release(Release::Interrupted));
+    pub fn connect(&self) {
+        self.send(Event::Connect);
     }
 
     fn reset(&mut self) {
@@ -129,7 +129,6 @@ impl Fleetop {
     /// Whether the shortcut peeks instead of toggling the main window.
     pub fn peeks(&self) -> bool {
         self.layout.shortcut_mode == ShortcutMode::Hold
-            && self.layout.close == crate::settings::CloseAction::Hide
             && self.layout.window_hotkey.is_some()
             && self.hotkey.available()
             && self.peek.send.is_some()
@@ -169,7 +168,9 @@ pub fn start(view: &Entity<Fleetop>, send: impl Fn(Event) + 'static, cx: &mut As
     cx.update(|cx| {
         view.update(cx, |app, _| {
             app.peek.send = Some(Box::new(send));
-            app.peek.configure();
+            if app.sessions.connected() {
+                app.peek.connect();
+            }
         });
     });
 }
@@ -201,7 +202,7 @@ pub async fn handle(event: Event, view: &Entity<Fleetop>, cx: &mut AsyncApp) {
             }
             Ok(())
         }
-        Event::Configure => configure(view, cx).await,
+        Event::Connect | Event::Configure => configure(view, cx).await,
     };
     if let Err(error) = result {
         eprintln!("Cannot peek at Fleetop: {error:#}");
@@ -216,11 +217,16 @@ pub async fn dismiss(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
 }
 
 async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    // A modifier can go up before the cold GUI subscribes to main-key releases.
+    let modifiers = cx.update(|cx| view.read(cx).hotkey.modifiers());
+    if !native::holds(modifiers) {
+        return Ok(());
+    }
     let action = cx.update(|cx| {
         view.update(cx, |app, cx| {
             let action = app.peek.gesture.press();
             if action != Press::Keep {
-                app.peek.watch = Some(watch(app.hotkey.modifiers(), cx));
+                app.peek.watch = Some(watch(modifiers, cx));
                 cx.notify();
             }
             action
@@ -302,6 +308,9 @@ async fn reveal(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()>
             frame
         })
     });
+    if let Some(root) = crate::UI_SMOKE.get() {
+        std::fs::write(root.join("peek.shown"), b"")?;
+    }
     stage.show(frame.stage);
     Ok(())
 }

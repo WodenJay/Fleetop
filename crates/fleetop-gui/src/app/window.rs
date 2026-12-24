@@ -97,7 +97,7 @@ impl Fleetop {
         self.main.last_display = window.display(cx).map(|display| display.id());
         self.save_window_size(window);
         self.suspend_settings(window, cx);
-        if self.layout.close == CloseAction::Quit {
+        if self.layout.close == CloseAction::Quit && !self.peek.showing() {
             cx.quit();
         }
         true

@@ -9,6 +9,7 @@ mod local;
 
 mod alerts;
 mod autostart;
+pub mod shortcut;
 mod tray;
 pub use alerts::{Alert, AlertDevice, Condition, Trigger};
 mod devices;
@@ -101,6 +102,10 @@ enum Request {
     Info,
     Autostart(Option<bool>),
     ShowGui,
+    Shortcuts,
+    RecordShortcut(bool),
+    #[cfg(debug_assertions)]
+    SimulateShortcut(bool),
     Inventory,
     Alerts,
     EditAlert(AlertEdit),
@@ -594,6 +599,7 @@ fn serve() -> io::Result<Connection> {
 fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
     let (sources, file, fields) = crate::inventory::open()?;
     let document = live::Document::open(fields)?;
+    shortcut::configure(&document.preferences);
     let executor = async_executor::LocalExecutor::new();
     let live = live::Live::start(sources, file, document);
     let (changes, pending) = async_channel::unbounded();
@@ -633,8 +639,23 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                     })
                     .is_some()
                 };
+                let mut recording = false;
                 while let Ok(request) = receive(&mut conn) {
                     let result = match request {
+                        Request::Shortcuts => {
+                            shortcut::subscribe(conn);
+                            break;
+                        }
+                        Request::RecordShortcut(start) => {
+                            let change = (start != recording).then_some(start);
+                            recording = start;
+                            send(&mut conn, shortcut::recording(change))
+                        }
+                        #[cfg(debug_assertions)]
+                        Request::SimulateShortcut(pressed) => {
+                            shortcut::simulate(pressed);
+                            send(&mut conn, ())
+                        }
                         Request::ShowGui => {
                             send(&mut conn, tray::show().map_err(|e| e.to_string()))
                         }
@@ -712,6 +733,9 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                     if result.is_err() {
                         break;
                     }
+                }
+                if recording {
+                    shortcut::recording(Some(false));
                 }
                 lease(&[]);
                 clients.fetch_sub(1, Ordering::Relaxed);

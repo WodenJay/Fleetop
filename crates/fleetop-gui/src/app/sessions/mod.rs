@@ -15,6 +15,10 @@ pub(crate) struct Sessions {
 }
 
 impl Sessions {
+    pub fn connected(&self) -> bool {
+        self.run_id.is_some()
+    }
+
     pub(crate) fn sections(&self) -> &[Section] {
         &self.sections
     }
@@ -71,6 +75,8 @@ impl Fleetop {
                                 if app.sessions.run_id != Some(frame.run_id) {
                                     app.sessions.run_id = Some(frame.run_id);
                                     app.layout.reset_revision();
+                                    app.sync_hotkey();
+                                    app.peek.connect();
                                     for alias in &app.aliases {
                                         app.motion.invalidate(alias);
                                     }
