@@ -43,6 +43,7 @@ fn shared_job_follows_both_chips_on_one_bus_without_inventing_memory() {
     assert_eq!(a.memory.used_mib, Some(1529));
     assert_eq!(b.memory.total_mib, Some(43693));
     assert_eq!(host.gpus_in_use(), 2);
+    assert!(a.processes_complete && b.processes_complete);
     let jobs = host.processes.unwrap();
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].pid, pid);
@@ -64,10 +65,10 @@ const A3: &str = "| NPU Name | Health | Power(W) Temp(C) Hugepages-Usage(page) |
 | No running processes found in NPU 96 |";
 
 #[test]
-fn card_wide_empty_report_applies_to_both_chips_but_card_power_to_neither() {
+fn card_wide_empty_report_applies_to_both_chips_but_power_appears_once() {
     let host = sample(A3);
     let [a, b] = &host.gpus[..] else { panic!() };
-    assert_eq!(a.power_w, None);
+    assert_eq!(a.power_w, Some(162.4));
     assert_eq!(b.power_w, None);
     assert_eq!(a.utilization, None);
     assert_eq!(a.memory.used_mib, None);
@@ -85,12 +86,17 @@ fn incomplete_process_reports_never_confirm_empty_chips() {
         format!("{DUO}\n|No running processes found in NPU 2"),
         format!("{DUO}\n| No running processes found in NPU 2 | Access restricted"),
         format!("{DUO}\n| No running processes found in NPU 2 |\nPermission denied"),
-        format!("{DUO}\n| 2 0 | 4294967294 | | 100 |"),
+        format!("{DUO}\n| 2 0 | 4294967294 | | 100 |\nPermission denied"),
     ] {
         let host = sample(&report);
         assert_eq!(host.gpus.len(), 2);
+        assert_eq!(host.vendor_errors, [Vendor::Ascend]);
         assert_eq!(host.free_gpus(), 0);
     }
+    let busy = sample(&format!("{DUO}\n| 2 0 | 4294967294 | | 100 |"));
+    assert!(busy.gpus[0].processes_complete);
+    assert!(!busy.gpus[1].processes_complete);
+    assert_eq!(busy.free_gpus(), 0);
 }
 
 #[test]

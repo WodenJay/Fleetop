@@ -77,7 +77,13 @@ fn device(vendor: Vendor, row: &str) -> Option<Gpu> {
             model => model,
         }
         .into(),
-        utilization: fields.next()?.parse().ok().filter(|&value| value <= 100),
+        // A positive fraction must not become an idle reading on the integer display.
+        utilization: fields
+            .next()?
+            .parse::<f64>()
+            .ok()
+            .filter(|value| (0.0..=100.0).contains(value))
+            .map(|value| (value.round() as u8).max(u8::from(value > 0.))),
         memory: Memory {
             used_mib: fields.next()?.parse().ok(),
             total_mib: fields.next()?.parse().ok(),

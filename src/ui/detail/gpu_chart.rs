@@ -78,6 +78,7 @@ fn device(view: GpuDisplay<'_>, p: Colors) -> Div {
         );
     let power = gpu.power_w.map(|w| match gpu.power_limit_w {
         Some(limit) => format!("{w:.0}/{limit:.0} W"),
+        None if vendor == Vendor::Ascend => format!("{w} W"),
         None => format!("{w:.0} W"),
     });
     let readings = [

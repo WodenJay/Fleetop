@@ -46,9 +46,12 @@ printf '%s\n' "$report" | awk -F '|' '
         count[name[1]]++
         readings($4, labels)
         temp[id] = value["Temp(C)"]
-        power[id] = card_power || !("Power(W)" in value) ? "-" : value["Power(W)"]
+        # Phy-ID rows share one board reading, not independent chip power.
+        if (value["Power(W)"] ~ /^[0-9]+([.][0-9]+)?$/ && !(name[1] in powered)) {
+            powered[name[1]] = id
+            power[id] = value["Power(W)"]
+        }
         util = ("AICore(%)" in value) ? value["AICore(%)"] : "-"
-        # Use one capacity pool: HBM where available, DDR otherwise.
         memory = capacity(value["HBM-Usage(MB)"])
         if (!memory) memory = capacity(value["Memory-Usage(MB)"])
         print id "," model "," util "," (memory ? memory : "-,-")
@@ -62,6 +65,9 @@ printf '%s\n' "$report" | awk -F '|' '
     }
     jobs && $2 ~ /^[0-9]+ [0-9]+$/ && $3 ~ /^[0-9]+$/ {
         sub(/ /, ":", $2)
+        if (!($2 in card)) { partial = 1; next }
+        occupied[$2] = 1
+        reported[card[$2]] = 1
         print "job", $2, $3, (mib && $5 ~ /^[0-9]+$/ ? $5 : "-")
         next
     }
@@ -72,11 +78,13 @@ printf '%s\n' "$report" | awk -F '|' '
     }
     { partial = 1 }
     END {
-        if (!length(card) || pending) exit 1
-        for (id in card) if (!partial && empty[card[id]]) print "gpu", id
+        if (!length(card)) exit 1
+        if (!jobs) print "@fleetop:process"
+        for (n in count) if (empty[n] == reported[n]) partial = 1
+        if (partial || pending) print "query-failed"
+        else for (id in card) if (occupied[id] || empty[card[id]]) print "gpu", id
         print "@fleetop:conditions"
-        # A multi-chip board can report total card power on the first chip.
-        for (id in card) print id "," temp[id] "," (count[card[id]] == 1 ? power[id] : "-")
+        for (id in card) print id "," temp[id] "," (card_power || count[card[id]] == 1 ? power[id] : "-")
     }
 '
 ASCEND

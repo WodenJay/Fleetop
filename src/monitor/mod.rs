@@ -354,6 +354,27 @@ query-failed
     }
 
     #[test]
+    fn fractional_activity_prevents_free_even_with_a_complete_empty_report() {
+        let host = sample_frame(
+            b"@fleetop:gpu
+@fleetop:source ascend
+0:0,910B,0.5,0,100
+0:1,910B,0.0,0,100
+0:2,910B,100.1,0,100
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0:0
+gpu 0:1
+@fleetop:end\n",
+        );
+        assert_eq!(host.gpus_in_use(), 1);
+        assert_eq!(host.free_gpus(), 1);
+        assert_eq!(host.gpus[0].utilization, Some(1));
+        assert_eq!(host.gpus[1].utilization, Some(0));
+        assert_eq!(host.gpus[2].utilization, None);
+    }
+
+    #[test]
     fn malformed_processes_cannot_confirm_free_capacity() {
         let host = sample_frame(
             b"@fleetop:gpu
