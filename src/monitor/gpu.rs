@@ -2,7 +2,6 @@ use crate::model::{DeviceId, Gpu, Memory, Snapshot, Vendor};
 
 // Stage inventory until the query succeeds. A tool can print usable-looking
 // rows before exiting with an error, including during a driver reset.
-#[derive(Default)]
 pub(super) struct Inventory {
     pub vendor: Vendor,
     devices: Vec<Gpu>,
@@ -11,6 +10,15 @@ pub(super) struct Inventory {
 }
 
 impl Inventory {
+    pub fn new(vendor: Vendor) -> Self {
+        Self {
+            vendor,
+            devices: Vec::new(),
+            malformed: false,
+            no_devices: false,
+        }
+    }
+
     pub fn read(&mut self, row: &str) {
         if row.trim().is_empty() {
             return;
@@ -40,12 +48,19 @@ impl Inventory {
     }
 }
 
-pub(super) fn conditions(gpus: &mut [Gpu], vendor: Vendor, row: &str) {
+pub(super) fn conditions(host: &mut Snapshot, vendor: Vendor, row: &str) {
+    if row == "query-failed" {
+        if !host.vendor_errors.contains(&vendor) {
+            host.vendor_errors.push(vendor);
+        }
+        return;
+    }
     let mut fields = row.split(',').map(str::trim);
     let Some(index) = fields.next() else {
         return;
     };
-    let Some(gpu) = gpus
+    let Some(gpu) = host
+        .gpus
         .iter_mut()
         .find(|g| g.id.vendor == vendor && g.index == index)
     else {

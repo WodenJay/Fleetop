@@ -9,24 +9,26 @@ pub(super) struct Rows {
 }
 
 impl Rows {
-    pub(super) fn read(&mut self, gpus: &[Gpu], vendor: Vendor, line: &str) {
-        let device = |index: &str| {
+    pub(super) fn read(&mut self, gpus: &[Gpu], vendor: Option<Vendor>, line: &str) {
+        let device = |vendor, index: &str| {
             gpus.iter().find(|g| {
                 g.id.vendor == vendor
                     && (g.index == index || (vendor == Vendor::Nvidia && g.id.physical == index))
             })
         };
         let fields: Vec<_> = line.split_ascii_whitespace().collect();
-        match fields.as_slice() {
-            ["gpu", index] => {
-                if let Some(gpu) = device(index) {
+        // ps and args describe PIDs across all sources, even after an unknown source.
+        match (vendor, fields.as_slice()) {
+            (Some(vendor), ["gpu", index]) => {
+                if let Some(gpu) = device(vendor, index) {
                     self.complete.insert(gpu.id.clone());
                 }
             }
-            ["job", index, pid, mib] => {
-                let (Some(gpu), Some(pid)) =
-                    (device(index), pid.parse().ok().filter(|pid| *pid != 0))
-                else {
+            (Some(vendor), ["job", index, pid, mib]) => {
+                let (Some(gpu), Some(pid)) = (
+                    device(vendor, index),
+                    pid.parse().ok().filter(|pid| *pid != 0),
+                ) else {
                     self.malformed.insert(vendor);
                     return;
                 };
@@ -50,17 +52,17 @@ impl Rows {
                     });
                 }
             }
-            ["ps", pid, user, cpu, elapsed] if let Some(job) = self.job(pid) => {
+            (_, ["ps", pid, user, cpu, elapsed]) if let Some(job) = self.job(pid) => {
                 job.user = Some(user.to_string());
                 job.cpu_percent = cpu.parse().ok();
                 job.runtime_secs = elapsed.parse().ok();
             }
-            ["args", pid, ticks, rest @ ..] if let Some(job) = self.job(pid) => {
+            (_, ["args", pid, ticks, rest @ ..]) if let Some(job) = self.job(pid) => {
                 job.start_ticks = ticks.parse().ok();
                 job.command = rest.first().and_then(|hex| command(hex));
             }
-            [] | ["ps" | "args", ..] => {}
-            _ => {
+            (_, [] | ["ps" | "args", ..]) | (None, _) => {}
+            (Some(vendor), _) => {
                 self.malformed.insert(vendor);
             }
         }
