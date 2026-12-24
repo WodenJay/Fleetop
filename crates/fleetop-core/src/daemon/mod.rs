@@ -8,7 +8,7 @@ mod local;
 mod local;
 
 mod live;
-pub use live::{Device, Server, State, Status};
+pub use live::{Device, Server, State, Status, StatusOptions};
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -60,6 +60,7 @@ enum Request {
     Status {
         aliases: Vec<String>,
         after: Option<u64>,
+        options: StatusOptions,
     },
     Shutdown,
 }
@@ -163,11 +164,22 @@ impl Client {
         self.subscribe(aliases.to_owned()).next_status()
     }
 
+    pub fn status_with(
+        &mut self,
+        aliases: &[String],
+        options: StatusOptions,
+    ) -> io::Result<Status> {
+        self.subscribe(aliases.to_owned())
+            .with_options(options)
+            .next_status()
+    }
+
     pub fn subscribe(&mut self, aliases: Vec<String>) -> Subscription<'_> {
         Subscription {
             client: self,
             aliases,
             after: None,
+            options: StatusOptions::default(),
         }
     }
 
@@ -194,15 +206,22 @@ pub struct Subscription<'a> {
     client: &'a mut Client,
     aliases: Vec<String>,
     after: Option<u64>,
+    options: StatusOptions,
 }
 
 impl Subscription<'_> {
+    pub fn with_options(mut self, options: StatusOptions) -> Self {
+        self.options = options;
+        self
+    }
+
     pub fn next_status(&mut self) -> io::Result<Status> {
         send(
             &mut self.client.0,
             Request::Status {
                 aliases: self.aliases.clone(),
                 after: self.after,
+                options: self.options,
             },
         )?;
         let (revision, status) = receive(&mut self.client.0)?;
@@ -243,9 +262,11 @@ fn serve() -> io::Result<()> {
                             send(&mut conn, live.info(clients.load(Ordering::Relaxed)))
                         }
                         Request::Inventory => send(&mut conn, live.inventory()),
-                        Request::Status { aliases, after } => {
-                            send(&mut conn, live.status(&aliases, after))
-                        }
+                        Request::Status {
+                            aliases,
+                            after,
+                            options,
+                        } => send(&mut conn, live.status(&aliases, after, options)),
                         Request::Shutdown => {
                             let _ = stop.send_blocking(Ok(conn));
                             break;

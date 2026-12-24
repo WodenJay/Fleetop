@@ -266,10 +266,15 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    fn one_second_ago(mut host: Snapshot) -> Snapshot {
+        host.last_seen = host.last_seen.map(|at| at - Duration::from_secs(1));
+        host
+    }
+
     #[test]
     fn gpu_charts_borrow_live_history_while_readings_animate() {
         let mut host = Snapshot::default();
-        host.observe(crate::test_support::training());
+        host.observe(one_second_ago(crate::test_support::training()));
         let now = Instant::now();
         let mut motion = Motion::default();
         motion.update(&host, now);
@@ -289,7 +294,7 @@ mod tests {
 
     #[test]
     fn overview_fades_from_a_zero_load_job_to_free() {
-        let mut host = crate::test_support::section().hosts.pop().unwrap();
+        let mut host = one_second_ago(crate::test_support::section().hosts.pop().unwrap());
         let now = Instant::now();
         let mut motion = Motion::default();
         motion.update(&host, now);
@@ -331,7 +336,7 @@ mod tests {
 
     #[test]
     fn ownership_follows_observations_while_readings_animate() {
-        let mut host = crate::test_support::training();
+        let mut host = one_second_ago(crate::test_support::training());
         let now = Instant::now();
         let mut motion = Motion::default();
         host.gpus[0].memory.used_mib = Some(101);
@@ -399,7 +404,7 @@ ps 42 lee 20 15
         };
         let mut motion = Motion::default();
         let now = Instant::now();
-        let first = sample("400");
+        let first = one_second_ago(sample("400"));
         motion.update(&first, now);
         let mut next = sample("-");
         next.last_seen = first.last_seen.map(|at| at + Duration::from_secs(1));
@@ -411,7 +416,7 @@ ps 42 lee 20 15
 
     #[test]
     fn interpolate_used_memory_without_losing_unknown_usage() {
-        let mut host = crate::test_support::training();
+        let mut host = one_second_ago(crate::test_support::training());
         let now = Instant::now();
         let mut motion = Motion::default();
         let gpu = &mut host.gpus[0];
@@ -430,7 +435,7 @@ ps 42 lee 20 15
 
     #[test]
     fn interpolate_by_device_without_inventing_missing_or_stale_readings() {
-        let mut host = crate::test_support::training();
+        let mut host = one_second_ago(crate::test_support::training());
         host.cpu_percent = Some(0);
         host.gpus[0].utilization = Some(80);
         let now = Instant::now();

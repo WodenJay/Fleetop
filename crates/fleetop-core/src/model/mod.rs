@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 
+const MAX_SAMPLE_AGE: time::Duration = time::Duration::seconds(3);
+
 /// Consecutive availability evidence for one Server.
 #[derive(Default)]
 pub struct Confirmation {
@@ -17,10 +19,17 @@ pub struct Confirmation {
 
 impl Confirmation {
     pub fn observe(&mut self, reading: Option<&Snapshot>) -> bool {
+        self.observe_at(reading, OffsetDateTime::now_utc())
+    }
+
+    pub fn observe_at(&mut self, reading: Option<&Snapshot>, now: OffsetDateTime) -> bool {
         let free = reading
-            .filter(|host| host.live() && host.free_gpus() > 0)
+            .filter(|host| host.live_at(now) && host.gpus.iter().any(Gpu::idle))
             .and_then(|host| host.last_seen);
-        let confirmed = self.previous_free.zip(free).is_some_and(|(a, b)| b > a);
+        let confirmed = self
+            .previous_free
+            .zip(free)
+            .is_some_and(|(a, b)| b > a && b - a <= MAX_SAMPLE_AGE);
         self.previous_free = free;
         confirmed
     }
@@ -233,7 +242,14 @@ impl Snapshot {
     }
 
     pub fn live(&self) -> bool {
-        self.last_seen.is_some() && self.failure.is_none()
+        self.live_at(OffsetDateTime::now_utc())
+    }
+
+    pub fn live_at(&self, now: OffsetDateTime) -> bool {
+        self.failure.is_none()
+            && self
+                .last_seen
+                .is_some_and(|at| (time::Duration::ZERO..=MAX_SAMPLE_AGE).contains(&(now - at)))
     }
 
     pub(crate) fn refresh_allocations(&mut self) {
@@ -304,6 +320,9 @@ impl Snapshot {
     }
 
     pub fn free_gpus(&self) -> usize {
+        if !self.live() {
+            return 0;
+        }
         self.gpus.iter().filter(|gpu| gpu.idle()).count()
     }
 

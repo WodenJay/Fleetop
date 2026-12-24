@@ -11,6 +11,22 @@ use std::{
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct StatusOptions {
+    pub fresh: bool,
+    pub timeout: Duration,
+}
+
+impl Default for StatusOptions {
+    fn default() -> Self {
+        Self {
+            fresh: false,
+            timeout: Duration::from_secs(15),
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Status {
@@ -22,6 +38,9 @@ pub struct Status {
 pub struct Server {
     pub alias: String,
     pub state: State,
+    pub last_sample_at: Option<String>,
+    pub age_seconds: Option<f64>,
+    pub stale: bool,
     pub cpu_percent: Option<u8>,
     pub memory: Memory,
     pub devices: Vec<Device>,
@@ -33,7 +52,9 @@ pub struct Server {
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Connecting,
+    NeverSampled,
     Online,
+    Stale,
     Unreachable,
 }
 
@@ -48,11 +69,14 @@ pub struct Device {
     pub mine: bool,
 }
 
-impl From<&Snapshot> for Server {
-    fn from(host: &Snapshot) -> Self {
+impl Server {
+    fn status(host: &Snapshot, now: OffsetDateTime, eligible: bool, timed_out: bool) -> Self {
         let mut row = Self {
             alias: host.alias.clone(),
             state: State::Connecting,
+            last_sample_at: host.last_seen.and_then(|at| at.format(&Rfc3339).ok()),
+            age_seconds: host.last_seen.map(|at| (now - at).as_seconds_f64()),
+            stale: host.last_seen.is_some() && !host.live_at(now),
             cpu_percent: None,
             memory: Memory::default(),
             devices: vec![],
@@ -61,8 +85,11 @@ impl From<&Snapshot> for Server {
         };
         if let Some(failure) = &host.failure {
             row.state = State::Unreachable;
-            row.error = Some(failure.error.clone());
-        } else if host.live() {
+            row.error = Some(match &row.last_sample_at {
+                Some(at) => format!("{} Last sample stale ({at}).", failure.error),
+                None => failure.error.clone(),
+            });
+        } else if eligible {
             row.state = State::Online;
             row.cpu_percent = host.cpu_percent;
             row.memory = host.ram.clone();
@@ -95,7 +122,21 @@ impl From<&Snapshot> for Server {
                 })
                 .collect();
         } else {
-            row.error = Some("Timed out waiting for the first sample.".into());
+            row.error = Some(match &row.last_sample_at {
+                Some(at) if row.stale => {
+                    row.state = State::Stale;
+                    format!("Timed out waiting for a new sample. Last sample stale ({at}).")
+                }
+                Some(_) => {
+                    row.state = State::Online;
+                    "Timed out waiting for a fresh sample.".into()
+                }
+                None if timed_out => {
+                    row.state = State::NeverSampled;
+                    "Timed out waiting for the first sample.".into()
+                }
+                None => "Connecting; no sample received yet.".into(),
+            });
         }
         row
     }
@@ -198,7 +239,10 @@ impl Live {
             uptime_seconds: self.started.elapsed().as_secs(),
             clients,
             monitored: hosts.len(),
-            connected: hosts.iter().filter(|h| h.live()).count(),
+            connected: hosts
+                .iter()
+                .filter(|h| h.last_seen.is_some() && h.failure.is_none())
+                .count(),
             reconnecting: hosts
                 .iter()
                 .filter(|h| h.failure.as_ref().is_some_and(|f| f.retry_at.is_some()))
@@ -206,27 +250,41 @@ impl Live {
         }
     }
 
-    pub fn status(&self, aliases: &[String], after: Option<u64>) -> (u64, Status) {
+    pub fn status(
+        &self,
+        aliases: &[String],
+        after: Option<u64>,
+        options: StatusOptions,
+    ) -> (u64, Status) {
+        let requested = OffsetDateTime::now_utc();
         let selected = |h: &&Snapshot| aliases.is_empty() || aliases.contains(&h.alias);
-        let (readings, _) = self
+        let eligible = |h: &Snapshot, now| {
+            h.live_at(now) && (after.is_some() || !options.fresh || h.last_seen > Some(requested))
+        };
+        let (readings, wait) = self
             .changed
-            .wait_timeout_while(
-                self.readings.lock().unwrap(),
-                Duration::from_secs(15),
-                |r| {
-                    if let Some(after) = after {
-                        return r.revision == after;
-                    }
-                    r.hosts
-                        .iter()
-                        .filter(selected)
-                        .any(|h| !h.live() && h.failure.is_none())
-                },
-            )
+            .wait_timeout_while(self.readings.lock().unwrap(), options.timeout, |r| {
+                if let Some(after) = after {
+                    return r.revision == after;
+                }
+                let now = OffsetDateTime::now_utc();
+                r.hosts
+                    .iter()
+                    .filter(selected)
+                    .any(|h| h.failure.is_none() && !eligible(h, now))
+            })
             .unwrap();
         let hosts = readings.hosts.iter().filter(selected);
-        let summary = summary::totals(hosts.clone());
-        let servers = hosts.map(Server::from).collect();
+        let now = OffsetDateTime::now_utc();
+        let summary = summary::totals_at(
+            hosts
+                .clone()
+                .filter(|h| h.failure.is_some() || eligible(h, now)),
+            now,
+        );
+        let servers = hosts
+            .map(|h| Server::status(h, now, eligible(h, now), wait.timed_out()))
+            .collect();
         (readings.revision, Status { servers, summary })
     }
 }
