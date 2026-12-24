@@ -10,6 +10,11 @@ An entry in `~/.ssh/config` that Fleetop monitors and shows as a card.
 _Avoid_: host, machine, node
 _Code_: `Host`, `hosts`, `alias`; the UI says "host".
 
+**Accelerator**:
+A compute device on a Server, such as an NVIDIA or AMD GPU, a Huawei Ascend
+NPU, or a Google TPU. A Server can have several kinds of Accelerators.
+_Avoid_: GPU as a catch-all for all kinds of Accelerators
+
 **User**:
 A person on a Server, known by their login name. The same name on different
 Servers is the same User.
