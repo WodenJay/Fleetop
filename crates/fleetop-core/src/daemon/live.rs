@@ -53,16 +53,8 @@ impl Jobs {
         }
         // A failed vendor can hide another vendor's confirmed empty list.
         let mut scope = host.gpus.iter().filter(|g| selection.vendor(g.id.vendor));
-        let failed = host.diagnostics.iter().any(|d| {
-            selection.vendor(d.vendor)
-                && matches!(
-                    d.measurement,
-                    Measurement::Inventory | Measurement::Processes
-                )
-                && d.code.is_failure()
-        });
         if !scope.clone().any(|g| g.processes_complete || g.has_jobs)
-            && (failed || (host.processes.is_none() && scope.next().is_some()))
+            && (selection.evidence_failed() || (host.processes.is_none() && scope.next().is_some()))
         {
             return None;
         }
@@ -867,7 +859,11 @@ impl Readings {
                 .filter
                 .on(host, self.settings.organization.display_name(&host.alias));
             let eligible = eligible(host, now, requested);
-            if eligible && !options.device_rows && options.jobs == Jobs::None && !selection.server()
+            if eligible
+                && !options.device_rows
+                && options.jobs == Jobs::None
+                && !selection.server()
+                && !selection.evidence_failed()
             {
                 continue;
             }

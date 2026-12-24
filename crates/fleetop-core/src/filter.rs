@@ -1,4 +1,4 @@
-use crate::model::{Gpu, IgnoreRule, Occupancy, Process, Snapshot, Vendor};
+use crate::model::{Gpu, IgnoreRule, Measurement, Occupancy, Process, Snapshot, Vendor};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -67,10 +67,25 @@ impl Selection<'_> {
         self.filter.vendor.is_none_or(|v| v == vendor)
     }
 
+    pub(crate) fn evidence_failed(&self) -> bool {
+        self.host.diagnostics.iter().any(|d| {
+            self.vendor(d.vendor)
+                && matches!(
+                    d.measurement,
+                    Measurement::Inventory | Measurement::Processes
+                )
+                && d.code.is_failure()
+        })
+    }
+
     pub fn server(&self) -> bool {
         let devices = &self.host.gpus;
-        self.filter.vendor.is_none_or(|v| devices.iter().any(|g| g.id.vendor == v))
-            && self.user.is_none_or(|user| devices.iter().any(|g| g.used_by(user)))
+        self.filter
+            .vendor
+            .is_none_or(|v| devices.iter().any(|g| g.id.vendor == v))
+            && self
+                .user
+                .is_none_or(|user| devices.iter().any(|g| g.used_by(user)))
             && self.search.as_deref().is_none_or(|text| {
                 devices.iter().any(|gpu| hardware(gpu, text))
                     || self.host.processes.iter().flatten().any(|p| job(p, text))

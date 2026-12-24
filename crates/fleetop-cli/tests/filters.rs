@@ -85,8 +85,21 @@ fn mine_follows_each_login_without_hiding_co_users() {
         rows.iter()
             .all(|d| d["users"].as_object().unwrap().len() == 2)
     );
-    let status = fleet.json(&["status", "--user", "pat", "--search", "H100", "--by-user"], 0);
-    fleet.json(&["devices", "--user", "pat", "--search", "H100", "--require-match"], 5);
+    let status = fleet.json(
+        &["status", "--user", "pat", "--search", "H100", "--by-user"],
+        0,
+    );
+    fleet.json(
+        &[
+            "devices",
+            "--user",
+            "pat",
+            "--search",
+            "H100",
+            "--require-match",
+        ],
+        5,
+    );
     assert_eq!(status["data"]["summary"]["vendors"]["nvidia"]["total"], 6);
     assert_eq!(status["data"]["users"]["lee"]["servers"], 2);
     fleet.json(&["ps", "--user", "Pat", "--require-match"], 5);

@@ -73,10 +73,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                 &mut scope,
                 &mut filter,
                 &mut errors,
-            ) =>
-            {
-                ()
-            }
+            ) => {}
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))
             }

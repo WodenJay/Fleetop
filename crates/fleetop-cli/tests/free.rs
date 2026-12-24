@@ -95,6 +95,11 @@ fn free_distinguishes_empty_from_failed_and_drops_disconnected_samples() {
             .contains("permission denied")
     );
     fleet.json(&["free", "failed"], 1);
+    fleet.json(&["status", "failed", "--vendor", "nvidia"], 3);
+    fleet.json(
+        &["status", "failed", "--vendor", "amd", "--require-match"],
+        5,
+    );
     fleet.json(&["free", "denied"], 1);
     fleet.json(&["free", "busy"], 0);
     fleet.json(&["free", "busy", "--require-match"], 5);

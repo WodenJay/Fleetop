@@ -99,10 +99,7 @@ pub fn run(
                 &mut query.scope,
                 &mut query.filter,
                 &mut errors,
-            ) =>
-            {
-                ()
-            }
+            ) => {}
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))
             }
