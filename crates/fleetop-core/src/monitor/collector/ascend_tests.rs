@@ -32,7 +32,7 @@ const DUO: &str = "| NPU Name | Health | Power(W) Temp(C) Hugepages-Usage(page) 
 
 #[test]
 fn shared_job_follows_both_chips_on_one_bus_without_inventing_memory() {
-    let pid = std::process::id();
+    let pid = JOB_PID;
     let host = sample(&format!(
         "{DUO}\n| 2 0 | {pid} | | 108 |\n| 2 1 | {pid} | | NA |"
     ));

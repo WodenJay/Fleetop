@@ -64,6 +64,10 @@ pub fn appimage(exe: &Path) -> io::Result<Option<PathBuf>> {
     std::fs::canonicalize(image).map(Some)
 }
 
+#[cfg(unix)]
+use local::endpoint;
+
+#[cfg(windows)]
 fn endpoint(home: Option<&Path>) -> io::Result<Endpoint> {
     let Some(home) = home else {
         return Endpoint::new("");
@@ -616,7 +620,12 @@ fn startup_lock() -> io::Result<std::fs::File> {
 
 fn serve() -> io::Result<Connection> {
     let guard = startup_lock()?;
-    let listener = endpoint(home().as_deref())?.listen()?;
+    let endpoint = endpoint(home().as_deref())?;
+    #[cfg(windows)]
+    let listener = endpoint.listen()?;
+    // The accept thread outlives monitor, so keep Unix endpoint ownership here.
+    #[cfg(unix)]
+    let (listener, _owner) = endpoint.listen()?;
     drop(guard);
     tray::run(move || monitor(listener))
 }

@@ -89,12 +89,18 @@ proc = Path('proc')
 "#;
 
 const DEV: &str = r#"
+from types import SimpleNamespace
 devices = {}
+backing_nodes = {name: os.makedev(1, i) for i, name in enumerate(['/dev/null', '/dev/zero', '/dev/full', '/dev/random', '/dev/urandom'])}
 real_stat = os.stat
 def device_stat(path, *args, **kwargs):
     if kwargs.get('follow_symlinks', True) and isinstance(path, Path) and path.parent.name == 'fd':
         path = os.readlink(path)
-    return real_stat(devices.get(path, path), *args, **kwargs)
+        if path not in devices:
+            raise FileNotFoundError(path)
+    if isinstance(path, str) and path.startswith('/dev/'):
+        return SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=backing_nodes[devices.get(path, path)])
+    return real_stat(path, *args, **kwargs)
 os.stat = device_stat
 def node(name, path, backing):
     path.mkdir(parents=True)
@@ -292,6 +298,10 @@ EOF"#,
         jobs.iter().map(|job| job.pid).collect::<Vec<_>>(),
         [1, 42, 57]
     );
+    assert!(
+        jobs.iter()
+            .all(|job| job.user.is_none() && job.command.is_none())
+    );
 }
 
 #[test]
@@ -390,7 +400,7 @@ EOF"#,
     assert_eq!(chip("/dev/accel3").utilization, Some(0));
     assert_eq!(host.gpus_in_use(), 3);
     let job = &host.processes.as_ref().unwrap()[0];
-    assert_eq!(job.pid, std::process::id());
+    assert_eq!(job.pid, JOB_PID);
     assert_eq!(job.devices.len(), 2);
     assert_eq!(job.memory_mib(), None);
     assert!(job.command.is_some());
