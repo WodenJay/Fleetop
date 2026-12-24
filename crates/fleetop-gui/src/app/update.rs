@@ -48,8 +48,9 @@ impl Fleetop {
                 match outcome {
                     Outcome::Stay => {}
                     Outcome::Restart => {
-                        app.finish_note(cx);
-                        cx.quit();
+                        if app.finish_note(cx) {
+                            cx.quit();
+                        }
                     }
                 }
             });

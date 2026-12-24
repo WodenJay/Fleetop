@@ -68,8 +68,8 @@ impl Fleetop {
     pub(super) fn watch_close(window: &Window, cx: &Context<Self>) {
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = view.update(cx, |app, cx| app.closing(window, cx));
-            true
+            view.update(cx, |app, cx| app.closing(window, cx))
+                .unwrap_or(true)
         });
     }
 
@@ -82,13 +82,17 @@ impl Fleetop {
 
     /// Hides the main window to the tray, or quits.
     pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.closing(window, cx);
-        window.remove_window();
+        if self.closing(window, cx) {
+            window.remove_window();
+        }
     }
 
     /// What closing needs while the window is still there.
     /// Without a tray the app quits anyway once its last window closes.
-    fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.finish_note(cx) {
+            return false;
+        }
         self.last_shown = std::time::Instant::now();
         self.main.last_display = window.display(cx).map(|display| display.id());
         self.save_window_size(window);
@@ -96,6 +100,7 @@ impl Fleetop {
         if self.layout.close == CloseAction::Quit {
             cx.quit();
         }
+        true
     }
 
     pub fn save_window_size(&mut self, window: &Window) {

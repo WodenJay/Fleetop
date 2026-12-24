@@ -2,6 +2,7 @@ mod daemon;
 mod devices;
 mod free;
 mod hosts;
+mod note;
 mod organize;
 mod output;
 mod ps;
@@ -25,6 +26,7 @@ Commands:
   free       List confirmed free accelerators
   ps         List jobs using accelerators
   hosts      List configured SSH aliases, including hidden servers
+  note       Read, set or clear a server note
   hide       Exclude SSH aliases from ordinary monitoring
   unhide     Restore SSH aliases to ordinary monitoring
   rename     Set or clear a display name
@@ -133,6 +135,7 @@ fn main() -> ExitCode {
                             | "devices"
                             | "free"
                             | "ps"
+                            | "note"
                             | "hide"
                             | "unhide"
                             | "reconnect"
@@ -162,6 +165,7 @@ fn main() -> ExitCode {
         "status" | "devices" | "free" | "ps" => return query::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
+        "note" => return note::run(options, args, errors),
         "hide" | "unhide" => return visibility::run(command, options, args, errors),
         "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),
         "" | "help" => (),

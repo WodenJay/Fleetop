@@ -30,6 +30,7 @@ pub struct Fleetop {
     pub aliases: Vec<String>,
     pub layout: Layout,
     pub selection: crate::ui::selection::Selection,
+    pub users: crate::ui::Users,
     pub hotkey: crate::hotkey::Registration,
     pub peek: crate::peek::Peek,
 }
@@ -84,6 +85,7 @@ impl Fleetop {
             aliases: Vec::new(),
             layout,
             selection: Default::default(),
+            users: Default::default(),
             hotkey: crate::hotkey::Registration::new(),
             peek: Default::default(),
         }
