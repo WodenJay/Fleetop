@@ -6,6 +6,7 @@ fn run(args: &[&str]) -> Output {
 
 fn command(program: &str) -> Command {
     let mut command = Command::new(program);
+    command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -18,8 +19,6 @@ fn inventory(root: &std::path::Path, args: &[&str]) -> Output {
     command(env!("CARGO_BIN_EXE_fleetop"))
         .env("FLEETOP_HOME", root)
         .env("PATH", root)
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
         .args(args)
         .output()
         .unwrap()
