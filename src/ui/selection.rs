@@ -74,30 +74,12 @@ impl Fleetop {
         cx.notify();
     }
 
-    /// Ctrl/Cmd+click toggles a card and Shift+click selects a range.
-    /// Returns false for a plain click.
-    pub(super) fn select_click(
-        &mut self,
-        alias: &str,
-        mut modifiers: Modifiers,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.staged(window) {
-            modifiers = crate::peek::without_shortcut(modifiers, self.hotkey.modifiers());
-        }
-        if modifiers.secondary(cx) {
-            self.selection.toggle(alias);
-        } else if modifiers.shift {
-            let visible = self
-                .filter(cx)
-                .visible(self.sessions.sections(), &self.layout);
-            self.selection.extend(&visible, alias);
-        } else {
-            return false;
-        }
+    pub(super) fn extend_selection(&mut self, alias: &str, cx: &mut Context<Self>) {
+        let visible = self
+            .filter(cx)
+            .visible(self.sessions.sections(), &self.layout);
+        self.selection.extend(&visible, alias);
         cx.notify();
-        true
     }
 
     pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {

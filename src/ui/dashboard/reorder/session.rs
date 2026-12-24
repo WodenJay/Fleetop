@@ -96,16 +96,15 @@ impl Session {
 
     /// Follow the pointer. `grid` is `None` outside the dashboard viewport.
     /// `scroll_delta` is how far the content scrolled since `grid` was recorded.
-    /// Returns false while the press is still a click.
     pub(super) fn aim(
         &mut self,
         pointer: Pos,
         grid: Option<&Grid>,
         scroll_delta: Pos,
         now: Instant,
-    ) -> bool {
+    ) {
         if !self.active && (pointer - self.start).magnitude() < 4. {
-            return false;
+            return;
         }
         self.active = true;
         self.pointer = pointer;
@@ -123,7 +122,6 @@ impl Session {
             self.hover = now;
         }
         self.destination = slot;
-        true
     }
 
     /// Open a hovered collapsed group after the dwell, and close it once the pointer leaves.
@@ -268,7 +266,8 @@ mod tests {
         let bounds = grid.cards.iter().find(|(a, _)| a == alias).unwrap().1;
         let mut session = Session::new(alias, bounds.center(), bounds, now);
         let pointer = bounds.center() + point(px(by.0), px(by.1));
-        assert!(session.aim(pointer, Some(grid), Pos::default(), now));
+        session.aim(pointer, Some(grid), Pos::default(), now);
+        assert!(session.active());
         session
     }
 

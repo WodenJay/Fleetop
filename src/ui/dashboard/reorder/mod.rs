@@ -1,4 +1,6 @@
 mod grid;
+mod interaction;
+pub(super) use interaction::CardTarget;
 mod session;
 
 use gpui_kit::{prelude::*, *};
@@ -12,7 +14,7 @@ use crate::{
     app::Fleetop,
     model::Snapshot,
     settings::{Mode, Section},
-    ui::{dp, scale, selection::Selection},
+    ui::{dp, scale},
 };
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
@@ -36,33 +38,8 @@ impl Reorder {
     pub(in crate::ui) fn dragging(&self) -> bool {
         self.drag().is_some()
     }
-    pub(in crate::ui) fn cancel_pending_press(&mut self) {
-        self.press.take_if(|p| !p.active());
-    }
     pub(super) fn expanded(&self, group: &str) -> bool {
         self.drag().is_some_and(|p| p.expanded(group))
-    }
-    pub(super) fn accepts_click(&self) -> bool {
-        !self.suppress_click
-    }
-    pub(super) fn press(
-        &mut self,
-        alias: &str,
-        pointer: Pos,
-        bounds: Bounds<Pixels>,
-        draggable: bool,
-        selection: &Selection,
-        sections: &[Section],
-    ) {
-        self.suppress_click = false;
-        if !draggable {
-            return;
-        }
-        let mut press = Session::new(alias, pointer, bounds, Instant::now());
-        if selection.len() > 1 && selection.contains(alias) {
-            press.carry(|a| selection.contains(a), sections);
-        }
-        self.press = Some(press);
     }
     /// Groups whose header started above `y` in the last frame.
     pub(super) fn groups_above(&self, y: Pixels) -> usize {
@@ -122,14 +99,12 @@ impl Reorder {
         let Some(p) = &mut self.press else { return };
         let grid = self.grid.borrow();
         let inside = self.scroll.bounds().contains(&pointer);
-        if p.aim(
+        p.aim(
             pointer,
             inside.then_some(&*grid),
             scroll_delta,
             Instant::now(),
-        ) {
-            self.suppress_click = true;
-        }
+        );
     }
 }
 
@@ -187,7 +162,7 @@ impl Fleetop {
 
     pub(in crate::ui) fn finish_drag(&mut self, commit: bool, cx: &mut Context<Self>) -> bool {
         let state = &mut self.motion.reorder;
-        let Some(p) = state.press.take().filter(Session::active) else {
+        let Some(p) = state.end_press(commit) else {
             return false;
         };
         state

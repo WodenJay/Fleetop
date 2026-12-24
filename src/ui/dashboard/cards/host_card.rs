@@ -5,6 +5,7 @@ use gpui_kit::{
 };
 
 use super::{
+    super::reorder::CardTarget,
     Placement,
     gpu_cell::cell,
     layout::{basis, columns},
@@ -96,23 +97,12 @@ pub(super) fn card(
     let card = card
         .cursor_pointer()
         .capture_any_mouse_down(cx.listener(move |app, e: &MouseDownEvent, _, cx| {
-            app.motion.reorder.press(
-                &key,
-                e.position,
-                grab.get(),
-                draggable && e.button == MouseButton::Left && !app.filter(cx).active(),
-                &app.selection,
-                app.sessions.sections(),
-            );
-        }))
-        .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
-            if app.motion.reorder.accepts_click()
-                && !event.is_right_click()
-                && !event.is_middle_click()
-                && !app.select_click(&alias, event.modifiers(), window, cx)
-            {
-                app.open_detail(alias.clone(), bounds.clone(), window, cx);
+            if e.button == MouseButton::Left {
+                app.press_card(&key, e.position, grab.get(), draggable, cx);
             }
+        }))
+        .on_click(cx.listener(move |app, event, window, cx| {
+            app.click_card(&alias, CardTarget::Body(bounds.clone()), event, window, cx);
         }));
     let name = app.layout.display_name(&host.alias);
     let menu = organize::menu(&host.alias, cx);
@@ -285,10 +275,9 @@ fn checkbox(app: &Fleetop, alias: &str, cx: &Context<Fleetop>) -> Stateful<Div> 
         .when(app.selection.is_empty(), |c| {
             c.invisible().group_hover("host-card", |s| s.visible())
         })
-        // A drag never ends in a click here: its release stops propagation.
-        .on_click(cx.listener(move |app, _, _, cx| {
+        .on_click(cx.listener(move |app, event, window, cx| {
             cx.stop_propagation();
-            app.toggle_selected(&key, cx);
+            app.click_card(&key, CardTarget::Checkbox, event, window, cx);
         }))
         .child(
             row()
