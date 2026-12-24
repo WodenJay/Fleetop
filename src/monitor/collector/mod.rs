@@ -33,7 +33,11 @@ fn assemble(extra_sources: &str) -> String {
 fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> Vec<Snapshot> {
     use super::stream;
     use futures_lite::future;
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        process::Command,
+    };
 
     let dir = tempfile::tempdir().unwrap();
     for &(name, body) in tools {
@@ -43,9 +47,16 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
-    let output = Command::new("sh")
+    // Both shell discovery and Python's shutil.which must see only fixture vendor tools.
+    for name in [
+        "awk", "cat", "getconf", "grep", "od", "ps", "python3", "sh", "sleep", "timeout", "tr",
+        "users",
+    ] {
+        symlink(format!("/usr/bin/{name}"), dir.path().join(name)).unwrap();
+    }
+    let output = Command::new("/bin/sh")
         .current_dir(dir.path())
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+        .env("PATH", dir.path())
         .env("JOB_PID", std::process::id().to_string())
         .args([
             "-c",
