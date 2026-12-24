@@ -8,7 +8,9 @@ mod local;
 mod local;
 
 mod live;
-pub use live::{Dashboard, Device, Server, Settings, State, Status, StatusOptions};
+pub use live::{
+    Dashboard, Device, Outcome, Reconnect, Server, Settings, State, Status, StatusOptions,
+};
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -59,6 +61,10 @@ enum Request {
     Inventory,
     Dashboard(Option<u64>),
     Change(live::Change),
+    Reconnect {
+        aliases: Vec<String>,
+        wait: bool,
+    },
     Status {
         aliases: Vec<String>,
         after: Option<u64>,
@@ -223,7 +229,20 @@ impl Client {
     }
 
     pub fn reconnect(&mut self, aliases: Vec<String>) -> io::Result<()> {
-        self.change(live::Change::Reconnect(aliases)).map(drop)
+        self.request_reconnect(aliases, false).map(drop)
+    }
+
+    pub fn reconnect_and_wait(&mut self, aliases: Vec<String>) -> io::Result<Vec<Reconnect>> {
+        self.request_reconnect(aliases, true)
+    }
+
+    fn request_reconnect(
+        &mut self,
+        aliases: Vec<String>,
+        wait: bool,
+    ) -> io::Result<Vec<Reconnect>> {
+        send(&mut self.0, Request::Reconnect { aliases, wait })?;
+        receive(&mut self.0)
     }
 
     pub fn shutdown(mut self) -> io::Result<()> {
@@ -352,6 +371,9 @@ fn serve() -> io::Result<()> {
                             send(&mut conn, frame)
                         }
                         Request::Dashboard(after) => send(&mut conn, live.dashboard(after)),
+                        Request::Reconnect { aliases, wait } => {
+                            send(&mut conn, live.reconnect(&aliases, wait))
+                        }
                         Request::Change(change) => {
                             let (reply, result) = async_channel::bounded(1);
                             if changes.send_blocking((change, reply)).is_err() {

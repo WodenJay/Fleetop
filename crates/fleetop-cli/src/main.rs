@@ -1,6 +1,7 @@
 mod daemon;
 mod hosts;
 mod output;
+mod reconnect;
 mod status;
 mod watch;
 
@@ -14,6 +15,7 @@ Usage: fleetop [OPTIONS] [COMMAND]
 Commands:
   daemon     Start or check background monitoring
   status     Show live server and accelerator usage
+  reconnect  Retry failed SSH connections
   hosts      List configured SSH aliases, including hidden servers
   help       Show this guide
 
@@ -46,6 +48,41 @@ struct Options {
 }
 
 impl Options {
+    fn validate_aliases(
+        &self,
+        command: &str,
+        aliases: &[String],
+        errors: &mut Vec<Error>,
+    ) -> Option<ExitCode> {
+        if !self.help && !aliases.is_empty() {
+            match fleetop_core::daemon::Client::inventory() {
+                Ok((inventory, settings)) => {
+                    for alias in aliases {
+                        if !inventory.contains(alias) || settings.hidden.contains(alias) {
+                            errors.push(Error {
+                                code: "unknown_alias",
+                                vendor: None,
+                                alias: Some(alias.clone()),
+                                message: format!("Unknown or hidden SSH alias: {alias}"),
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    let code = if errors.is_empty() { 1 } else { 2 };
+                    errors.push(Error {
+                        code: "settings_read",
+                        vendor: None,
+                        message: e.to_string(),
+                        alias: None,
+                    });
+                    return Some(output::failure(command, self.json, code, errors));
+                }
+            }
+        }
+        (!errors.is_empty()).then(|| output::failure(command, self.json, 2, errors))
+    }
+
     fn flag(&mut self, arg: &str) -> bool {
         match arg {
             "--json" => self.json = true,
@@ -67,7 +104,12 @@ fn main() -> ExitCode {
     let mut args = vec![];
     for arg in std::env::args_os().skip(1) {
         match arg.into_string() {
-            Ok(arg) if matches!(command.as_deref(), Some("hosts" | "daemon" | "status")) => {
+            Ok(arg)
+                if matches!(
+                    command.as_deref(),
+                    Some("hosts" | "daemon" | "status" | "reconnect")
+                ) =>
+            {
                 args.push(arg)
             }
             Ok(arg) if options.flag(&arg) => (),
@@ -85,6 +127,7 @@ fn main() -> ExitCode {
     }
     match command {
         "status" => return status::run(options, args, errors),
+        "reconnect" => return reconnect::run(options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "" | "help" => (),

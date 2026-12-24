@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io,
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, mpsc},
     time::{Duration, Instant},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -49,6 +49,7 @@ pub struct Server {
     pub devices: Vec<Device>,
     pub error: Option<String>,
     pub retries_exhausted: bool,
+    pub retry_in_seconds: Option<u64>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -87,10 +88,12 @@ impl Server {
             diagnostics: vec![],
             error: None,
             retries_exhausted: false,
+            retry_in_seconds: None,
         };
         if let Some(failure) = &host.failure {
             row.state = State::Unreachable;
             row.retries_exhausted = failure.retry_at.is_none();
+            row.retry_in_seconds = failure.retry_in_seconds();
             row.error = Some(match &row.last_sample_at {
                 Some(at) => format!("{} Last sample stale ({at}).", failure.error),
                 None => failure.error.clone(),
@@ -213,7 +216,28 @@ pub(super) enum Change {
         preferences: Fields,
     },
     Preferences(Fields),
-    Reconnect(Vec<String>),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Reconnect {
+    pub alias: String,
+    pub outcome: Outcome,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    AlreadyOnline,
+    Connecting,
+    Retrying,
+    Recovered,
+    Failed,
+}
+
+struct Retry {
+    wake: async_channel::Receiver<()>,
+    reply: Option<mpsc::Sender<Result<(), String>>>,
 }
 
 type Pending = (Change, async_channel::Sender<Result<u64, String>>);
@@ -222,6 +246,7 @@ struct Readings {
     settings: Settings,
     settings_revision: u64,
     hosts: Vec<Snapshot>,
+    retries: HashMap<String, Retry>,
     revision: u64,
 }
 
@@ -260,6 +285,7 @@ impl Live {
                 settings,
                 settings_revision: 0,
                 hosts,
+                retries: HashMap::new(),
                 revision: 0,
             }),
             changed: Condvar::new(),
@@ -274,13 +300,10 @@ impl Live {
         mut document: Document,
     ) {
         let mut tasks = HashMap::new();
-        let mut restart = Vec::new();
         loop {
             {
                 let readings = self.readings.lock().unwrap();
-                tasks.retain(|alias, _| {
-                    !restart.contains(alias) && readings.hosts.iter().any(|h| &h.alias == alias)
-                });
+                tasks.retain(|alias, _| readings.hosts.iter().any(|h| &h.alias == alias));
                 for host in &readings.hosts {
                     tasks.entry(host.alias.clone()).or_insert_with(|| {
                         executor.spawn(self.clone().collect(host.alias.clone()))
@@ -290,8 +313,7 @@ impl Live {
             let Ok((change, reply)) = pending.recv().await else {
                 return;
             };
-            restart.clear();
-            let result = self.change(change, &mut file, &mut document, &mut restart);
+            let result = self.change(change, &mut file, &mut document);
             let _ = reply.try_send(result.map_err(|e| e.to_string()));
         }
     }
@@ -301,7 +323,6 @@ impl Live {
         change: Change,
         file: &mut SettingsFile,
         document: &mut Document,
-        restart: &mut Vec<String>,
     ) -> io::Result<u64> {
         let mut r = self.readings.lock().unwrap();
         match change {
@@ -320,6 +341,8 @@ impl Live {
                 document.save(file, &settings, preferences)?;
                 r.hosts
                     .retain(|h| !settings.organization.hidden.contains(&h.alias));
+                r.retries
+                    .retain(|alias, _| !settings.organization.hidden.contains(alias));
                 for alias in &self.aliases {
                     if settings.organization.hidden.contains(alias) {
                         continue;
@@ -336,67 +359,136 @@ impl Live {
                 r.settings = *settings;
                 r.settings_revision += 1;
             }
-            Change::Reconnect(aliases) => {
-                for host in &mut r.hosts {
-                    if (aliases.is_empty() || aliases.contains(&host.alias))
-                        && host.failure.as_mut().is_some_and(|f| f.retry_now())
-                    {
-                        restart.push(host.alias.clone());
-                    }
-                }
-            }
         }
         r.revision += 1;
         self.changed.notify_all();
         Ok(r.settings_revision)
     }
 
+    pub fn reconnect(&self, aliases: &[String], wait: bool) -> Vec<Reconnect> {
+        let mut r = self.readings.lock().unwrap();
+        let Readings { hosts, retries, .. } = &mut *r;
+        let mut rows = Vec::new();
+        let mut attempts = Vec::new();
+        for host in hosts {
+            if !aliases.is_empty() && !aliases.contains(&host.alias) {
+                continue;
+            }
+            let outcome = if let Some(retry) = retries.get_mut(&host.alias)
+                && host.failure.as_mut().is_some_and(|f| f.retry_now())
+            {
+                retry.reply = wait.then(|| {
+                    let (send, recv) = mpsc::channel();
+                    attempts.push((rows.len(), recv));
+                    send
+                });
+                retry.wake.close();
+                Outcome::Retrying
+            } else if aliases.is_empty() {
+                continue;
+            } else if host.failure.is_some() || host.last_seen.is_none() {
+                Outcome::Connecting
+            } else {
+                Outcome::AlreadyOnline
+            };
+            rows.push(Reconnect {
+                alias: host.alias.clone(),
+                outcome,
+                error: None,
+            });
+        }
+        if rows.iter().any(|row| row.outcome == Outcome::Retrying) {
+            r.revision += 1;
+            self.changed.notify_all();
+        }
+        drop(r);
+        let deadline = Instant::now() + StatusOptions::default().timeout;
+        for (index, attempt) in attempts {
+            let row = &mut rows[index];
+            match attempt.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Ok(())) => row.outcome = Outcome::Recovered,
+                Ok(Err(message)) => {
+                    row.outcome = Outcome::Failed;
+                    row.error = Some(message);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    row.outcome = Outcome::Failed;
+                    row.error = Some("No longer monitored.".into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    row.error = Some("Timed out waiting for the connection.".into())
+                }
+            }
+        }
+        rows
+    }
+
     async fn collect(self: Arc<Self>, alias: String) {
+        let mut attempt: Option<mpsc::Sender<Result<(), String>>> = None;
         loop {
             let (send, recv) = async_channel::bounded(1);
             let (result, _) = futures_lite::future::zip(monitor::run(alias.clone(), send), async {
                 while let Ok(mut sample) = recv.recv().await {
-                    self.update(&alias, |host, settings| {
+                    self.update(&alias, |host, settings, _| {
                         if let Some(rules) = settings.ignored.get(&alias) {
                             sample.apply_rules(rules);
                         }
                         host.observe(sample);
                     });
+                    if let Some(reply) = attempt.take() {
+                        let _ = reply.send(Ok(()));
+                    }
                 }
             })
             .await;
             let Err(error) = result else {
                 return;
             };
-            let Some(retry) = self.update(&alias, |host, _| {
-                host.fail(monitor::failure_message(&error).into())
-            }) else {
-                return;
-            };
-            // Isolated IPC tests can exercise the retry budget without a minute-long wait.
-            let retry = super::home()
+            let (message, transient) = monitor::failure(&error);
+            let delay = super::home()
                 .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
                 .and_then(|ms| ms.parse::<u32>().ok())
-                .map_or(retry, |ms| {
-                    Instant::now() + Duration::from_millis(ms.into())
-                });
-            async_io::Timer::at(retry).await;
+                .map(|ms| Duration::from_millis(ms.into()));
+            let (signal, wake) = async_channel::bounded(1);
+            let retry = self.update(&alias, |host, _, controls| {
+                controls.insert(alias.clone(), Retry { wake, reply: None });
+                host.connection_failed_at(message.into(), transient, Instant::now(), delay)
+            });
+            if let Some(reply) = attempt.take() {
+                let _ = reply.send(Err(message.into()));
+            }
+            if let Some(at) = retry {
+                futures_lite::future::or(signal.closed(), async {
+                    async_io::Timer::at(at).await;
+                })
+                .await;
+            } else {
+                signal.closed().await;
+            }
+            // A timer and a request at the deadline must share the same attempt.
+            let Some(control) = self.readings.lock().unwrap().retries.remove(&alias) else {
+                return;
+            };
+            attempt = control.reply;
         }
     }
 
     fn update<T: Default>(
         &self,
         alias: &str,
-        change: impl FnOnce(&mut Snapshot, &Settings) -> T,
+        change: impl FnOnce(&mut Snapshot, &Settings, &mut HashMap<String, Retry>) -> T,
     ) -> T {
         let mut readings = self.readings.lock().unwrap();
         let Readings {
-            hosts, settings, ..
+            hosts,
+            settings,
+            retries,
+            ..
         } = &mut *readings;
         let Some(host) = hosts.iter_mut().find(|h| h.alias == alias) else {
             return T::default();
         };
-        let result = change(host, settings);
+        let result = change(host, settings, retries);
         readings.revision += 1;
         self.changed.notify_all();
         result
@@ -455,15 +547,38 @@ impl Live {
         requested: Option<OffsetDateTime>,
         timeout: Duration,
     ) -> (u64, Status) {
+        let mut readings = self.readings.lock().unwrap();
+        if after.is_none() {
+            let Readings { hosts, retries, .. } = &mut *readings;
+            let mut started = false;
+            for host in hosts {
+                if (aliases.is_empty() || aliases.contains(&host.alias))
+                    && let Some(retry) = retries.get(&host.alias)
+                    && host
+                        .failure
+                        .as_mut()
+                        .is_some_and(|f| f.expedite(Instant::now()))
+                {
+                    retry.wake.close();
+                    started = true;
+                }
+            }
+            if started {
+                readings.revision += 1;
+                self.changed.notify_all();
+            }
+        }
         let (readings, wait) = self
             .changed
-            .wait_timeout_while(self.readings.lock().unwrap(), timeout, |r| {
+            .wait_timeout_while(readings, timeout, |r| {
                 if let Some(after) = after {
                     return r.revision == after;
                 }
                 let now = OffsetDateTime::now_utc();
-                r.selected(aliases)
-                    .any(|h| h.failure.is_none() && !eligible(h, now, requested))
+                r.selected(aliases).any(|h| match &h.failure {
+                    Some(f) => !f.can_retry_now(),
+                    None => !eligible(h, now, requested),
+                })
             })
             .unwrap();
         readings.status(aliases, requested, wait.timed_out())

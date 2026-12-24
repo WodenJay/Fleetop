@@ -71,19 +71,10 @@ fn status(host: &Snapshot, p: Colors) -> Option<Div> {
         .text_color(rgb(p.secondary))
         .line_height(dp(17.));
     if let Some(failure) = &host.failure {
-        let label = match failure.retry_at {
-            None => "Unreachable".to_owned(),
-            Some(at) => {
-                let remaining = at.saturating_duration_since(std::time::Instant::now());
-                if remaining.is_zero() {
-                    "Unreachable · Retrying…".to_owned()
-                } else {
-                    format!(
-                        "Unreachable · Retry in {}s",
-                        remaining.as_secs_f32().ceil() as u64
-                    )
-                }
-            }
+        let label = match failure.retry_in_seconds() {
+            None => "Unreachable · Retries exhausted".to_owned(),
+            Some(0) => "Unreachable · Retrying…".to_owned(),
+            Some(seconds) => format!("Unreachable · Retry in {seconds}s"),
         };
         return Some(
             message

@@ -24,6 +24,7 @@ fn main() {
         if (last == value && !smoke) || value.is_empty() { continue; }
         last = value;
         if last == "disconnect" { eprintln!("Connection lost"); return; }
+        if let Some(reason) = last.strip_prefix("failure:") { eprintln!("secret: {}", reason); return; }
         if last.starts_with("@fleetop:") {
             println!("{}", last);
             io::stdout().flush().unwrap();
