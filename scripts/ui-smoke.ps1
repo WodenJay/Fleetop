@@ -1,15 +1,15 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|background|autostart|peek|tile|drag|search|notes|draft|select|accelerators runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario tray|background|autostart|peek|tile|drag|search|notes|draft|select|accelerators|users runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','background','autostart','peek','tile','drag','search','notes','draft','select','accelerators')][string]$Scenario
+    [ValidateSet('tray','background','autostart','peek','tile','drag','search','notes','draft','select','accelerators','users')][string]$Scenario
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
 & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
 if ($LASTEXITCODE) { throw 'Fleetop build failed' }
-if ($Scenario -eq 'select') {
+if ($Scenario -in 'select','users') {
     & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
     if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
 }
@@ -87,6 +87,28 @@ gpu /dev/accel0
 gpu 0
 @fleetop:end
 '@ | Set-Content "$root\lab-02.sample" -Encoding ASCII
+}
+
+if ($Scenario -eq 'users') {
+    'Host lab-01 lab-02' | Set-Content "$root\.ssh\config" -Encoding ASCII
+    @'
+@fleetop:gpu
+0,T4,90,500,16000
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 0 1 300
+job 0 2 100
+job 0 3 -
+ps 1 lee 1 30
+ps 2 lee 1 20
+ps 3 sam 2 10
+args 1 121 2f7573722f62696e2f707974686f6e00747261696e2e707900
+@fleetop:system
+users lee sam jo
+@fleetop:end
+'@ | Set-Content "$root\lab-01.sample" -Encoding ASCII
+    '1024' | Set-Content "$root\lab-02.sample" -Encoding ASCII -NoNewline
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -218,6 +240,43 @@ function Test-Interaction($process) {
     Save-Window $process 1100 "$shots\before.png"
     $before = Get-Bounds $window
     switch ($Scenario) {
+        'users' {
+            Click 105 105
+            Capture users
+            if ((Changes before users 30 100 800 100) -lt 100) { throw 'Users view did not open' }
+            Click 920 139
+            Click 70 173
+            Capture jobs
+            if ((Changes users jobs 30 230 750 150) -lt 100) { throw 'Missing job details' }
+            foreach ($servers in 2,1) {
+                if ($servers -eq 1) {
+                    'disconnect' | Set-Content "$root\lab-02.sample" -Encoding ASCII -NoNewline
+                    Wait-Frames $window 1500
+                    Capture changed
+                }
+                $query = [Diagnostics.Process]::Start($cli)
+                $users = ($query.StandardOutput.ReadToEnd() | ConvertFrom-Json).data.users
+                if (!$query.WaitForExit(5000) -or $users.lee.servers -ne $servers -or $users.lee.devices -ne $servers `
+                    -or $users.lee.processes -ne ($servers+1) -or $users.lee.memory_mib -ne (300+100*$servers) `
+                    -or !$users.lee.memory_complete -or $users.sam.processes -ne 1 -or $users.sam.memory_complete -or $users.jo) {
+                    throw 'Unexpected CLI usage'
+                }
+                $query.Dispose()
+            }
+            if ((Changes jobs changed 30 125 1000 400) -lt 60) { throw 'Jobs did not refresh' }
+            Click 905 24
+            Wait-Frames $window 400
+            foreach ($ch in 'SAM'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Capture filtered
+            if ((Changes changed filtered 30 195 700 150) -lt 100) { throw 'Users not filtered' }
+            Send-Input $window 0x100 27 1
+            Send-Input $window 0x101 27 1
+            Save-Window $process 440 "$shots\narrow.png"
+            Save-Window $process 1100 "$shots\cleared.png"
+            Click 54 105
+            Capture restored
+            if ((Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).users_view) { throw 'Did not return to Servers' }
+        }
         'accelerators' {
             Click 78 199
             [void](Move-Pointer 500 400)
@@ -475,8 +534,9 @@ $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
 $start.EnvironmentVariables['FLEETOP_HOME'] = $root
 $start.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
-if ($Scenario -eq 'select') {
+if ($Scenario -in 'select','users') {
     $cli = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", 'status lab-01 --json')
+    if ($Scenario -eq 'users') { $cli.Arguments = 'status --by-user --json' }
     $cli.UseShellExecute = $false
     $cli.CreateNoWindow = $true
     $cli.RedirectStandardOutput = $true

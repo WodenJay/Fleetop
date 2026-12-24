@@ -145,6 +145,7 @@ pub struct Layout {
     pub shortcut_mode: ShortcutMode,
     pub scale: Scale,
     pub mode: Mode,
+    pub users_view: bool,
     window_sizes: HashMap<Mode, Size<Pixels>>,
     window_origin: Option<Point<Pixels>>,
     pub tile: bool,
@@ -308,6 +309,16 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::model::Snapshot;
+
+    #[test]
+    fn fresh_dashboard_defaults_to_servers_and_remembers_users() {
+        let mut layout: Layout = serde_json::from_str("{}").unwrap();
+        assert!(!layout.users_view);
+        layout.users_view = true;
+        let restored: Layout =
+            serde_json::from_value(serde_json::to_value(layout).unwrap()).unwrap();
+        assert!(restored.users_view);
+    }
 
     fn process_with_args(args: &str) -> crate::model::Process {
         let host = crate::monitor::sample_frame(
