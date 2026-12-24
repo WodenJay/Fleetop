@@ -11,6 +11,8 @@ mod alerts;
 pub use alerts::{Alert, AlertDevice, Condition, Trigger};
 mod devices;
 pub use devices::{DeviceDetails, DeviceUser};
+mod inspect;
+pub use inspect::Point as HistoryPoint;
 mod live;
 pub use live::{
     Dashboard, Device, Job, JobDevice, Jobs, Outcome, Reconnect, Server, Settings, State, Status,

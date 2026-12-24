@@ -4,6 +4,7 @@ mod filters;
 mod free;
 mod group;
 mod hosts;
+mod inspect;
 mod note;
 mod organize;
 mod output;
@@ -24,6 +25,7 @@ Usage: fleetop [OPTIONS] [COMMAND]
 Commands:
   daemon     Start, restart or check background monitoring
   status     Show live server and accelerator usage
+  inspect    Show one server's system, accelerators, jobs and recent trends
   reconnect  Retry failed SSH connections
   devices    List accelerators, users and hardware readings
   free       List confirmed free accelerators
@@ -139,6 +141,7 @@ fn main() -> ExitCode {
                             | "group"
                             | "daemon"
                             | "status"
+                            | "inspect"
                             | "devices"
                             | "free"
                             | "ps"
@@ -171,7 +174,9 @@ fn main() -> ExitCode {
     }
     match command {
         "reconnect" => return reconnect::run(options, args, errors),
-        "status" | "devices" | "free" | "ps" => return query::run(command, options, args, errors),
+        "status" | "inspect" | "devices" | "free" | "ps" => {
+            return query::run(command, options, args, errors);
+        }
         "ignore" | "unignore" => return rules::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "group" => return group::run(options, args, errors),

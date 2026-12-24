@@ -26,6 +26,8 @@ pub struct StatusOptions {
     pub fresh: bool,
     pub timeout: Duration,
     pub jobs: Jobs,
+    pub inspect: bool,
+    pub history: bool,
 }
 
 impl Default for StatusOptions {
@@ -37,6 +39,8 @@ impl Default for StatusOptions {
             fresh: false,
             timeout: Duration::from_secs(15),
             jobs: Jobs::None,
+            inspect: false,
+            history: false,
         }
     }
 }
@@ -127,6 +131,7 @@ pub struct JobDevice {
 pub struct Status {
     pub servers: Vec<Server>,
     pub removed: Vec<String>,
+    pub inspection: Option<super::inspect::Inspection>,
     pub(super) device_data: std::collections::BTreeMap<String, super::devices::DeviceData>,
     pub summary: Totals,
     pub users: BTreeMap<String, crate::users::Usage>,
@@ -175,6 +180,20 @@ pub struct Device {
 }
 
 impl Server {
+    pub fn process_visibility(&self) -> &'static str {
+        if self.jobs.is_none() {
+            "unavailable"
+        } else if self
+            .diagnostics
+            .iter()
+            .any(|d| d.code.is_failure() || d.code == crate::model::Cause::Incomplete)
+        {
+            "partial"
+        } else {
+            "complete"
+        }
+    }
+
     fn status(
         host: &Snapshot,
         now: OffsetDateTime,
@@ -1063,6 +1082,7 @@ impl Readings {
         let settings = &self.document.settings;
         let mut servers = Vec::new();
         let mut device_data = BTreeMap::new();
+        let mut inspection = None;
         let mut live = Vec::new();
         for host in self.selected(aliases, options) {
             let selection = options
@@ -1088,6 +1108,14 @@ impl Readings {
                     host.alias.clone(),
                     super::devices::DeviceData::new(host, &devices, &selection),
                 );
+            }
+            if options.inspect && inspection.is_none() {
+                inspection = Some(super::inspect::Inspection::new(
+                    host,
+                    eligible,
+                    settings.organization.note(&host.alias),
+                    options.history.then_some(now),
+                ));
             }
             let mut server = Server::status(
                 host,
@@ -1138,6 +1166,7 @@ impl Readings {
             Status {
                 servers,
                 removed,
+                inspection,
                 device_data,
                 summary,
                 users,
