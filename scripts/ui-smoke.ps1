@@ -961,7 +961,26 @@ if ($usesCli) {
     $cli.RedirectStandardOutput = $true
     Set-FixtureEnvironment $cli
 }
-if ($Scenario -eq 'background') { $start.EnvironmentVariables['FLEETOP_RESUME'] = '{"background":true}' }
+if ($Scenario -eq 'background') {
+    # An update must initialize the desktop without showing it or starting monitoring.
+    $start.Arguments = '--version --check-startup'
+    $start.RedirectStandardOutput = $true
+    $probe = [Diagnostics.Process]::Start($start)
+    try {
+        $output = $probe.StandardOutput.ReadToEndAsync()
+        for ($i = 0; !$probe.WaitForExit(25); $i++) {
+            if ($i -ge 1200) { throw 'Desktop startup check timed out' }
+            if ([Shot]::OtherVisibleWindow($probe.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Desktop check showed a window' }
+        }
+        if ($probe.ExitCode -or $output.Result.Trim() -notmatch '^fleetop-gui \S+ ready$' -or (Test-Path "$root\lab-01.sessions")) { throw 'Desktop startup check failed' }
+    } finally {
+        if (!$probe.HasExited) { $probe.Kill(); $probe.WaitForExit() }
+        $probe.Dispose()
+    }
+    $start.RedirectStandardOutput = $false
+    $start.Arguments = '--ui-smoke --tray'
+    $start.EnvironmentVariables['FLEETOP_RESUME'] = '{"background":true}'
+}
 $notes = @{}
 if (!$Scenario -or $Scenario -in 'notes','coldpeek','stop') {
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()

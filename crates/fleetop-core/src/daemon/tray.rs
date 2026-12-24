@@ -141,7 +141,8 @@ pub(super) fn desktop_available() -> bool {
                 std::mem::size_of_val(&flags) as u32,
                 std::ptr::null_mut(),
             ) != 0
-                && flags.dwFlags & windows_sys::Win32::UI::WindowsAndMessaging::WSF_VISIBLE as u32 != 0
+                && flags.dwFlags & windows_sys::Win32::UI::WindowsAndMessaging::WSF_VISIBLE as u32
+                    != 0
         }
     }
     #[cfg(target_os = "macos")]
