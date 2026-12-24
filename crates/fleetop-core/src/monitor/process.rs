@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Rows {
     complete: BTreeSet<DeviceId>,
     jobs: BTreeMap<u32, Process>,
+    ambiguous: BTreeSet<u32>,
 }
 
 impl Rows {
@@ -68,13 +69,30 @@ impl Rows {
                 }
             }
             (_, ["ps", pid, user, cpu, elapsed]) if let Some(job) = self.job(pid) => {
+                if job.user.as_deref().is_some_and(|old| old != *user) {
+                    let pid = job.pid;
+                    self.ambiguous.insert(pid);
+                    return;
+                }
                 job.user = Some(user.to_string());
                 job.cpu_percent = cpu.parse().ok();
                 job.runtime_secs = elapsed.parse().ok();
             }
             (_, ["args", pid, ticks, rest @ ..]) if let Some(job) = self.job(pid) => {
-                job.start_ticks = ticks.parse().ok();
-                job.command = rest.first().and_then(|hex| command(hex));
+                let start = ticks.parse().ok();
+                let command = rest.first().and_then(|hex| command(hex));
+                if (job.start_ticks.is_some() && job.start_ticks != start)
+                    || job
+                        .command
+                        .as_ref()
+                        .is_some_and(|old| command.as_ref().is_none_or(|new| old.hash != new.hash))
+                {
+                    let pid = job.pid;
+                    self.ambiguous.insert(pid);
+                    return;
+                }
+                job.start_ticks = start;
+                job.command = command;
             }
             (_, [] | ["ps" | "args", ..]) | (None, _) => {}
             (Some(vendor), _) => {
@@ -88,6 +106,16 @@ impl Rows {
     }
 
     pub(super) fn apply(&mut self, host: &mut Snapshot) {
+        // Conflicting records for a PID cannot establish which process used the device.
+        for pid in &self.ambiguous {
+            if let Some(job) = self.jobs.get_mut(pid) {
+                *job = Process {
+                    pid: *pid,
+                    devices: std::mem::take(&mut job.devices),
+                    ..Default::default()
+                };
+            }
+        }
         for i in 0..host.gpus.len() {
             let gpu = &mut host.gpus[i];
             let failed = host.diagnostics.iter().any(|d| {

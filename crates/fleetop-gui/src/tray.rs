@@ -146,8 +146,11 @@ pub async fn run(
     while let Ok(command) = events.recv().await {
         match command {
             Command::Exit => {
-                cx.update(|cx| cx.quit());
-                break;
+                if view.update(cx, |app, cx| app.finish_note(cx)) {
+                    cx.update(|cx| cx.quit());
+                    break;
+                }
+                window::show(&view, cx).await;
             }
             Command::Show => {
                 peek::dismiss(&view, cx).await;

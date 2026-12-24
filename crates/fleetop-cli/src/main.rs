@@ -3,11 +3,13 @@ mod devices;
 mod free;
 mod group;
 mod hosts;
+mod note;
 mod organize;
 mod output;
 mod ps;
 mod query;
 mod reconnect;
+mod rules;
 mod visibility;
 mod watch;
 
@@ -25,8 +27,11 @@ Commands:
   devices    List accelerators, users and hardware readings
   free       List confirmed free accelerators
   ps         List jobs using accelerators
+  ignore     Ignore an exact command selected by live PID
+  unignore   Remove a saved rule by ID
   hosts      List configured SSH aliases, including hidden servers
   group      List and organize server groups
+  note       Read, set or clear a server note
   hide       Exclude SSH aliases from ordinary monitoring
   unhide     Restore SSH aliases to ordinary monitoring
   rename     Set or clear a display name
@@ -136,6 +141,9 @@ fn main() -> ExitCode {
                             | "devices"
                             | "free"
                             | "ps"
+                            | "note"
+                            | "ignore"
+                            | "unignore"
                             | "hide"
                             | "unhide"
                             | "reconnect"
@@ -163,9 +171,11 @@ fn main() -> ExitCode {
     match command {
         "reconnect" => return reconnect::run(options, args, errors),
         "status" | "devices" | "free" | "ps" => return query::run(command, options, args, errors),
+        "ignore" | "unignore" => return rules::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
         "group" => return group::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
+        "note" => return note::run(options, args, errors),
         "hide" | "unhide" => return visibility::run(command, options, args, errors),
         "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),
         "" | "help" => (),
