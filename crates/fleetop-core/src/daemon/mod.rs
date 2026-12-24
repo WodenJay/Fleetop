@@ -63,6 +63,7 @@ enum Request {
         aliases: Vec<String>,
         after: Option<u64>,
     },
+    Refresh(Vec<String>),
     Shutdown,
 }
 
@@ -254,13 +255,19 @@ pub struct Subscription<'a> {
 
 impl Subscription<'_> {
     pub fn next_status(&mut self) -> io::Result<Status> {
-        send(
-            &mut self.client.0,
-            Request::Status {
-                aliases: self.aliases.clone(),
-                after: self.after,
-            },
-        )?;
+        self.read(Request::Status {
+            aliases: self.aliases.clone(),
+            after: self.after,
+        })
+    }
+
+    /// Read the latest frame without waiting for another observation.
+    pub fn refresh(&mut self) -> io::Result<Status> {
+        self.read(Request::Refresh(self.aliases.clone()))
+    }
+
+    fn read(&mut self, request: Request) -> io::Result<Status> {
+        send(&mut self.client.0, request)?;
         let (revision, status) = receive(&mut self.client.0)?;
         self.after = Some(revision);
         Ok(status)
@@ -317,6 +324,7 @@ fn serve() -> io::Result<()> {
                         Request::Status { aliases, after } => {
                             send(&mut conn, live.status(&aliases, after))
                         }
+                        Request::Refresh(aliases) => send(&mut conn, live.refresh(&aliases)),
                         Request::Shutdown => {
                             let _ = stop.send_blocking(Ok(conn));
                             break;

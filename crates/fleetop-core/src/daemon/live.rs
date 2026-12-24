@@ -18,6 +18,7 @@ use std::{
 pub struct Status {
     pub servers: Vec<Server>,
     pub summary: Totals,
+    pub users: std::collections::BTreeMap<String, crate::users::Usage>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -28,6 +29,7 @@ pub struct Server {
     pub memory: Memory,
     pub devices: Vec<Device>,
     pub error: Option<String>,
+    pub retries_exhausted: bool,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -60,10 +62,12 @@ impl From<&Snapshot> for Server {
             devices: vec![],
             diagnostics: vec![],
             error: None,
+            retries_exhausted: false,
         };
         if let Some(failure) = &host.failure {
             row.state = State::Unreachable;
             row.error = Some(failure.error.clone());
+            row.retries_exhausted = failure.retry_at.is_none();
         } else if host.live() {
             row.state = State::Online;
             row.cpu_percent = host.cpu_percent;
@@ -324,6 +328,13 @@ impl Live {
             }) else {
                 return;
             };
+            // Isolated IPC tests can exercise the retry budget without a minute-long wait.
+            let retry = super::home()
+                .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
+                .and_then(|ms| ms.parse::<u32>().ok())
+                .map_or(retry, |ms| {
+                    Instant::now() + Duration::from_millis(ms.into())
+                });
             async_io::Timer::at(retry).await;
         }
     }
@@ -390,7 +401,6 @@ impl Live {
     }
 
     pub fn status(&self, aliases: &[String], after: Option<u64>) -> (u64, Status) {
-        let selected = |h: &&Snapshot| aliases.is_empty() || aliases.contains(&h.alias);
         let (readings, _) = self
             .changed
             .wait_timeout_while(
@@ -400,16 +410,38 @@ impl Live {
                     if let Some(after) = after {
                         return r.revision == after;
                     }
-                    r.hosts
-                        .iter()
-                        .filter(selected)
+                    r.selected(aliases)
                         .any(|h| !h.live() && h.failure.is_none())
                 },
             )
             .unwrap();
-        let hosts = readings.hosts.iter().filter(selected);
+        readings.status(aliases)
+    }
+
+    pub fn refresh(&self, aliases: &[String]) -> (u64, Status) {
+        self.readings.lock().unwrap().status(aliases)
+    }
+}
+
+impl Readings {
+    fn selected(&self, aliases: &[String]) -> impl Iterator<Item = &Snapshot> + Clone {
+        self.hosts
+            .iter()
+            .filter(move |h| aliases.is_empty() || aliases.contains(&h.alias))
+    }
+
+    fn status(&self, aliases: &[String]) -> (u64, Status) {
+        let hosts = self.selected(aliases);
         let summary = summary::totals(hosts.clone());
+        let users = crate::users::summarize(hosts.clone());
         let servers = hosts.map(Server::from).collect();
-        (readings.revision, Status { servers, summary })
+        (
+            self.revision,
+            Status {
+                servers,
+                summary,
+                users,
+            },
+        )
     }
 }

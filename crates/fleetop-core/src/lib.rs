@@ -7,5 +7,6 @@ pub mod process;
 pub mod settings;
 pub mod summary;
 mod transport;
+pub mod users;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

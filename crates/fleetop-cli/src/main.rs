@@ -2,6 +2,7 @@ mod daemon;
 mod hosts;
 mod output;
 mod status;
+mod watch;
 
 use output::Error;
 use std::process::ExitCode;

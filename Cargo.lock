@@ -1624,12 +1624,14 @@ name = "fleetop-cli"
 version = "0.8.0"
 dependencies = [
  "fleetop-core",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
  "terminal_size",
  "time",
  "unicode-width",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
