@@ -53,13 +53,15 @@ pub(super) fn action(id: usize, rule: IgnoreRule, ignore: bool, cx: &Context<Fle
                 return;
             };
             let alias = &detail.alias;
-            app.sessions
-                .set_ignored(&mut app.layout, alias, &rule, ignore);
+            app.layout
+                .commit(|layout| layout.set_ignored(alias, &rule, ignore));
+            if app.layout.error.is_none() {
+                app.sessions.reset_confirmation(alias);
+            }
             if app.layout.ignored(alias).is_empty() {
                 detail.table.ignored = false;
             }
             app.motion.invalidate(alias);
-            app.layout.save();
             cx.notify();
         }))
 }

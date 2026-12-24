@@ -6,7 +6,10 @@ use std::{
 };
 
 pub fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("Fleetop/layout.json"))
+    std::env::var_os("FLEETOP_HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::config_dir)
+        .map(|dir| dir.join("Fleetop/layout.json"))
 }
 
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -109,19 +112,19 @@ pub fn edit(
 pub const PINNED: &str = "Pinned";
 pub const UNREACHABLE: &str = "Unreachable";
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Note {
     pub text: String,
     pub updated: i64,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Group {
     name: String,
     aliases: Vec<String>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Organization {
     groups: Vec<Group>,

@@ -8,7 +8,9 @@ mod local;
 mod local;
 
 mod live;
-pub use live::{Device, Job, JobDevice, Jobs, Server, State, Status, StatusOptions};
+pub use live::{
+    Dashboard, Device, Job, JobDevice, Jobs, Server, Settings, State, Status, StatusOptions,
+};
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -57,6 +59,8 @@ pub struct Info {
 enum Request {
     Info,
     Inventory,
+    Dashboard(Option<u64>),
+    Change(live::Change),
     Status {
         aliases: Vec<String>,
         after: Option<u64>,
@@ -184,6 +188,46 @@ impl Client {
         }
     }
 
+    pub fn dashboard(&mut self) -> DashboardFeed<'_> {
+        DashboardFeed {
+            client: self,
+            after: None,
+        }
+    }
+
+    fn change(&mut self, change: live::Change) -> io::Result<u64> {
+        send(&mut self.0, Request::Change(change))?;
+        receive::<Result<u64, String>>(&mut self.0)?.map_err(io::Error::other)
+    }
+
+    pub fn commit(&mut self, revision: u64, settings: Settings) -> io::Result<u64> {
+        self.change(live::Change::Commit {
+            revision,
+            settings: Box::new(settings),
+            preferences: Default::default(),
+        })
+    }
+
+    pub fn commit_layout(&mut self, revision: u64, layout: &impl Serialize) -> io::Result<u64> {
+        let document =
+            live::Document::open(serde_json::from_value(serde_json::to_value(layout)?)?)?;
+        self.change(live::Change::Commit {
+            revision,
+            settings: Box::new(document.settings),
+            preferences: document.preferences,
+        })
+    }
+
+    pub fn save_preferences(&mut self, layout: &impl Serialize) -> io::Result<()> {
+        let preferences = serde_json::from_value(serde_json::to_value(layout)?)?;
+        self.change(live::Change::Preferences(preferences))
+            .map(drop)
+    }
+
+    pub fn reconnect(&mut self, aliases: Vec<String>) -> io::Result<()> {
+        self.change(live::Change::Reconnect(aliases)).map(drop)
+    }
+
     pub fn shutdown(mut self) -> io::Result<()> {
         send(&mut self.0, Request::Shutdown)?;
         let mut byte = [0];
@@ -200,6 +244,20 @@ impl Client {
             Err(e) => Err(e),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
+    }
+}
+
+pub struct DashboardFeed<'a> {
+    client: &'a mut Client,
+    after: Option<u64>,
+}
+
+impl DashboardFeed<'_> {
+    pub fn next_frame(&mut self) -> io::Result<Dashboard> {
+        send(&mut self.client.0, Request::Dashboard(self.after))?;
+        let (revision, frame) = receive(&mut self.client.0)?;
+        self.after = Some(revision);
+        Ok(frame)
     }
 }
 
@@ -249,9 +307,12 @@ pub fn entry() {
 
 fn serve() -> io::Result<()> {
     let mut listener = endpoint(home().as_deref())?.listen()?;
-    let (aliases, settings) = crate::inventory::current()?;
+    let (aliases, file, fields) = crate::inventory::open()?;
+    let document = live::Document::open(fields)?;
     let executor = async_executor::LocalExecutor::new();
-    let live = live::Live::start(&executor, aliases, settings);
+    let live = live::Live::start(aliases, document.settings.clone());
+    let (changes, pending) = async_channel::unbounded();
+    let resident = live.clone();
     let clients = Arc::new(AtomicUsize::new(0));
     let (stop, stopped) = async_channel::bounded(1);
     thread::spawn(move || {
@@ -264,6 +325,7 @@ fn serve() -> io::Result<()> {
                 }
             };
             let (clients, live, stop) = (clients.clone(), live.clone(), stop.clone());
+            let changes = changes.clone();
             clients.fetch_add(1, Ordering::Relaxed);
             thread::spawn(move || {
                 let mut conn = BufReader::new(stream);
@@ -291,6 +353,17 @@ fn serve() -> io::Result<()> {
                             };
                             send(&mut conn, frame)
                         }
+                        Request::Dashboard(after) => send(&mut conn, live.dashboard(after)),
+                        Request::Change(change) => {
+                            let (reply, result) = async_channel::bounded(1);
+                            if changes.send_blocking((change, reply)).is_err() {
+                                break;
+                            }
+                            let Ok(result) = result.recv_blocking() else {
+                                break;
+                            };
+                            send(&mut conn, result)
+                        }
                         Request::Shutdown => {
                             let _ = stop.send_blocking(Ok(conn));
                             break;
@@ -304,8 +377,14 @@ fn serve() -> io::Result<()> {
             });
         }
     });
-    let result =
-        futures_lite::future::block_on(executor.run(stopped.recv())).map_err(io::Error::other)?;
+    let result = futures_lite::future::block_on(executor.run(futures_lite::future::or(
+        stopped.recv(),
+        async {
+            resident.manage(&executor, pending, file, document).await;
+            Err(async_channel::RecvError)
+        },
+    )))
+    .map_err(io::Error::other)?;
     // Cancel SSH children before releasing the requesting client.
     drop(executor);
     result.map(drop)
