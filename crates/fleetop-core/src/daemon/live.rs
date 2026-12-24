@@ -421,7 +421,7 @@ type Pending = (Change, async_channel::Sender<Result<u64, String>>);
 struct Readings {
     document: Document,
     file: SettingsFile,
-    confirmations: HashMap<String, crate::model::Confirmation>,
+    confirmations: HashMap<(String, String), crate::model::Confirmation>,
     sources: Sources,
     destinations: HashMap<String, [u8; 32]>,
     settings_revision: u64,
@@ -681,8 +681,7 @@ impl Live {
                     return Ok(current.cloned());
                 }
                 if armed {
-                    let mut alert = Alert::new(alias)?;
-                    alert.condition = condition;
+                    let alert = Alert::new(alias, condition)?;
                     next.alerts.push(alert.clone());
                     added = Some(alert);
                 } else {
@@ -836,15 +835,21 @@ impl Live {
             return T::default();
         };
         let result = change(host, &document.settings, retries);
-        if let Some(index) = document
-            .alerts
-            .iter()
-            .position(|alert| alert.triggered.is_none() && alert.targets == [alias])
-            && let Some(trigger) = document.alerts[index]
-                .observe(host, confirmations.entry(alias.to_owned()).or_default())
-        {
+        let mut completed = Vec::new();
+        for (index, alert) in document.alerts.iter().enumerate() {
+            if alert.watches(alias) {
+                let key = (alert.id.clone(), alias.to_owned());
+                if let Some(trigger) = alert.observe(host, confirmations.entry(key).or_default()) {
+                    completed.push((index, trigger));
+                }
+            }
+        }
+        if !completed.is_empty() {
             let mut next = document.clone();
-            next.alerts[index].triggered = Some(trigger);
+            let count = completed.len();
+            for (index, trigger) in completed {
+                next.alerts[index].triggered = Some(trigger);
+            }
             let sound = next
                 .preferences
                 .get("alert_sound")
@@ -852,8 +857,9 @@ impl Live {
                 .unwrap_or_default();
             match readings.save(next) {
                 Ok(()) => {
-                    readings.confirmations.remove(alias);
-                    alerts::deliver(alias, sound);
+                    for _ in 0..count {
+                        alerts::deliver(alias, sound);
+                    }
                 }
                 Err(error) => eprintln!("Could not save alert for {alias}: {error}"),
             }
@@ -1007,8 +1013,10 @@ impl StatusOptions {
 impl Readings {
     fn save(&mut self, next: Document) -> io::Result<()> {
         self.file.save(&next)?;
-        self.confirmations.retain(|alias, _| {
-            next.alerts.iter().any(|alert| alert.armed(alias))
+        self.confirmations.retain(|(id, alias), _| {
+            next.alerts
+                .iter()
+                .any(|alert| alert.id == *id && alert.watches(alias))
                 && next.settings.ignored.get(alias) == self.document.settings.ignored.get(alias)
         });
         self.document = next;
@@ -1026,7 +1034,7 @@ impl Readings {
         if previous.is_none() && host.failure.is_none() {
             return false;
         }
-        self.confirmations.remove(alias);
+        self.confirmations.retain(|(_, target), _| target != alias);
         self.retries.remove(alias);
         *host = Snapshot {
             alias: alias.to_owned(),
@@ -1053,7 +1061,7 @@ impl Readings {
         self.hosts
             .retain(|h| aliases.contains(&h.alias) && needed(&h.alias));
         self.confirmations
-            .retain(|alias, _| aliases.contains(alias) && needed(alias));
+            .retain(|(_, alias), _| aliases.contains(alias) && needed(alias));
         self.destinations
             .retain(|alias, _| aliases.contains(alias) && needed(alias));
         self.retries

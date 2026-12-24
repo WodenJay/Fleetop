@@ -551,6 +551,7 @@ function Test-Interaction($process) {
             Capture conditions
             foreach ($field in @(@(197,'nvidia'),@(259,'H100'),@(321,'4'),@(383,'64GiB'))) {
                 Click 550 $field[0]
+                Wait-Frames $window 200
                 foreach ($ch in $field[1].ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
             }
             Capture filled

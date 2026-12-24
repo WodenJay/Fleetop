@@ -119,20 +119,24 @@ impl Trigger {
 }
 
 impl Alert {
-    pub(super) fn new(alias: String) -> std::io::Result<Self> {
+    pub(super) fn new(alias: String, condition: Condition) -> std::io::Result<Self> {
         use ring::rand::{SystemRandom, generate};
         let bytes = generate(&SystemRandom::new())
             .map_err(|_| std::io::Error::other("Cannot assign alert ID"))?;
         Ok(Self {
             id: format!("{:032x}", u128::from_be_bytes(bytes.expose())),
             targets: vec![alias],
-            condition: Condition::AnyFree,
+            condition,
             triggered: None,
         })
     }
 
     pub fn armed(&self, alias: &str) -> bool {
         self.triggered.is_none() && self.targets == [alias] && self.condition == Condition::AnyFree
+    }
+
+    pub(super) fn watches(&self, alias: &str) -> bool {
+        self.triggered.is_none() && self.targets.iter().any(|target| target == alias)
     }
 
     pub(super) fn observe(
