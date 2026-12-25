@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|update|incompatible|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|update|incompatible|notes|draft|select|alerts|accelerators|users|filters|about runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','update','incompatible','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario,
+    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','update','incompatible','notes','draft','select','alerts','accelerators','users','filters','about')][string]$Scenario,
     [switch]$OwnFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -361,6 +361,14 @@ function Test-Interaction($process) {
         Capture filtered
     }
     switch ($Scenario) {
+        'about' {
+            Click 968 24
+            Capture general
+            Click 80 296
+            Capture about
+            if ((Changes general about 270 160 800 420) -lt 300) { throw 'About did not open' }
+            if ((Changes general about 20 320 210 135) -gt 20) { throw 'About expanded sidebar entries' }
+        }
         'filters' {
             $top = if ($Mode -eq 'overview') { 105 } else { 111 }
             $corner = if ($Mode -eq 'overview') { 163 } else { 173 }

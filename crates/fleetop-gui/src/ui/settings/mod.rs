@@ -22,7 +22,6 @@ use crate::app::Fleetop;
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct SettingsDraft {
     pub page: usize,
-    pub group: Option<usize>,
     pub template: String,
 }
 
@@ -54,10 +53,8 @@ fn autostart(change: Option<bool>) -> bool {
 
 impl SettingsPanel {
     pub(super) fn draft(&self, cx: &App) -> SettingsDraft {
-        let index = self.state.read(cx).selected_index();
         SettingsDraft {
-            page: index.page_ix,
-            group: index.group_ix,
+            page: self.state.read(cx).selected_index().page_ix,
             template: self.template.read(cx).value().to_string(),
         }
     }
@@ -75,7 +72,7 @@ impl SettingsPanel {
                 state.set_selected_index(
                     SelectIndex {
                         page_ix: draft.page,
-                        group_ix: draft.group,
+                        group_ix: None,
                     },
                     cx,
                 )

@@ -18,6 +18,16 @@ use crate::{
     update::history,
 };
 
+// SettingGroup::title also creates a sidebar entry. Keep headings in the page only.
+fn section(title: &'static str) -> SettingGroup {
+    SettingGroup::new().item(SettingItem::render(move |_, _, cx| {
+        div()
+            .text_color(rgb(palette(cx).muted))
+            .line_height(relative(1.25))
+            .child(title)
+    }))
+}
+
 pub(super) fn page(view: WeakEntity<Fleetop>, updates: Entity<Updates>) -> SettingPage {
     let shown = view.clone();
     let automatic = SettingField::switch(
@@ -70,9 +80,8 @@ pub(super) fn page(view: WeakEntity<Fleetop>, updates: Entity<Updates>) -> Setti
                 .on_click(move |_, _, cx| crate::ui::open_url(cx, url))
         })
     };
-    let mut group = SettingGroup::new()
-        .title("Desktop updates")
-        .item(SettingItem::render(move |_, _, _| updates.clone()));
+    let mut group =
+        section("Desktop updates").item(SettingItem::render(move |_, _, _| updates.clone()));
     // Cargo installations cannot update themselves.
     if crate::update::DISTRIBUTION {
         group = group.item(
@@ -86,15 +95,12 @@ pub(super) fn page(view: WeakEntity<Fleetop>, updates: Entity<Updates>) -> Setti
         .group(SettingGroup::new().item(header))
         .group(group)
         .group(
-            SettingGroup::new()
-                .title("Update History")
-                .item(SettingItem::render(|options, window, cx| {
-                    render_update_history(options.layout() == Axis::Vertical, window, cx)
-                })),
+            section("Update History").item(SettingItem::render(|options, window, cx| {
+                render_update_history(options.layout() == Axis::Vertical, window, cx)
+            })),
         )
         .group(
-            SettingGroup::new()
-                .title("Links")
+            section("Links")
                 .item(SettingItem::new(
                     "Source code",
                     link("GitHub", env!("CARGO_PKG_REPOSITORY")),

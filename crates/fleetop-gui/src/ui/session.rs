@@ -189,7 +189,6 @@ mod tests {
         Session {
             settings: Some(SettingsDraft {
                 page: 2,
-                group: None,
                 template: "ssh {".into(),
             }),
             note: Some(Draft {
