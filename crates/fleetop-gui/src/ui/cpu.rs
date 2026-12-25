@@ -1,5 +1,5 @@
 use super::{
-    Colors, MONO, chart, dot, dp,
+    Colors, MONO, chart, dp,
     metrics::{memory, percent, ram_bar},
     organize, palette, row, status_dot,
 };
@@ -212,23 +212,23 @@ pub(super) fn card(
         .pt(dp(7.))
         .border_t_1()
         .border_color(rgb(p.line))
-        .gap(dp(9.))
-        .children(h.cpu.top.iter().map(|(login, cores)| {
-            let color = app.motion.users.color(login, &h.ssh_user, p);
-            let name = if login == &h.ssh_user {
-                "You"
-            } else {
-                login.as_str()
-            };
+        .gap(dp(5.))
+        .children(h.cpu.top.iter().enumerate().map(|(i, (login, cores))| {
+            let mine = login == &h.ssh_user;
             row()
                 .min_w_0()
-                .gap(dp(4.))
-                .child(dot(color))
+                .gap(dp(5.))
+                .when(i > 0, |r| r.child("·"))
                 .child(
                     div()
                         .truncate()
                         .text_color(rgb(p.secondary))
-                        .child(name.to_owned()),
+                        .when(mine, |d| d.font_weight(FontWeight::BOLD))
+                        .child(if mine {
+                            "You".to_owned()
+                        } else {
+                            login.clone()
+                        }),
                 )
                 .child(div().font_family(MONO).child(format!("{cores:.1}")))
         }))
