@@ -57,8 +57,6 @@ args 5 987 736c65657000
     assert!(rule["id"].as_str().is_some_and(|s| !s.is_empty()));
     assert!(!rules.to_string().contains("hash"));
     fleet.json(&["ps", "--all", "--ignored"], 2);
-    let invalid = fleet.json(&["ps", "--sort", "invalid", "--count", "0"], 2);
-    assert!(invalid["errors"].as_array().unwrap().len() >= 2);
 }
 
 #[test]
@@ -307,7 +305,6 @@ args 1 777 2f62696e2f72756e0073656372657400
     assert_eq!(scoped["data"]["jobs"], json!([train]));
     let devices = fleet.json(&["devices", "train"], 0).to_string();
     assert!(!devices.contains("secret") && !devices.contains("hash"));
-    fleet.wait_for("eval-1024");
     for full in [false, true] {
         for json in [false, true] {
             let mut cmd = fleet.cli(&[

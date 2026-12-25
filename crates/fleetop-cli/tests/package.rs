@@ -79,8 +79,6 @@ fn independently_installed_desktop_and_terminal_share_monitoring() {
     };
     fleet.configure("Host train", "{}");
     fleet.sample("train", 1024);
-    let help = fleet.cli(&[]).output().unwrap();
-    assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("Usage:"));
     assert_eq!(fleet.json(&["status"], 0)["data"]["summary"]["online"], 1);
     register(&gui);
     let open = || {

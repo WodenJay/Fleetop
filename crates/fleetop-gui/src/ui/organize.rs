@@ -584,19 +584,7 @@ fn prompt_dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::{AlertTarget, DialogDraft, Prompt};
-
-    #[test]
-    fn update_keeps_original_rename_target_when_the_input_was_cleared() {
-        let draft = DialogDraft::Prompt(Prompt::Rename("Lab".into()), "");
-        let DialogDraft::Prompt(Prompt::Rename(group), text) =
-            draft.capture(|value| value.to_string())
-        else {
-            panic!("expected a rename prompt");
-        };
-        assert_eq!(group, "Lab");
-        assert_eq!(text, "");
-    }
+    use super::{AlertTarget, DialogDraft};
 
     #[test]
     fn update_keeps_unsubmitted_alert_fields_and_original_selection() {

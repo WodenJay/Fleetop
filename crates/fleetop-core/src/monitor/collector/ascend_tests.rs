@@ -121,6 +121,20 @@ fn failed_ascend_inventory_drops_only_its_own_chips_until_recovery() {
         .find(|g| g.id.vendor == Vendor::Nvidia)
         .unwrap();
     assert_eq!(t4.utilization_history.len(), 3);
+
+    let chip = host
+        .gpus
+        .iter()
+        .find(|g| g.id.vendor == Vendor::Ascend)
+        .unwrap();
+    assert_eq!(chip.index, "0:0");
+    assert_eq!(chip.model, "910B3");
+    assert_eq!(chip.utilization, Some(0));
+    assert_eq!(chip.memory.used_mib, Some(3318));
+    assert_eq!(chip.memory.total_mib, Some(65536));
+    assert_eq!(chip.temperature_c, Some(43));
+    assert_eq!(chip.power_w, Some(101.8));
+    assert!(chip.idle());
 }
 
 #[test]
@@ -150,19 +164,4 @@ fn inventory_excludes_management_chips_and_keeps_full_model_names() {
     let host = sample(&report);
     assert_eq!(host.gpus.len(), 2);
     assert_eq!(host.gpus[0].model, "Ascend 310P3");
-}
-
-#[test]
-fn empty_chip_reports_ai_core_and_hbm_occupancy() {
-    let host = sample(SINGLE);
-    let [chip] = &host.gpus[..] else { panic!() };
-    assert_eq!(chip.id.vendor, Vendor::Ascend);
-    assert_eq!(chip.index, "0:0");
-    assert_eq!(chip.model, "910B3");
-    assert_eq!(chip.utilization, Some(0));
-    assert_eq!(chip.memory.used_mib, Some(3318));
-    assert_eq!(chip.memory.total_mib, Some(65536));
-    assert_eq!(chip.temperature_c, Some(43));
-    assert_eq!(chip.power_w, Some(101.8));
-    assert!(chip.idle());
 }

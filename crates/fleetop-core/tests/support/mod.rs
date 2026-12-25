@@ -164,6 +164,10 @@ impl Fleet {
         .unwrap();
     }
 
+    #[allow(
+        dead_code,
+        reason = "Only some integration test binaries need to wait for fixture signals"
+    )]
     pub fn wait_for(&self, name: &str) {
         let start = Instant::now();
         while !self.0.path().join(name).exists() {
