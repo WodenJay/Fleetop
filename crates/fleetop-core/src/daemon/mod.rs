@@ -20,17 +20,15 @@ mod tray;
 pub mod update;
 pub use alerts::{Alert, AlertDevice, AlertTarget, Condition, Trigger};
 pub use tray::show as open_gui;
-mod devices;
-pub use devices::{DeviceDetails, DeviceUser};
-mod inspect;
-pub use inspect::Point as HistoryPoint;
 mod live;
-pub use live::{
-    Dashboard, Device, IgnoreTarget, Job, JobDevice, Jobs, Outcome, Reconnect, RuleStatus, Server,
-    Settings, State, Status, StatusOptions,
-};
+pub use live::{Dashboard, Outcome, Reconnect, Settings};
+mod status;
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+pub use status::{
+    Device, DeviceDetails, DeviceUser, HistoryPoint, IgnoreTarget, Job, JobDevice, Jobs,
+    RuleStatus, Server, State, Status, StatusOptions,
+};
 use std::{
     env,
     io::{self, BufRead, BufReader, Read, Write},
