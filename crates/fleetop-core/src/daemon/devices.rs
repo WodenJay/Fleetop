@@ -88,6 +88,8 @@ impl DeviceDetails {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct DeviceData {
+    #[serde(default)]
+    ssh_user: String,
     qualified: bool,
     diagnostics: Vec<Diagnostic>,
     details: Vec<DeviceDetails>,
@@ -100,6 +102,7 @@ impl DeviceData {
         selection: &crate::filter::Selection,
     ) -> Self {
         Self {
+            ssh_user: host.ssh_user.clone(),
             qualified: host.vendor_labels(),
             diagnostics: host
                 .diagnostics
@@ -118,6 +121,19 @@ impl DeviceData {
 impl Status {
     pub(crate) fn vendor_labels(&self, alias: &str) -> bool {
         self.device_data.get(alias).is_some_and(|d| d.qualified)
+    }
+
+    pub fn ssh_user(&self, alias: &str) -> Option<&str> {
+        self.device_data
+            .get(alias)
+            .map(|data| data.ssh_user.as_str())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn device_details(&self, alias: &str) -> &[DeviceDetails] {
+        self.device_data
+            .get(alias)
+            .map_or(&[], |data| &data.details)
     }
 
     pub fn device_diagnostics(&self, alias: &str) -> &[Diagnostic] {

@@ -2,6 +2,7 @@ mod devices;
 mod free;
 mod inspect;
 mod ps;
+mod tui;
 mod watch;
 
 use crate::{
@@ -58,6 +59,10 @@ pub fn run(
     args: Vec<String>,
     mut errors: Vec<Error>,
 ) -> ExitCode {
+    use std::io::IsTerminal;
+    let shortcut = command == "tui";
+    let command = if shortcut { "status" } else { command };
+    let mut interactive = shortcut;
     let mut aliases = vec![];
     let mut flags = ReportFlags::default();
     let mut watch = watch::Watch::default();
@@ -75,6 +80,7 @@ pub fn run(
             _ if options.flag(&arg) => (),
             _ if job_option && flags.ps.flag(&arg, &mut args, &mut errors) => (),
             "--require-match" if command != "inspect" => flags.require_match = true,
+            "--tui" => interactive = true,
             "--fresh" => query.fresh = true,
             "--history" if command == "inspect" => query.history = true,
             "--timeout" => {
@@ -114,6 +120,17 @@ pub fn run(
         }
     }
     watch.validate(&mut errors);
+    if interactive && !options.help {
+        if watch.enabled || options.json || flags.share || flags.require_match {
+            errors.push(Error::input(
+                "Do not combine TUI mode with --watch, --json, --share or --require-match.",
+            ));
+        } else if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+            errors.push(Error::input(
+                "TUI mode requires an interactive terminal on stdin and stdout.",
+            ));
+        }
+    }
     if query.filter.mine && query.filter.user.is_some() {
         errors.push(Error::input("Do not combine --mine with --user."));
     }
@@ -136,6 +153,7 @@ pub fn run(
     }
     if options.help {
         let help = match command {
+            _ if shortcut => tui::HELP,
             "inspect" => inspect::HELP,
             "devices" => devices::HELP,
             "free" => free::HELP,
@@ -144,13 +162,21 @@ pub fn run(
         };
         println!(
             "{}",
-            help.replace("{watch_help}", watch::HELP)
-                .replace("{filter_help}", &crate::filters::help(command))
+            help.replace(
+                "{watch_help}",
+                &format!(
+                    "  --tui             Open interactive monitoring (Ctrl+P commands, q quit)\n{}",
+                    watch::HELP
+                )
+            )
+            .replace("{filter_help}", &crate::filters::help(command))
         );
         return ExitCode::SUCCESS;
     }
     let display = |status: &Status| report(command, &options, status, &flags, &aliases);
-    let result = if watch.enabled {
+    let result = if interactive {
+        tui::run(command, aliases.clone(), query, &flags, options.no_color)
+    } else if watch.enabled {
         watch.run(aliases.clone(), query, options.json, display)
     } else {
         Client::start().and_then(|mut client| {

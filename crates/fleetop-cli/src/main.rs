@@ -21,6 +21,7 @@ Commands:
   gui        Open or activate the Fleetop desktop
   update     Check, install or configure CLI and shared daemon updates
   daemon     Start, restart or check background monitoring
+  tui        Open the interactive live dashboard
   status     Show live server and accelerator usage
   inspect    Show one server's system, accelerators, jobs and recent trends
   reconnect  Retry failed SSH connections
@@ -176,7 +177,7 @@ fn main() -> ExitCode {
     match command {
         "update" => return update::run(options, args, errors),
         "reconnect" => return reconnect::run(options, args, errors),
-        "status" | "inspect" | "devices" | "free" | "ps" => {
+        "tui" | "status" | "inspect" | "devices" | "free" | "ps" => {
             return query::run(command, options, args, errors);
         }
         "ignore" | "unignore" => return rules::run(command, options, args, errors),
