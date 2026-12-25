@@ -112,7 +112,8 @@ impl Fleetop {
                 .any(|s| s.name == PINNED && s.hosts.is_empty());
         let overview = self.layout.mode == crate::settings::Mode::Overview;
         let chrome = 1. - tile_progress;
-        let users = self.layout.users_view && tile_progress == 0.;
+        let cpu = self.layout.cpu_view;
+        let users = !cpu && self.layout.users_view && tile_progress == 0.;
         let heading = row()
             .h(dp(HEADING_HEIGHT * chrome))
             .overflow_hidden()
@@ -121,29 +122,44 @@ impl Fleetop {
             .gap(dp(8.))
             .text_color(rgb(p.muted))
             .text_size(dp(11.))
-            .children(
-                [(false, "Servers"), (true, "Users")].map(|(target, label)| {
+            .when(cpu, |r| {
+                r.child(
                     div()
-                        .id(label)
-                        .cursor_pointer()
                         .text_size(dp(14.))
+                        .text_color(rgb(p.text))
                         .font_weight(FontWeight::BOLD)
-                        .when(users == target, |tab| tab.text_color(rgb(p.text)))
-                        .hover(move |tab| tab.text_color(rgb(p.text)))
-                        .child(label)
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if app.layout.users_view != target {
-                                app.selection.clear();
-                                app.overlays.cards_rebuilt();
-                                app.layout.users_view = target;
-                                app.layout.save();
-                                cx.notify();
-                            }
-                        }))
-                }),
-            )
-            .when(!users, |heading| heading.child(self.filter_heading(cx)))
-            .when(!users && overview && width >= 465., |heading| {
+                        .child("Servers"),
+                )
+                .child(div().flex_1())
+                .child(super::cpu::legend(overview, p))
+            })
+            .when(!cpu, |r| {
+                r.children(
+                    [(false, "Servers"), (true, "Users")].map(|(target, label)| {
+                        div()
+                            .id(label)
+                            .cursor_pointer()
+                            .text_size(dp(14.))
+                            .font_weight(FontWeight::BOLD)
+                            .when(users == target, |tab| tab.text_color(rgb(p.text)))
+                            .hover(move |tab| tab.text_color(rgb(p.text)))
+                            .child(label)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if app.layout.users_view != target {
+                                    app.selection.clear();
+                                    app.overlays.cards_rebuilt();
+                                    app.layout.users_view = target;
+                                    app.layout.save();
+                                    cx.notify();
+                                }
+                            }))
+                    }),
+                )
+            })
+            .when(!cpu && !users, |heading| {
+                heading.child(self.filter_heading(cx))
+            })
+            .when(!cpu && !users && overview && width >= 465., |heading| {
                 heading
                     .child(cards::ring(p).size(dp(9.)))
                     .child("Free")
@@ -152,7 +168,7 @@ impl Fleetop {
                     .child(super::dot(p.users[1]).ml(dp(4.)))
                     .child("Others")
             })
-            .when(!users && !overview && width >= 590., |heading| {
+            .when(!cpu && !users && !overview && width >= 590., |heading| {
                 heading
                     .child(
                         div()
@@ -203,9 +219,10 @@ impl Fleetop {
                         .child(PINNED),
                 )
             }))
-            .when(!users && self.filters.open && tile_progress == 0., |body| {
-                body.child(self.filter_panel(cx))
-            })
+            .when(
+                !cpu && !users && self.filters.open && tile_progress == 0.,
+                |body| body.child(self.filter_panel(cx)),
+            )
             .children(self.layout.error.clone())
             .children(self.sessions.error.clone());
         if users {
@@ -289,10 +306,18 @@ impl Fleetop {
                         .text_size(dp(10.5))
                         .child(hosts.len().to_string()),
                 )
-                .when(!totals.nvidia_only() && width >= 500., |header| {
+                .when(cpu && totals.online > 0, |r| {
+                    r.child(
+                        div()
+                            .text_color(rgb(p.muted))
+                            .text_size(dp(11.))
+                            .child(super::cpu::summary(hosts.iter().copied())),
+                    )
+                })
+                .when(!cpu && !totals.nvidia_only() && width >= 500., |header| {
                     header.child(super::titlebar::vendor_summary(&totals, width < 850.))
                 })
-                .when(totals.nvidia_only() && devices > 0, |header| {
+                .when(!cpu && totals.nvidia_only() && devices > 0, |header| {
                     header.child(
                         div()
                             .font_family(super::MONO)
@@ -352,7 +377,16 @@ impl Fleetop {
                                             .pt(dp(6.))
                                             .pb(dp(4.))
                                     })
-                                    .when(!overview, |grid| {
+                                    .when(cpu && !overview, |grid| {
+                                        let count =
+                                            ((cards_width + 12.) / 333.).floor().max(1.) as u16;
+                                        grid.grid()
+                                            .grid_cols(count)
+                                            .gap(dp(12.))
+                                            .pt(dp(8.))
+                                            .pb(dp(6.))
+                                    })
+                                    .when(!cpu && !overview, |grid| {
                                         grid.flex().flex_wrap().gap(dp(12.)).pt(dp(8.)).pb(dp(6.))
                                     })
                                     .when(hosts.is_empty() && reorder.dragging(), |grid| {

@@ -1,3 +1,5 @@
+mod cpu;
+pub use cpu::{Cpu, CpuProcess, LogicalCpu};
 mod diagnostic;
 mod history;
 pub use diagnostic::{Cause, Diagnostic, Measurement};
@@ -178,6 +180,8 @@ pub struct Snapshot {
     pub alias: String,
     pub ssh_user: String,
     pub cpu_percent: Option<u8>,
+    #[serde(default)]
+    pub cpu: Cpu,
     pub cpu_history: Vec<Sample>,
     pub absent_charts: Vec<history::AbsentChart>,
     pub cores: Option<u32>,

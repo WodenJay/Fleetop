@@ -25,7 +25,8 @@ pub(in crate::ui) struct Reorder {
     positions: Positions,
     last: Option<Instant>,
     dt: f32,
-    view: Option<(f32, Mode, bool)>,
+    view: Option<(f32, Mode, bool, bool)>,
+    anchor: Option<(String, Pixels)>,
     press: Option<Session>,
     suppress_click: bool,
     hidden: std::collections::HashSet<String>,
@@ -145,7 +146,32 @@ impl Fleetop {
         if let Some(p) = &mut state.press {
             p.dwell(self.sessions.sections(), &mut self.motion.fold, now);
         }
-        let view = (width, self.layout.mode, searching);
+        // Resource cards reflow at different widths and heights. Anchor to the
+        // first visible server across that layout pass, not the old pixel offset.
+        if let Some((alias, y)) = state.anchor.take()
+            && let Some((_, bounds)) = state.grid.borrow().cards.iter().find(|(a, _)| *a == alias)
+        {
+            let old = state.scroll.offset();
+            state.scroll.set_offset(point(
+                old.x,
+                (old.y + y - bounds.origin.y).clamp(-state.scroll.max_offset().y, px(0.)),
+            ));
+        }
+        if state.view.is_some_and(|(_, mode, _, cpu)| {
+            cpu != self.layout.cpu_view || mode != self.layout.mode
+        }) && state.scroll.offset().y < px(0.)
+        {
+            let viewport = state.scroll.bounds();
+            state.anchor = state
+                .grid
+                .borrow()
+                .cards
+                .iter()
+                .find(|(_, b)| viewport.intersects(b))
+                .map(|(alias, b)| (alias.clone(), b.origin.y.max(viewport.origin.y)));
+            window.request_animation_frame();
+        }
+        let view = (width, self.layout.mode, searching, self.layout.cpu_view);
         if state.view.replace(view) != Some(view) {
             state.positions.retain(|_| false);
         } else {

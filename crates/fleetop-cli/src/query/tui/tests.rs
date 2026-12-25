@@ -97,6 +97,183 @@ fn overview_and_split_inspection_keep_the_original_target_on_return() {
 }
 
 #[test]
+fn resource_and_layout_switch_independently_on_the_selected_server() {
+    let mut app = App {
+        status: Some(mixed()),
+        ..Default::default()
+    };
+    screen(&mut app, 80, 24);
+    app.press(KeyCode::Down);
+    app.press(KeyCode::Char('r'));
+    let cards = screen(&mut app, 80, 24);
+    assert!(
+        cards.contains("CPU CARDS") && cards.contains("▶eval") && cards.contains("r GPU/CPU"),
+        "{cards}"
+    );
+    app.press(KeyCode::Tab);
+    let overview = screen(&mut app, 80, 24);
+    assert!(
+        overview.contains("CPU OVERVIEW") && overview.contains("▶eval"),
+        "{overview}"
+    );
+    app.press(KeyCode::Char('r'));
+    let gpu = screen(&mut app, 80, 24);
+    assert!(gpu.contains("○ Free") && gpu.contains("▶eval"), "{gpu}");
+}
+
+#[test]
+fn manual_scroll_keeps_the_visible_server_when_resource_changes() {
+    let mut app = App {
+        status: Some(cpu_status()),
+        ..Default::default()
+    };
+    screen(&mut app, 40, 12);
+    app.press(KeyCode::PageDown);
+    screen(&mut app, 40, 12);
+    app.press(KeyCode::PageDown);
+    let scrolled = screen(&mut app, 40, 12);
+    assert!(scrolled.contains("eval"), "{scrolled}");
+    app.press(KeyCode::Char('r'));
+    let switched = screen(&mut app, 40, 12);
+    assert!(
+        switched.contains("eval") && !switched.contains("▶train"),
+        "{switched}"
+    );
+}
+
+#[test]
+fn cpu_status_suspends_device_filters_and_restores_them_on_return() {
+    let mut app = App {
+        status: Some(cpu_status()),
+        ..Default::default()
+    };
+    app.filters
+        .edit(View::Status, "--mine --vendor nvidia --group Lab")
+        .unwrap();
+    app.press(KeyCode::Char('r'));
+    let query = app.subscription().options;
+    assert!(!query.filter.mine && query.filter.vendor.is_none());
+    let view = screen(&mut app, 100, 24);
+    assert!(
+        view.contains("--group Lab") && !view.contains("--mine") && view.contains("1.0/4 cores"),
+        "{view}"
+    );
+    app.press(KeyCode::Char('r'));
+    assert!(app.subscription().options.filter.mine);
+}
+
+#[test]
+fn only_status_and_inspect_subscribe_to_cpu_readings() {
+    let mut app = App::default();
+    assert!(app.subscription().options.cpu);
+    for view in [View::Devices, View::Free, View::Ps] {
+        app.change(view);
+        assert!(!app.subscription().options.cpu);
+        assert!(app.detail_subscription("train").options.cpu);
+    }
+}
+
+fn cpu_status() -> Status {
+    let mut data = serde_json::to_value(mixed()).unwrap();
+    let server = &mut data["servers"][0];
+    server["cpu_percent"] = json!(25);
+    server["memory"] = json!({"used_mib":2048,"total_mib":8192});
+    server["cpu"] = json!({
+        "model":"EPYC", "cores":4, "used_cores":1.0,
+        "logical":[{"id":0,"percent":0},{"id":1,"percent":null},{"id":2,"percent":100},{"id":3,"percent":0}],
+        "trend":[0,null,100], "top":[["ana",0.8],["lee",0.2]]
+    });
+    serde_json::from_value(data).unwrap()
+}
+
+#[test]
+fn cpu_cards_show_logical_heat_usage_and_top_logins_even_without_color() {
+    let mut app = App {
+        status: Some(cpu_status()),
+        mono: true,
+        ..Default::default()
+    };
+    app.press(KeyCode::Char('r'));
+    let cards = screen(&mut app, 80, 24);
+    for text in [
+        "EPYC",
+        "CPU 25%",
+        "1.0/4 cores",
+        "░·█░",
+        "▁·█",
+        "RAM 2/8G",
+        "ana 0.8",
+        "You (lee) 0.2",
+        "8×H100",
+    ] {
+        assert!(cards.contains(text), "{text} missing: {cards}");
+    }
+    app.press(KeyCode::Char(']'));
+    assert!(screen(&mut app, 80, 24).contains("CPU 1 · —"));
+    app.press(KeyCode::Tab);
+    let overview = screen(&mut app, 80, 24);
+    assert!(
+        overview.contains("░·█░") && overview.contains("RAM 2/8G") && !overview.contains("H100"),
+        "{overview}"
+    );
+}
+
+#[test]
+fn inspect_switches_in_place_to_flat_cpu_processes_and_back() {
+    let mut detail = cpu_status();
+    detail.inspection = Some(serde_json::from_value(json!({"load":1.75})).unwrap());
+    detail.servers[0].cpu.as_mut().unwrap().processes = Some(
+        serde_json::from_value(json!([
+            {"pid":84,"user":"ana","program":"compile","percent":125.5},
+            {"pid":31,"user":"lee","program":"index","percent":null}
+        ]))
+        .unwrap(),
+    );
+    let mut app = App {
+        status: Some(mixed()),
+        detail: Some(detail),
+        ..Default::default()
+    };
+    screen(&mut app, 120, 24);
+    app.press(KeyCode::Enter);
+    app.press(KeyCode::Char('r'));
+    let frame = screen(&mut app, 120, 24);
+    for text in [
+        "Inspect · train",
+        "eval",
+        "CPU 2: 100%",
+        "Load 1.75",
+        "▁·█",
+        "RAM",
+        "125.5%",
+        "compile",
+        "index",
+    ] {
+        assert!(frame.contains(text), "{text} missing: {frame}");
+    }
+    assert!(frame.find("compile") < frame.find("index") && !frame.contains("DEVICES"));
+    app.press(KeyCode::Char('r'));
+    assert!(screen(&mut app, 120, 24).contains("DEVICES"));
+}
+
+#[test]
+fn switching_resource_in_inspect_keeps_the_original_card_visible_on_return() {
+    let mut app = App {
+        status: Some(cpu_status()),
+        ..Default::default()
+    };
+    screen(&mut app, 80, 12);
+    app.press(KeyCode::Down);
+    screen(&mut app, 80, 12);
+    app.press(KeyCode::Enter);
+    app.press(KeyCode::Char('r'));
+    screen(&mut app, 80, 12);
+    app.press(KeyCode::Esc);
+    let frame = screen(&mut app, 80, 12);
+    assert!(frame.contains("▶eval"), "{frame}");
+}
+
+#[test]
 fn live_table_sort_and_header_click_keep_device_identity() {
     let mut app = App {
         view: View::Devices,

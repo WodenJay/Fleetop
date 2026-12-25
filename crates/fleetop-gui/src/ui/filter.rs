@@ -23,6 +23,7 @@ impl Criteria {
 #[derive(Default)]
 pub(super) struct Filter {
     search: String,
+    pub cpu: bool,
     pub criteria: Criteria,
 }
 
@@ -78,6 +79,9 @@ impl Filter {
             if !host.live() || !host.gpus.iter().any(|gpu| rows.device(gpu)) {
                 return false;
             }
+        }
+        if self.cpu {
+            return host.matches_cpu(layout.display_name(&host.alias), &self.search);
         }
         let contains = |value: &str| value.to_lowercase().contains(&self.search);
         contains(&host.alias)

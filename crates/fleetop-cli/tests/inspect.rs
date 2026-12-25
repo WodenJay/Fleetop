@@ -23,6 +23,63 @@ MemAvailable: 1024
 @fleetop:end";
 
 #[test]
+fn cpu_subscriptions_share_the_collector_but_only_inspection_gets_processes() {
+    use fleetop_core::daemon::{Client, StatusOptions};
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    let frame = |t| {
+        fleet.frame("train", &format!("@fleetop:gpu\n@fleetop:system\nclock 100 {t}\ncpu {t} 0 0 {t} 0 0 0 0\ncpu0 {t} 0 0 {t} 0 0 0 0\ntask 7 lee 1 {t}00 0 compile\n@fleetop:end"))
+    };
+    frame(10);
+    fleet.json(&["status"], 0);
+    let mut client = Client::connect_isolated(fleet.0.path()).unwrap().unwrap();
+    let mut cards = client
+        .subscribe(vec!["train".into()])
+        .with_options(StatusOptions {
+            cpu: true,
+            watch: true,
+            ..Default::default()
+        });
+    cards.next_status().unwrap();
+    frame(11);
+    let status = cards.next_status().unwrap();
+    let cpu = status.servers[0].cpu.as_ref().unwrap();
+    assert_eq!(cpu.top, [("lee".into(), 1.)]);
+    assert_eq!(cpu.logical[0].percent, Some(50));
+    assert_eq!(cpu.trend.last(), Some(&Some(50.)));
+    assert!(cpu.processes.is_none());
+    drop(cards);
+    for (text, expected) in [("compile", 1), ("H100", 0)] {
+        let mut search = client
+            .subscribe(vec!["train".into()])
+            .with_options(StatusOptions {
+                cpu: true,
+                cpu_search: Some(text.into()),
+                ..Default::default()
+            });
+        assert_eq!(search.next_status().unwrap().servers.len(), expected);
+    }
+    let mut detail = client
+        .subscribe(vec!["train".into()])
+        .with_options(StatusOptions {
+            cpu: true,
+            inspect: true,
+            ..Default::default()
+        });
+    let status = detail.next_status().unwrap();
+    let process = &status.servers[0]
+        .cpu
+        .as_ref()
+        .unwrap()
+        .processes
+        .as_ref()
+        .unwrap()[0];
+    assert_eq!(process.program, "compile");
+    assert_eq!(process.percent, Some(100.));
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
 fn inspect_keeps_system_and_visible_jobs_when_one_vendor_fails() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");

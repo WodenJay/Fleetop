@@ -99,7 +99,7 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
                 r#"export FRAME=0
 getconf() {{ echo 8; }}
 users() {{ cat "$1"; }}
-ps() {{ case ",$3," in *",$JOB_PID,"*) echo "$JOB_PID lee 25 60";; esac; }}
+ps() {{ case "$1" in -e) echo "$JOB_PID lee";; *) echo "$JOB_PID lee 25 60";; esac; }}
 sleep() {{ [ "$1" = 10 ]; }}
 {script}"#
             ),
@@ -163,6 +163,9 @@ ASCEND
         assert_eq!(host.ram.used_mib, Some(5));
         assert_eq!(host.uptime_secs, Some(5623));
         assert_eq!(host.cores, Some(8));
+        let cpu = &host.cpu.processes.as_ref().unwrap()[0];
+        assert_eq!(cpu.pid, JOB_PID);
+        assert_eq!(cpu.program, "python");
         assert_eq!(host.logged_in.as_ref().unwrap(), &["lee"]);
         assert_eq!(host.gpus[0].temperature_c, Some(71));
         let jobs = host.processes.as_ref().unwrap();

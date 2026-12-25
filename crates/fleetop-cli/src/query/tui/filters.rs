@@ -40,10 +40,37 @@ pub(super) struct Filters {
     pub sort: Option<String>,
 }
 
+impl super::App {
+    pub(super) fn active_filters(&self, view: View) -> Filters {
+        let mut filters = self.filters.clone();
+        if self.cpu && view == View::Status {
+            let search = filters.options.filter.search.take();
+            filters.options.filter = Default::default();
+            filters.options.filter.search = search;
+        }
+        filters
+    }
+}
+
 impl Filters {
+    pub fn device_constraints(&self) -> bool {
+        let f = &self.options.filter;
+        f.mine || f.user.is_some() || f.vendor.is_some()
+    }
+    pub fn restore_device_constraints(&mut self, previous: &Self) -> Result<(), String> {
+        if self.device_constraints() {
+            return Err("Switch to GPU to filter by device or user.".into());
+        }
+        let search = self.options.filter.search.take();
+        self.options.filter = previous.options.filter.clone();
+        self.options.filter.search = search;
+        Ok(())
+    }
+
     pub fn query(&self, view: View) -> StatusOptions {
         let mut q = self.options.clone();
         q.watch = true;
+        q.cpu = matches!(view, View::Status | View::Inspect);
         q.inspect = view == View::Inspect;
         q.history = q.inspect;
         q.device_rows = matches!(view, View::Devices | View::Free);

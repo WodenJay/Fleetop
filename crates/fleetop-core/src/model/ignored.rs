@@ -68,6 +68,7 @@ impl Snapshot {
             .extend(jobs.extract_if(.., |job| rules.iter().any(|rule| rule.matches(job))));
         if had_ignored || !self.ignored_processes.is_empty() {
             self.refresh_allocations();
+            self.rank_cpu_users();
         }
     }
 }

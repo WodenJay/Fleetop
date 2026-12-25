@@ -51,6 +51,26 @@ processes() {
     done
 }
 
+# Use a single ps for login names, not lifetime %CPU or full command lines.
+cpu_tasks() {
+    ps -e -o pid=,user:256= | awk '
+        NF == 2 && $1 ~ /^[0-9]+$/ {
+            path = "/proc/" $1 "/stat"
+            ok = (getline stat < path)
+            close(path)
+            if (ok != 1 || !match(stat, /^[0-9]+ \(.*\) /)) next
+            name = substr(stat, 1, RLENGTH-2)
+            sub(/^[0-9]+ \(/, "", name)
+            gsub(/[^ -~]/, "?", name)
+            split(substr(stat, RLENGTH+1), f, " ")
+            if (f[12] ~ /^[0-9]+$/ && f[13] ~ /^[0-9]+$/ && f[20] ~ /^[0-9]+$/)
+                print "task", $1, $2, f[20], f[12], f[13], name
+        }
+    ' | tr -cd '\12\40-\176'
+}
+
+hz=$(getconf CLK_TCK)
+model=$(awk -F ': ' '/^model name[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo 2>/dev/null | tr -cd '\40-\176')
 while :; do
     # Start the timer with the work so slow rounds never overlap or accumulate delay.
     sleep "$interval" &
@@ -60,10 +80,13 @@ while :; do
     printf '%s\n' "$readings"
     processes "$readings"
     printf '%s\n' '@fleetop:system'
-    read -r cpu < /proc/stat && printf '%s\n' "$cpu"
+    grep -E '^cpu[0-9]* ' /proc/stat
+    [ -z "$model" ] || printf 'model %s\n' "$model"
     cores=$(getconf _NPROCESSORS_ONLN) && printf 'cores %s\n' "$cores"
     read -r load < /proc/loadavg && printf 'load %s\n' "$load"
     read -r uptime < /proc/uptime && printf 'uptime %s\n' "$uptime"
+    [ -z "$hz" ] || printf 'clock %s %s\n' "$hz" "${uptime%% *}"
+    cpu_tasks
     grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
     if [ -r /var/run/utmp ] && sessions=$(users /var/run/utmp); then
         printf 'users %s\n' "$sessions"

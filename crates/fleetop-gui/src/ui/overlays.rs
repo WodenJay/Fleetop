@@ -16,7 +16,7 @@ fn anchored(alias: &str, detail: Option<&str>, visible: impl Fn(&str) -> bool) -
 }
 
 impl Overlays {
-    pub(super) fn detail(&self) -> Option<&Detail> {
+    pub(crate) fn detail(&self) -> Option<&Detail> {
         self.detail.as_ref()
     }
 

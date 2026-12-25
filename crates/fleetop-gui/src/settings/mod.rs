@@ -121,6 +121,7 @@ pub struct Layout {
     pub shortcut_mode: ShortcutMode,
     pub scale: Scale,
     pub mode: Mode,
+    pub cpu_view: bool,
     pub users_view: bool,
     window_sizes: HashMap<Mode, Size<Pixels>>,
     window_origin: Option<Point<Pixels>>,
