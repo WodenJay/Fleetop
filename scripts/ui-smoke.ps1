@@ -41,13 +41,8 @@ if ($OwnFixture) {
 }
 
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
-& cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
-if ($LASTEXITCODE) { throw 'Fleetop build failed' }
 $usesCli = $Scenario -in 'stop','tray','select','notes','users','alerts','filters','accelerators'
-if ($usesCli) {
-    & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
-    if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
-}
+$desktop = $null
 
 $info = [Diagnostics.ProcessStartInfo]::new('powershell.exe', "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Mode $Mode -OwnFixture")
 $info.UseShellExecute = $false
@@ -59,11 +54,24 @@ try {
 $name = $owner.StandardOutput.ReadLine()
 if ($name -notmatch "^$Mode-[a-f0-9]{32}$") { throw 'Cannot start smoke fixture' }
 $root = "$repo\target\ui-smoke\$name"
+$build = & "$PSScriptRoot\enter-worktree-lock.ps1" -Target $target
+try {
+    & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
+    if ($LASTEXITCODE) { throw 'Fleetop build failed' }
+    if ($usesCli) {
+        & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
+        if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
+    }
+    # The private copies can run while the next worktree rebuilds the originals.
+    Copy-Item "$target\debug\fleetop-gui.exe" $root
+    if ($usesCli) { Copy-Item "$target\debug\fleetop.exe" $root }
+} finally {
+    $build.ReleaseMutex()
+    $build.Dispose()
+}
+$desktop = & "$PSScriptRoot\enter-worktree-lock.ps1" -Desktop
 Write-Output $root
 New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
-# A private binary path identifies even detached fixture children after a failure.
-Copy-Item "$target\debug\fleetop-gui.exe" $root
-if ($usesCli) { Copy-Item "$target\debug\fleetop.exe" $root }
 function Get-FixtureGui {
     $gui = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
     if ($gui.MainModule.FileName -ne "$root\fleetop-gui.exe") { throw 'Stale fixture PID' }
@@ -1179,8 +1187,9 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
     }
 }
 } finally {
+    if ($desktop) { $desktop.ReleaseMutex(); $desktop.Dispose() }
     try {
-        if (!$owner.HasExited) { $owner.StandardInput.WriteLine('screenshots') }
+        if ($desktop -and !$owner.HasExited) { $owner.StandardInput.WriteLine('screenshots') }
         $owner.StandardInput.Close()
         $owner.WaitForExit()
         if ($owner.ExitCode) { throw 'Smoke cleanup failed' }

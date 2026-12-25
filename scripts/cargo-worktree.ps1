@@ -30,33 +30,63 @@ function Test-SharedTargetLock($path) {
     }
 }
 
-# Cargo releases its build lock before tests and UI processes exit.
-$mutex = [Threading.Mutex]::new($false, "Local\Fleetop-$($common.Replace('\', '/'))")
+function Get-LockedOutput($line) {
+    # LINK's localized quotes can be garbled. Cargo quotes both rename paths with backticks.
+    if ($line -match '\bLNK1104:.*?([a-z]:[\\/].+\.\w+)') {
+        if (Test-SharedTargetLock $Matches[1]) { return $Matches[1] }
+    } elseif ($line -match 'failed to (remove file|rename) ') {
+        foreach ($path in [regex]::Matches($line, '`([a-zA-Z]:[\\/][^`]+)`')) {
+            if (Test-SharedTargetLock $path.Groups[1].Value) { return $path.Groups[1].Value }
+        }
+    }
+}
+
 $oldTarget = $env:CARGO_TARGET_DIR
 $oldWrapper = $env:RUSTC_WRAPPER
 $oldWorktree = $env:FLEETOP_WORKTREE
 Push-Location $repo
 try {
-    try { $null = $mutex.WaitOne() } catch [Threading.AbandonedMutexException] { }
+    if ($arguments[0] -eq 'fmt') {
+        & $program @arguments
+        exit $LASTEXITCODE
+    }
     $localTarget = Join-Path $repo 'target'
     $env:CARGO_TARGET_DIR = $isolated ? $localTarget : (Join-Path $main 'target')
     $env:FLEETOP_WORKTREE = $repo
 
+    # An explicit Cargo target takes precedence over the environment, even on retry.
+    $explicitTarget = $null
+    for ($i = 0; $i -lt $arguments.Count -and $arguments[$i] -ne '--'; $i++) {
+        if ($arguments[$i] -eq '--target-dir') { $explicitTarget = $arguments[$i + 1]; break }
+        if ($arguments[$i] -match '^--target-dir=(.+)$') { $explicitTarget = $Matches[1]; break }
+    }
+    $shared = !$explicitTarget -and $env:CARGO_TARGET_DIR -ne $localTarget
     $retry = $false
     $locked = $null
-    & $program @arguments 2>&1 | ForEach-Object {
-        # Match the absolute path even when LINK's localized quotes are garbled.
-        if ($env:CARGO_TARGET_DIR -ne $localTarget -and "$_" -match '\bLNK1104:.*?([a-z]:[\\/].+\.\w+)') {
-            if (Test-SharedTargetLock $Matches[1]) { $locked = $Matches[1] }
+    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+        # Cargo drops its own lock before tests exit. UI smoke locks only through the fixture copy.
+        $mutex = $null
+        if ($program -eq 'cargo.exe') {
+            $mutex = & "$PSScriptRoot\enter-worktree-lock.ps1" -Target ($explicitTarget ?? $env:CARGO_TARGET_DIR)
         }
-        if ($_ -is [System.Management.Automation.ErrorRecord]) {
-            if ("$_" -match 'sccache:.*os error 206') { $retry = $true }
-            [Console]::Error.WriteLine("$_")
-        } else {
-            $_
+        try {
+            if ($attempt) {
+                & $program @arguments
+                exit $LASTEXITCODE
+            }
+            & $program @arguments 2>&1 | ForEach-Object {
+                if ($shared -and !$locked) { $locked = Get-LockedOutput "$_" }
+                if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                    if ("$_" -match 'sccache:.*os error 206') { $retry = $true }
+                    [Console]::Error.WriteLine("$_")
+                } else {
+                    $_
+                }
+            }
+        } finally {
+            if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() }
         }
-    }
-    if ($LASTEXITCODE -and ($locked -or $retry)) {
+        if (!$LASTEXITCODE -or !($locked -or $retry)) { exit $LASTEXITCODE }
         if ($locked) {
             Write-Warning "Shared build output is locked: $locked. Retrying with -Isolated."
             $env:CARGO_TARGET_DIR = $localTarget
@@ -65,12 +95,8 @@ try {
             Write-Warning 'sccache hit the Windows command length limit. Retrying without it.'
             $env:RUSTC_WRAPPER = ''
         }
-        & $program @arguments
     }
-    exit $LASTEXITCODE
 } finally {
-    $mutex.ReleaseMutex()
-    $mutex.Dispose()
     $env:CARGO_TARGET_DIR = $oldTarget
     $env:RUSTC_WRAPPER = $oldWrapper
     $env:FLEETOP_WORKTREE = $oldWorktree
