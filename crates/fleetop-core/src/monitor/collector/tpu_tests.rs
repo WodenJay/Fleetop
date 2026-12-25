@@ -226,14 +226,11 @@ fn anonymous_vfio_handles_need_a_device_syspath_to_confirm_occupancy() {
 fn unrelated_pci_devices_are_quiet_and_tpu_info_remains_authoritative() {
     let empty = sample("", &format!("{PCI}\nproc = None"));
     assert!(empty.live() && empty.gpus.is_empty() && empty.vendor_errors.is_empty());
-    let fixture = format!("{PCI}{PROC}{DEV}{NODES}");
-    let preferred = sample(IDLE, &fixture);
-    assert_eq!(preferred.gpus.len(), 1);
-    assert_eq!(preferred.gpus[0].index, "/dev/accel0");
-    assert_eq!(preferred.gpus[0].id.physical, "0000:00:07");
-    let failed = sample("exit 1", &fixture);
+    let failed = sample("exit 1", &visible());
+    assert!(failed.live() && failed.uptime_secs.is_some());
     assert!(failed.gpus.is_empty());
     assert_eq!(failed.vendor_errors, [Vendor::Tpu]);
+    assert_eq!(failed.free_gpus(), 0);
 }
 
 fn visible() -> String {
@@ -243,6 +240,9 @@ fn visible() -> String {
 #[test]
 fn missing_runtime_only_qualifies_for_copy_and_alerts_after_a_complete_scan() {
     let host = sample(IDLE, &visible());
+    assert_eq!(host.gpus.len(), 1);
+    assert_eq!(host.gpus[0].index, "/dev/accel0");
+    assert_eq!(host.gpus[0].id.physical, "0000:00:07");
     assert!(host.live() && host.gpus[0].idle());
     assert_eq!(host.free_gpus(), 1);
     assert_eq!(host.gpus[0].utilization, None);
@@ -362,14 +362,6 @@ fn a_partial_scan_still_reports_visible_jobs() {
     assert_eq!(host.gpus_in_use(), 1);
     assert!(!host.gpus[0].processes_complete);
     assert_eq!(host.processes.unwrap()[0].pid, 1);
-}
-
-#[test]
-fn an_isolated_failure_keeps_system_metrics() {
-    let failed = sample("echo malformed; exit 1", "");
-    assert!(failed.live() && failed.uptime_secs.is_some());
-    assert_eq!(failed.vendor_errors, [Vendor::Tpu]);
-    assert_eq!(failed.free_gpus(), 0);
 }
 
 #[test]

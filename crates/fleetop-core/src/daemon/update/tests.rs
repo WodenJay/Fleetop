@@ -117,14 +117,21 @@ fn rollback_reports_the_failure_and_requires_a_manual_retry() {
 }
 
 #[test]
-fn automatic_mode_stages_only_scheduled_updates() {
+fn scheduled_updates_stage_but_only_explicit_updates_restart_the_desktop() {
     let source = Arc::new(Fixture::default());
     let updates = desktop(source.clone(), UpdateMode::Automatic);
     updates.request(Action::Check);
     assert_eq!(finished(&updates).phase, Phase::Available);
     updates.scheduled();
-    assert_eq!(finished(&updates).phase, Phase::Staged);
+    let staged = finished(&updates);
+    assert_eq!(staged.phase, Phase::Staged);
     assert_eq!(source.downloads.load(Ordering::SeqCst), 1);
+    assert!(!staged.restart_desktop);
+    assert!(!updates.ready(&updates.state.lock().unwrap(), 0));
+
+    assert!(updates.request(Action::Stage).restart_desktop);
+    assert!(updates.ready(&updates.state.lock().unwrap(), 0));
+    assert!(updates.request(Action::Status).restart_desktop);
 }
 
 #[test]
@@ -149,8 +156,6 @@ fn automatic_install_needs_five_continuous_minutes_without_clients() {
 #[test]
 fn manual_install_waits_for_commands_but_not_watches() {
     let updates = desktop(Arc::new(Fixture::default()), UpdateMode::Manual);
-    updates.request(Action::Stage);
-    assert!(finished(&updates).restart_desktop);
     let later = Instant::now() + Duration::from_secs(301);
     let ready = |manual, installer| {
         updates
@@ -194,17 +199,6 @@ fn installer_reopens_only_a_desktop_that_saved_its_session() {
         updates.state.lock().unwrap().trigger(),
         install::Trigger::Reopen
     );
-}
-
-#[test]
-fn only_a_verified_explicit_update_restarts_the_desktop() {
-    let updates = desktop(Arc::new(Fixture::default()), UpdateMode::Automatic);
-    updates.scheduled();
-    assert!(!finished(&updates).restart_desktop);
-    assert!(!updates.ready(&updates.state.lock().unwrap(), 0));
-    assert!(updates.request(Action::Stage).restart_desktop);
-    assert!(updates.ready(&updates.state.lock().unwrap(), 0));
-    assert!(updates.request(Action::Status).restart_desktop);
 }
 
 #[test]

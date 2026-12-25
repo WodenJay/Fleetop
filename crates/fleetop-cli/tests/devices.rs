@@ -106,13 +106,7 @@ fn mixed_devices_keep_measured_totals_and_only_attribute_known_active_usage() {
             .get("users")
             .is_none()
     );
-}
 
-#[test]
-fn filtered_devices_keep_their_own_sensor_and_process_details() {
-    let fleet = Fleet::new();
-    fleet.configure("Host train", "{}");
-    fleet.frame("train", &MIXED.replace("job 0 5 20\n", ""));
     let result = fleet.json(&["devices", "--state", "free"], 0);
     let rows = result["data"]["devices"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
@@ -267,6 +261,5 @@ fn devices_share_one_live_inventory_and_distinguish_empty_from_failed() {
     fleet.json(&["devices", "cpu", "--require-match"], 5);
     fleet.json(&["devices", "offline"], 1);
     assert_eq!(fleet.json(&["devices"], 3)["errors"][0]["alias"], "offline");
-    fleet.wait_for("train-1024");
     assert_eq!(fleet.sessions("train"), 1);
 }

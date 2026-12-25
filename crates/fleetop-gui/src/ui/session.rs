@@ -146,24 +146,6 @@ mod tests {
     }
 
     #[test]
-    fn another_pending_note_prevents_consuming_the_update_draft() {
-        let (_home, path) = fixture();
-        Session {
-            note: Some(Draft {
-                alias: "lab".into(),
-                text: "unfinished".into(),
-                original: None,
-            }),
-            ..Default::default()
-        }
-        .save(&path)
-        .unwrap();
-        assert!(Session::read(&path, true).is_err());
-        let session = Session::read(&path, false).unwrap().unwrap();
-        assert_eq!(session.note.unwrap().text, "unfinished");
-    }
-
-    #[test]
     fn update_remembers_the_open_detail_and_ignored_process_page() {
         let (_home, path) = fixture();
         let mut table = Table::default();
@@ -204,6 +186,7 @@ mod tests {
         .save(&path)
         .unwrap();
         assert!(Session::default().save(&path).is_err());
+        assert!(Session::read(&path, true).is_err());
         let session = Session::read(&path, false).unwrap().unwrap();
         let settings = session.settings.unwrap();
         assert_eq!(settings.page, 2);

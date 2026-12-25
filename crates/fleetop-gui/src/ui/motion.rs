@@ -384,23 +384,15 @@ mod tests {
     }
 
     #[test]
-    fn extra_device_memory_does_not_add_an_owner() {
-        let mut host = crate::test_support::training();
-        host.gpus[0].memory.used_mib = Some(101);
-        let motion = Motion::default();
-        let view = motion.gpus(&host).next().unwrap();
-        assert_eq!(view.fallback, None);
-        assert_eq!(view.owners.len(), 1);
-    }
-
-    #[test]
     fn ownership_follows_observations_while_readings_animate() {
         let mut host = one_second_ago(crate::test_support::training());
         let now = Instant::now();
         let mut motion = Motion::default();
         host.gpus[0].memory.used_mib = Some(101);
         motion.update(&host, now);
-        assert_eq!(motion.gpus(&host).next().unwrap().fallback, None);
+        let view = motion.gpus(&host).next().unwrap();
+        assert_eq!(view.fallback, None);
+        assert_eq!(view.owners.len(), 1);
 
         host.last_seen = host.last_seen.map(|t| t + Duration::from_secs(1));
         host.gpus[0].utilization = Some(0);

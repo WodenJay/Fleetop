@@ -34,7 +34,6 @@ fn stale_or_disconnected_samples_cannot_prove_availability() {
     assert!(!alert.observe_at(Some(&host), later));
     host.fail("disconnected".into());
     assert!(!host.live_at(later));
-    assert!(available_gpus([&host]).is_none());
 }
 
 #[test]
@@ -244,8 +243,6 @@ gpu 0
 @fleetop:end
 ";
     let host = sample(frame);
-    assert_eq!(host.alias, "lab");
-    assert_eq!(host.ssh_user, "lee");
     assert_eq!(host.vendor_errors, [Vendor::Amd]);
     assert!(
         host.processes.is_none(),

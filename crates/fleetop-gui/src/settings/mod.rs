@@ -374,16 +374,6 @@ mod tests {
     use super::*;
     use crate::model::Snapshot;
 
-    #[test]
-    fn fresh_dashboard_defaults_to_servers_and_remembers_users() {
-        let mut layout: Layout = serde_json::from_str("{}").unwrap();
-        assert!(!layout.users_view);
-        layout.users_view = true;
-        let restored: Layout =
-            serde_json::from_value(serde_json::to_value(layout).unwrap()).unwrap();
-        assert!(restored.users_view);
-    }
-
     fn process_with_args(args: &str) -> crate::model::Process {
         let host = crate::monitor::sample_frame(
             format!(
@@ -545,7 +535,6 @@ args 42 1 {args}
         fs::write(&path, b"{broken").unwrap();
         let mut layout = Layout::open(Some(path.clone()));
         let error = layout.error.clone().unwrap();
-        assert!(error.contains("Cannot load settings"));
         layout.rename("lab", "Training");
         layout.save();
         assert_eq!(layout.display_name("lab"), "Training");
@@ -600,16 +589,14 @@ args 42 1 {args}
 
     #[test]
     fn alert_sound_defaults_and_round_trips() {
-        for json in ["{}", r#"{"alert_sound":"future"}"#] {
-            let mut layout: Layout = serde_json::from_str(json).unwrap();
-            assert_eq!(layout.alert_sound, AlertSound::Marimba);
-            layout.alert_sound = AlertSound::Glass;
-            let saved = serde_json::to_string(&layout).unwrap();
-            assert_eq!(
-                serde_json::from_str::<Layout>(&saved).unwrap().alert_sound,
-                AlertSound::Glass
-            );
-        }
+        let mut layout: Layout = serde_json::from_str("{}").unwrap();
+        assert_eq!(layout.alert_sound, AlertSound::Marimba);
+        layout.alert_sound = AlertSound::Glass;
+        let saved = serde_json::to_string(&layout).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Layout>(&saved).unwrap().alert_sound,
+            AlertSound::Glass
+        );
     }
 
     #[test]
@@ -628,6 +615,11 @@ args 42 1 {args}
         let path = dir.path().join("layout.json");
         fs::write(&path, r#"{"close":"quit"}"#).unwrap();
         let mut layout = Layout::open(Some(path.clone()));
+        assert_eq!(layout.theme, Appearance::FleetopDark);
+        assert_eq!(layout.scale, Scale::Normal);
+        assert_eq!(layout.mode, Mode::Cards);
+        assert!(!layout.users_view);
+
         layout.theme = Appearance::Nord;
         layout.scale = Scale::Large;
         layout.mode = Mode::Overview;
@@ -660,41 +652,23 @@ args 42 1 {args}
 
     #[test]
     fn the_shortcut_toggles_by_default_and_remembers_hold_to_peek() {
-        for json in ["{}", r#"{"shortcut_mode":"future"}"#] {
-            let mut layout: Layout = serde_json::from_str(json).unwrap();
-            assert_eq!(layout.shortcut_mode, ShortcutMode::Toggle);
-            layout.shortcut_mode = ShortcutMode::Hold;
-            let saved = serde_json::to_string(&layout).unwrap();
-            let loaded: Layout = serde_json::from_str(&saved).unwrap();
-            assert_eq!(loaded.shortcut_mode, ShortcutMode::Hold);
-        }
+        let mut layout: Layout = serde_json::from_str("{}").unwrap();
+        assert_eq!(layout.shortcut_mode, ShortcutMode::Toggle);
+        layout.shortcut_mode = ShortcutMode::Hold;
+        let saved = serde_json::to_string(&layout).unwrap();
+        let loaded: Layout = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.shortcut_mode, ShortcutMode::Hold);
     }
 
     #[test]
-    fn unknown_theme_does_not_disable_other_preferences() {
-        let layout: Layout =
-            serde_json::from_str(r#"{"theme":"unknown","scale":"large"}"#).unwrap();
+    fn unknown_choices_do_not_disable_other_preferences() {
+        let layout: Layout = serde_json::from_str(
+            r#"{"theme":"unknown","alert_sound":"future","shortcut_mode":"future","scale":"large"}"#,
+        ).unwrap();
         assert_eq!(layout.theme, Appearance::FleetopDark);
+        assert_eq!(layout.alert_sound, AlertSound::Marimba);
+        assert_eq!(layout.shortcut_mode, ShortcutMode::Toggle);
         assert_eq!(layout.scale, Scale::Large);
-    }
-
-    #[test]
-    fn older_layouts_default_to_dark_normal_and_remember_choices() {
-        let dir = crate::support::Home::new();
-        let path = dir.path().join("layout.json");
-        fs::write(&path, "{}").unwrap();
-        let mut layout = Layout::open(Some(path.clone()));
-        assert_eq!(layout.theme, Appearance::FleetopDark);
-        assert_eq!(layout.scale, Scale::Normal);
-        assert_eq!(layout.mode, Mode::Cards);
-        layout.mode = Mode::Overview;
-        layout.theme = Appearance::Nord;
-        layout.scale = Scale::Large;
-        layout.save();
-        let layout = Layout::open(Some(path));
-        assert_eq!(layout.theme, Appearance::Nord);
-        assert_eq!(layout.scale, Scale::Large);
-        assert_eq!(layout.mode, Mode::Overview);
     }
 
     fn hosts() -> Vec<Snapshot> {

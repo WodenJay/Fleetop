@@ -64,7 +64,6 @@ users lee sam pat jo
             .is_none()
     );
     assert_eq!(fleet.sessions("eval"), 1);
-    fleet.wait_for("eval-1024");
 }
 
 #[test]

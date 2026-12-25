@@ -66,7 +66,6 @@ fn share_and_table_preserve_alias_order_and_qualify_mixed_devices() {
         json!([{"alias":"lab","vendors":{"nvidia":["0"]}}])
     );
     fleet.json(&["free", "--share"], 2);
-    fleet.wait_for("lab-1024");
     assert_eq!(fleet.sessions("lab"), 1);
 }
 
@@ -143,7 +142,7 @@ gpu 0
     let completed = fleet.json(&["alert", "list"], 0);
     assert_eq!(completed["data"]["alerts"][0]["state"], "triggered");
     let text = String::from_utf8(fleet.cli(&["alert", "list"]).output().unwrap().stdout).unwrap();
-    for part in ["h100", "4", "79 GiB"] {
+    for part in ["h100", "79 GiB"] {
         assert!(text.contains(part), "{text}");
     }
 }

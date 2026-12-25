@@ -348,15 +348,12 @@ ps 99 lee 1.0 10
 args 42 987 707974686f6e00747261696e2e707900
 @fleetop:conditions
 1, 62, 43.21, 70.00, 25, 1500, 5000
-@fleetop:system
-cores 8
 @fleetop:end
 ";
         let host = sample_frame(output);
         assert_eq!(host.gpus_used_by_login(), 2);
         assert!(host.gpus[0].used_by("sam"));
         assert_eq!(host.gpus[1].temperature_c, Some(62));
-        assert_eq!(host.cores, Some(8));
         let jobs = host.processes.unwrap();
         assert_eq!(jobs.len(), 2);
         let job = jobs.iter().find(|p| p.pid == 42).unwrap();

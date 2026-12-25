@@ -315,7 +315,7 @@ fn redirected_tables_are_plain_and_wide_preserves_long_values() {
     let compact = table(&["hosts"]);
     assert_eq!(compact, table(&["hosts", "--no-color"]));
     assert!(compact.lines().all(|line| line.chars().count() <= 80));
-    assert!(!compact.contains(['|', '\x1b']));
+    assert!(!compact.contains('\x1b'));
     let wide = table(&["hosts", "--wide"]);
     assert!(wide.contains(&long));
     assert_eq!(

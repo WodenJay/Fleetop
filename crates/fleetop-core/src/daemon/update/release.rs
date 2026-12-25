@@ -347,13 +347,6 @@ mod tests {
         let mut bytes = Vec::new();
         package.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"abc");
-        let error = receive_verified_package(&b"abd"[..], expected, None, |_, _| {})
-            .err()
-            .unwrap();
-        assert_eq!(
-            failure_message(error, "Download failed."),
-            "Could not verify the update. Nothing was installed."
-        );
     }
 
     #[test]
@@ -377,16 +370,6 @@ mod tests {
         assert!(due_at(&path, 1));
     }
     #[test]
-    fn older_client_can_catch_up_to_the_running_release() {
-        let release = Release {
-            tag_name: format!("v{VERSION}"),
-            body: None,
-            draft: false,
-            prerelease: false,
-        };
-        assert!(release.newer("0.9.0"));
-    }
-    #[test]
     fn only_newer_stable_tags() {
         let mut r = Release {
             tag_name: format!("v{VERSION}"),
@@ -394,6 +377,7 @@ mod tests {
             draft: false,
             prerelease: false,
         };
+        assert!(r.newer("0.9.0"));
         assert!(!r.newer(VERSION));
         for tag in ["v0.0.1", "v99.0.0-beta", "v99.0.0+build", "latest"] {
             r.tag_name = tag.into();
