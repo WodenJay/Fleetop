@@ -23,8 +23,10 @@ mod tray;
 pub mod update;
 pub use alerts::{Alert, AlertDevice, AlertTarget, Condition, Trigger};
 pub use tray::show as open_gui;
+mod document;
+pub use document::Settings;
 mod live;
-pub use live::{Dashboard, Outcome, Reconnect, Settings};
+pub use live::{Dashboard, Outcome, Reconnect};
 mod status;
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -345,7 +347,7 @@ fn serve() -> io::Result<Connection> {
 
 fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
     let (sources, file, fields) = crate::inventory::open()?;
-    let document = live::Document::open(fields)?;
+    let document = document::Document::open(fields)?;
     shortcut::configure(&document.preferences);
     let executor = async_executor::LocalExecutor::new();
     let live = live::Live::start(sources, file, document);

@@ -1,15 +1,20 @@
+mod destination;
+
 use super::{
-    Alert, AlertTarget, IgnoreTarget, Info, Status, StatusOptions, alerts, session::Scope,
+    Alert, AlertTarget, IgnoreTarget, Info, Settings, Status, StatusOptions, alerts,
+    document::{Document, Fields},
+    session::Scope,
     status::eligible,
 };
 use crate::{
     inventory::{self, Sources},
     model::Snapshot,
     monitor,
-    settings::{Organization, SettingsFile},
+    settings::SettingsFile,
     transport,
 };
 use async_executor::LocalExecutor;
+use destination::{Destinations, Recheck};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -27,88 +32,6 @@ pub struct Dashboard {
     pub aliases: Vec<String>,
     pub settings: Settings,
     pub settings_revision: u64,
-}
-
-type Fields = serde_json::Map<String, serde_json::Value>;
-
-#[derive(Clone, Serialize)]
-pub(super) struct Document {
-    pub alerts: Vec<Alert>,
-    #[serde(flatten)]
-    pub settings: Settings,
-    #[serde(flatten)]
-    pub preferences: Fields,
-}
-
-impl Document {
-    pub(super) fn remove_alert(&mut self, id: &str) -> io::Result<()> {
-        let index = self
-            .alerts
-            .iter()
-            .position(|alert| alert.id == id)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown alert ID."))?;
-        self.alerts.remove(index);
-        Ok(())
-    }
-
-    pub(super) fn reconcile_alerts(&mut self, previous: Option<&Organization>) {
-        let organization = &self.settings.organization;
-        let previous = previous.unwrap_or(organization);
-        self.alerts.retain_mut(|alert| {
-            if alert.triggered.is_some() {
-                return true;
-            }
-            match &mut alert.targets {
-                AlertTarget::Fixed(aliases) => {
-                    aliases.retain(|alias| !organization.hidden.contains(alias));
-                    !aliases.is_empty()
-                }
-                AlertTarget::Group(name) => {
-                    let Some(current) = organization.current_group(previous, name) else {
-                        return false;
-                    };
-                    *name = current.to_owned();
-                    true
-                }
-                AlertTarget::AllVisible => true,
-            }
-        });
-    }
-
-    pub(super) fn merge_preferences(&mut self, preferences: Fields) -> io::Result<()> {
-        let shared = serde_json::to_value(&self.settings)?;
-        self.preferences.extend(
-            preferences
-                .into_iter()
-                .filter(|(key, _)| key != "alerts" && shared.get(key).is_none()),
-        );
-        Ok(())
-    }
-
-    pub fn open(mut preferences: Fields) -> io::Result<Self> {
-        let alerts = preferences
-            .remove("alerts")
-            .map(serde_json::from_value)
-            .transpose()?
-            .unwrap_or_default();
-        let mut settings: Settings =
-            serde_json::from_value(serde_json::Value::Object(preferences.clone()))?;
-        // Legacy rules had no public ID. Preserve their initial number on the next save.
-        for rules in settings.ignored.values_mut() {
-            for (index, rule) in rules.iter_mut().enumerate() {
-                if rule.id.is_empty() {
-                    rule.id = format!("legacy-{}", index + 1);
-                }
-            }
-        }
-        let shared = serde_json::to_value(&settings)?;
-        preferences.retain(|key, _| shared.get(key).is_none());
-        Ok(Self {
-            alerts,
-            settings,
-            preferences,
-        })
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -174,67 +97,18 @@ pub(super) type Pending = (Change, async_channel::Sender<Result<u64, String>>);
 
 type Resolution = (String, io::Result<transport::Resolved>);
 
-struct DestinationCheck {
-    placeholder: Snapshot,
-    resume: async_channel::Receiver<()>,
-    // Dropping a check releases its collector, unless the task was replaced.
-    _guard: async_channel::Sender<()>,
-}
-
-impl DestinationCheck {
-    fn new(alias: String) -> Self {
-        let (guard, resume) = async_channel::bounded(1);
-        Self {
-            placeholder: Snapshot {
-                alias,
-                ..Default::default()
-            },
-            resume,
-            _guard: guard,
-        }
-    }
-}
-
 struct Readings {
-    checking: HashMap<String, DestinationCheck>,
     updates: Arc<super::update::Updates>,
     document: Document,
     file: SettingsFile,
     confirmations: HashMap<(String, String), crate::model::Confirmation>,
     sources: Sources,
-    destinations: HashMap<String, [u8; 32]>,
+    destinations: Destinations,
     settings_revision: u64,
     leases: HashMap<std::thread::ThreadId, Vec<String>>,
     hosts: Vec<Snapshot>,
     retries: HashMap<String, Retry>,
-    parked: HashMap<String, crate::model::Failure>,
     revision: u64,
-}
-
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(default)]
-pub struct Settings {
-    #[serde(flatten)]
-    pub organization: Organization,
-    pub ignored: std::collections::HashMap<String, Vec<crate::model::IgnoreRule>>,
-}
-
-impl Settings {
-    pub(super) fn unignore(&mut self, alias: &str, id: &str) -> io::Result<()> {
-        let rules = self
-            .ignored
-            .get_mut(alias)
-            .ok_or_else(|| io::Error::other("Unknown rule ID."))?;
-        let index = rules
-            .iter()
-            .position(|rule| rule.id == id)
-            .ok_or_else(|| io::Error::other("Unknown rule ID."))?;
-        rules.remove(index);
-        if rules.is_empty() {
-            self.ignored.remove(alias);
-        }
-        Ok(())
-    }
 }
 
 pub(super) struct Live {
@@ -248,18 +122,16 @@ impl Live {
     pub fn start(sources: Sources, file: SettingsFile, document: Document) -> Arc<Self> {
         let run_id = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         let mut readings = Readings {
-            checking: HashMap::new(),
             updates: super::update::Updates::start(&document.preferences),
             document,
             file,
             confirmations: HashMap::new(),
             sources,
-            destinations: HashMap::new(),
+            destinations: Destinations::default(),
             // A write queued before replacement must not match the new run.
             settings_revision: run_id,
             leases: HashMap::new(),
             retries: HashMap::new(),
-            parked: HashMap::new(),
             hosts: Vec::new(),
             revision: 0,
         };
@@ -289,7 +161,7 @@ impl Live {
             Request(Result<Pending, async_channel::RecvError>),
         }
         let mut tasks = HashMap::new();
-        let mut checks = HashMap::new();
+        let mut checks = HashMap::<String, _>::new();
         let mut results = async_channel::unbounded::<Resolution>();
         let mut resolved = HashMap::new();
         let mut tick = async_io::Timer::interval(Duration::from_secs(1));
@@ -298,9 +170,9 @@ impl Live {
                 let readings = self.readings.lock().unwrap();
                 let active = |alias: &String| readings.hosts.iter().any(|h| &h.alias == alias);
                 tasks.retain(|alias, _| !resolved.contains_key(alias) && active(alias));
-                checks.retain(|alias, _| readings.checking.contains_key(alias) && active(alias));
+                checks.retain(|alias, _| readings.destinations.checking(alias) && active(alias));
                 for host in &readings.hosts {
-                    if readings.checking.contains_key(&host.alias) {
+                    if readings.destinations.checking(&host.alias) {
                         // Existing collectors hold samples. A returning alias must validate
                         // its parked failure before the collector can wait on its retry.
                         checks.entry(host.alias.clone()).or_insert_with(|| {
@@ -335,13 +207,15 @@ impl Live {
             match event {
                 Event::Resolved((alias, config)) => {
                     let mut r = self.readings.lock().unwrap();
-                    if r.checking.remove(&alias).is_some() {
-                        if r.resolve_destination(&alias, config.as_ref().ok()) {
+                    match r.finish_recheck(&alias, config.as_ref().ok()) {
+                        Recheck::Obsolete => continue,
+                        Recheck::Replace => {
                             resolved.insert(alias, config);
                         }
-                        r.revision += 1;
-                        self.changed.notify_all();
+                        Recheck::Resume => {}
                     }
+                    r.revision += 1;
+                    self.changed.notify_all();
                 }
                 Event::Scan | Event::Request(Ok((Change::Discover, _))) => {
                     let sources = inventory::scan();
@@ -405,7 +279,7 @@ impl Live {
                     .hosts
                     .iter()
                     .find(|h| h.alias == alias)
-                    .map(|h| r.checked_snapshot(h))
+                    .map(|h| r.destinations.checked_snapshot(h))
                     .filter(|h| h.live())
                     .and_then(|h| h.jobs(true).find(|(p, _)| p.pid == pid))
                     .ok_or_else(|| io::Error::other("PID not found in a live sample."))?;
@@ -524,7 +398,7 @@ impl Live {
         let Readings {
             hosts,
             retries,
-            checking,
+            destinations,
             ..
         } = &mut *r;
         let mut rows = Vec::new();
@@ -534,7 +408,7 @@ impl Live {
                 continue;
             }
             // A pending destination check can replace the retry and its reply channel.
-            let validating = checking.contains_key(&host.alias);
+            let validating = destinations.checking(&host.alias);
             let outcome = if !validating
                 && let Some(retry) = retries.get_mut(&host.alias)
                 && host.failure.as_mut().is_some_and(|f| f.retry_now())
@@ -633,13 +507,7 @@ impl Live {
                     // Hold evidence until ssh -G confirms the destination. A
                     // changed destination cancels this task and its held sample.
                     loop {
-                        let pending = self
-                            .readings
-                            .lock()
-                            .unwrap()
-                            .checking
-                            .get(&alias)
-                            .map(|check| check.resume.clone());
+                        let pending = self.readings.lock().unwrap().destinations.pending(&alias);
                         let Some(resume) = pending else { break };
                         let _ = resume.recv().await;
                     }
@@ -680,7 +548,7 @@ impl Live {
             document,
             confirmations,
             retries,
-            checking,
+            destinations,
             ..
         } = &mut *readings;
         let Some(host) = hosts.iter_mut().find(|h| h.alias == alias) else {
@@ -692,7 +560,7 @@ impl Live {
         }
         let mut completed = Vec::new();
         for (index, alert) in document.alerts.iter().enumerate() {
-            if !checking.contains_key(alias)
+            if !destinations.checking(alias)
                 && alert.watches(alias, &document.settings.organization)
             {
                 let key = (alert.id.clone(), alias.to_owned());
@@ -756,7 +624,7 @@ impl Live {
                             .hidden
                             .contains(&h.alias)
                     })
-                    .map(|h| readings.checked_snapshot(h).clone())
+                    .map(|h| readings.destinations.checked_snapshot(h).clone())
                     .collect(),
                 aliases: readings.sources.aliases.clone(),
                 alerts: readings.document.alerts.clone(),
@@ -872,106 +740,6 @@ impl Readings {
         Ok(())
     }
 
-    fn recheck_destinations(&mut self) {
-        self.checking = self
-            .hosts
-            .iter()
-            .map(|host| &host.alias)
-            .chain(self.parked.keys())
-            .map(|alias| (alias.clone(), DestinationCheck::new(alias.clone())))
-            .collect();
-    }
-
-    fn checked_snapshot<'a>(&'a self, host: &'a Snapshot) -> &'a Snapshot {
-        self.checking
-            .get(&host.alias)
-            .map_or(host, |check| &check.placeholder)
-    }
-
-    // A changed destination starts a new stream. Failed resolution also invalidates
-    // the evidence, but must not reset a failing connection's retry budget.
-    fn resolve_destination(&mut self, alias: &str, config: Option<&transport::Resolved>) -> bool {
-        let Some(host) = self.hosts.iter_mut().find(|h| h.alias == alias) else {
-            return false;
-        };
-        let failure = if let Some(config) = config {
-            let previous = self
-                .destinations
-                .insert(alias.to_owned(), config.fingerprint);
-            if previous == Some(config.fingerprint)
-                || (previous.is_none() && host.failure.is_none())
-            {
-                return false;
-            }
-            self.retries.remove(alias);
-            None
-        } else {
-            host.failure.take()
-        };
-        self.confirmations.retain(|(_, target), _| target != alias);
-        *host = Snapshot {
-            alias: alias.to_owned(),
-            destination: self.revision + 1,
-            failure,
-            ..Default::default()
-        };
-        host.failure.is_none()
-    }
-
-    fn reconcile(&mut self) {
-        let aliases = &self.sources.aliases;
-        self.document
-            .settings
-            .organization
-            .register(aliases.iter().map(String::as_str));
-        // Deletion ends the old subscription even if the alias is later re-added.
-        for leased in self.leases.values_mut() {
-            leased.retain(|alias| aliases.contains(alias));
-        }
-        let needed = |alias: &String| {
-            !self.document.settings.organization.hidden.contains(alias)
-                || self.leases.values().any(|leased| leased.contains(alias))
-        };
-        // Only the connection belongs to a lease. Reopening a hidden alias
-        // must observe the same retry deadline and remaining attempts.
-        self.parked.retain(|alias, _| aliases.contains(alias));
-        self.hosts.retain_mut(|h| {
-            if !aliases.contains(&h.alias) {
-                return false;
-            }
-            if needed(&h.alias) {
-                return true;
-            }
-            if let Some(failure) = h.failure.take() {
-                self.parked.insert(h.alias.clone(), failure);
-            }
-            false
-        });
-        self.checking.retain(|alias, _| {
-            aliases.contains(alias) && (needed(alias) || self.parked.contains_key(alias))
-        });
-        self.confirmations
-            .retain(|(_, alias), _| aliases.contains(alias) && needed(alias));
-        self.destinations.retain(|alias, _| aliases.contains(alias));
-        self.retries
-            .retain(|alias, _| aliases.contains(alias) && needed(alias));
-        for alias in aliases.iter().filter(|alias| needed(alias)) {
-            if !self.hosts.iter().any(|h| h.alias == *alias) {
-                let failure = self.parked.remove(alias);
-                if let Some(failure) = &failure {
-                    self.retries
-                        .insert(alias.clone(), Retry::new(failure.retry_at));
-                }
-                self.hosts.push(Snapshot {
-                    failure,
-                    alias: alias.clone(),
-                    destination: self.revision + 1,
-                    ..Default::default()
-                });
-            }
-        }
-    }
-
     fn leased(&self, scope: &Scope) -> &[String] {
         self.leases.get(&scope.client).map_or(&[], Vec::as_slice)
     }
@@ -985,7 +753,7 @@ impl Readings {
                 (scope.aliases.is_empty() || leased.contains(&h.alias))
                     && options.selects(&scope.aliases, layout, &h.alias)
             })
-            .map(|h| self.checked_snapshot(h))
+            .map(|h| self.destinations.checked_snapshot(h))
     }
 
     fn status(&self, scope: &Scope, options: &StatusOptions, timed_out: bool) -> (u64, Status) {

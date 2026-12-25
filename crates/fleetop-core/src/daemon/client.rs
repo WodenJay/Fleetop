@@ -58,7 +58,7 @@ impl Client {
         }
         let (sources, mut file, fields) = crate::inventory::open()?;
         let aliases = sources.aliases;
-        let mut document = live::Document::open(fields)?;
+        let mut document = document::Document::open(fields)?;
         document
             .settings
             .organization
@@ -102,7 +102,7 @@ impl Client {
             return Ok(client);
         }
         if installation::Installed::newer_resident().is_none() {
-            crate::inventory::current::<live::Settings>()?;
+            crate::inventory::current::<Settings>()?;
         }
         #[cfg(windows)]
         local::launch(generation)?;
@@ -211,7 +211,7 @@ impl Client {
 
     pub fn commit_layout(&mut self, revision: u64, layout: &impl Serialize) -> io::Result<u64> {
         let document =
-            live::Document::open(serde_json::from_value(serde_json::to_value(layout)?)?)?;
+            document::Document::open(serde_json::from_value(serde_json::to_value(layout)?)?)?;
         self.change(live::Change::Commit {
             revision,
             settings: Box::new(document.settings),
@@ -231,7 +231,7 @@ impl Client {
             return client.save_preferences(layout);
         }
         let (_, mut file, fields) = crate::inventory::open()?;
-        let mut document = live::Document::open(fields)?;
+        let mut document = document::Document::open(fields)?;
         document.merge_preferences(serde_json::from_value(serde_json::to_value(layout)?)?)?;
         file.save(&document)
     }
@@ -242,7 +242,7 @@ impl Client {
             return receive(&mut client.conn);
         }
         let (_, _, fields) = crate::inventory::open()?;
-        Ok(live::Document::open(fields)?.alerts)
+        Ok(document::Document::open(fields)?.alerts)
     }
 
     pub fn remove_alert(id: &str) -> io::Result<()> {
@@ -251,7 +251,7 @@ impl Client {
             return client.edit_alert(AlertEdit::Remove(id.into())).map(drop);
         }
         let (_, mut file, fields) = crate::inventory::open()?;
-        let mut document = live::Document::open(fields)?;
+        let mut document = document::Document::open(fields)?;
         document.remove_alert(id)?;
         file.save(&document)
     }
@@ -343,7 +343,7 @@ impl Client {
 
     pub fn restart() -> io::Result<Self> {
         let generation = stop_token(None)?;
-        crate::inventory::current::<live::Settings>()?;
+        crate::inventory::current::<Settings>()?;
         if let Some(client) = Self::connect()? {
             client.finish(Request::Restart)?;
         }
