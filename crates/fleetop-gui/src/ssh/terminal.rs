@@ -49,10 +49,19 @@ fn windows_ssh_args(alias: &str) -> String {
 }
 
 #[cfg(windows)]
-fn terminal(shell: impl AsRef<std::ffi::OsStr>, alias: &str) -> Command {
-    let mut command = Command::new(shell);
+fn console(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    // A tray-launched GUI has NUL for all three streams. Let the new console supply its own.
     command
-        .creation_flags(0x10) // CREATE_NEW_CONSOLE
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE)
+        .inherit_handles(false);
+    command
+}
+
+#[cfg(windows)]
+fn terminal(shell: impl AsRef<std::ffi::OsStr>, alias: &str) -> Command {
+    let mut command = console(shell);
+    command
         .env("FLEETOP_SSH_ARGS", windows_ssh_args(alias))
         .args([
             "-NoExit",
@@ -195,10 +204,12 @@ pub fn custom(template: &str, alias: &str) -> Result<Command, String> {
             vec![word]
         }
     });
-    let mut command = Command::new(args.next().unwrap_or_default());
-    command.args(args);
+    let program = args.next().unwrap_or_default();
     #[cfg(windows)]
-    command.creation_flags(0x10); // CREATE_NEW_CONSOLE for console terminals
+    let mut command = console(program);
+    #[cfg(unix)]
+    let mut command = Command::new(program);
+    command.args(args);
     Ok(command)
 }
 
@@ -310,6 +321,27 @@ mod tests {
                 Path::new(r"C:\WindowsApps\pwsh.exe"),
             ]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn new_console_uses_its_own_streams_when_the_gui_has_null_stdio() {
+        use std::process::Stdio;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        let mut command = console("powershell.exe");
+        command
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .args([
+                "-NoProfile",
+                "-Command",
+                "if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or [Console]::IsErrorRedirected) { exit 1 }",
+            ]);
+        let status = crate::process::spawn(&mut command).unwrap().wait().unwrap();
+        assert!(status.success(), "{status}");
     }
 
     #[cfg(windows)]
