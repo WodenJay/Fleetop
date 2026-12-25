@@ -111,7 +111,11 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         "daemon stop" => Client::stop().map(|()| None),
         _ => Client::connect(),
     };
-    let info = match result.and_then(|client| client.map(|mut c| c.info()).transpose()) {
+    let mut connection = None;
+    let info = match result.and_then(|client| {
+        connection = client;
+        connection.as_mut().map(Client::info).transpose()
+    }) {
         Ok(info) => info,
         Err(e) => {
             return output::failure(

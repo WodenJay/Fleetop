@@ -95,8 +95,8 @@ fn list(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
                     let view = owner.clone();
                     menu = menu.item(PopupMenuItem::new(target.label()).on_click(
                         move |_, window, cx| {
-                            let _ = view.update(cx, |_, cx| {
-                                crate::ui::organize::custom_alert(target.clone(), window, cx)
+                            let _ = view.update(cx, |app, cx| {
+                                crate::ui::organize::custom_alert(app, target.clone(), window, cx)
                             });
                         },
                     ));

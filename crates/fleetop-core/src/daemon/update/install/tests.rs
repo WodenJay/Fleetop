@@ -229,6 +229,10 @@ fn joint_update_relaunches_only_after_both_packages_are_ready() -> Result<()> {
     drop(watch);
     assert!(helper.0.wait()?.success());
     assert!(home.join("desktop.ready").exists());
+    assert!(
+        home.join("update-history").is_file(),
+        "installer did not await the restored window"
+    );
     assert!(work.iter().all(|dir| !dir.path().exists()));
     assert_eq!(connect()?.info()?.version, crate::VERSION);
     connect()?.shutdown()?;
@@ -282,7 +286,7 @@ fn adding_a_desktop_after_staging_requires_a_fresh_download() -> Result<()> {
 #[cfg(windows)]
 #[test]
 fn replacing_the_cli_keeps_a_running_watch_alive() -> Result<()> {
-    let dir = tempfile::tempdir()?;
+    let dir = crate::support::Home::new();
     let cli = installed(dir.path(), false);
     let work = tempfile::tempdir_in(dir.path())?;
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());

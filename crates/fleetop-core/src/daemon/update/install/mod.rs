@@ -89,30 +89,31 @@ fn replace(targets: &[Staged], launch: impl FnOnce() -> Result<()>) -> Result<()
     #[cfg(windows)]
     {
         let backup = first.work.join("previous");
-        if first.client.component == Component::Cli {
+        let cli = first.client.component == Component::Cli;
+        let installed = if cli {
             // Windows allows renaming a mapped image, but not overwriting it.
-            // The CLI is always first, so the outer helper owns its cleanup.
             retry(|| fs::rename(target, &backup))?;
-            let result = retry(|| fs::rename(&next, target))
-                .map_err(anyhow::Error::from)
-                .and_then(|_| replace(rest, launch));
-            if result.is_err() {
-                retry(|| fs::rename(&backup, target)).context("Could not restore CLI")?;
-            } else if fs::remove_file(&backup).is_err() {
-                fs::rename(backup, first.work.join("retired"))?;
-            }
-            return result;
-        }
-        fs::copy(target, &backup)?;
-        // Reuse the original file so Explorer keeps its desktop position.
-        retry(|| fs::OpenOptions::new().write(true).open(target))?;
-        let result = retry(|| fs::copy(&next, target))
+            retry(|| fs::rename(&next, target))
+        } else {
+            // Reuse the original file so Explorer keeps its desktop position.
+            fs::copy(target, &backup)?;
+            retry(|| fs::OpenOptions::new().write(true).open(target))?;
+            retry(|| fs::copy(&next, target)).map(drop)
+        };
+        let result = installed
             .map_err(anyhow::Error::from)
             .and_then(|_| replace(rest, launch));
         if result.is_err() {
-            retry(|| fs::copy(&backup, target)).context("Could not restore backup")?;
+            if cli {
+                retry(|| fs::rename(&backup, target)).context("Could not restore CLI")?;
+            } else {
+                retry(|| fs::copy(&backup, target)).context("Could not restore backup")?;
+            }
         }
-        fs::remove_file(backup).ok();
+        // Cleanup must not turn a live, acknowledged release into a rollback.
+        if fs::remove_file(&backup).is_err() && cli && result.is_ok() {
+            let _ = fs::rename(backup, first.work.join("retired"));
+        }
         result
     }
 }

@@ -5,24 +5,16 @@ use super::{
     selection::Selection,
     settings::{SettingsDraft, SettingsPanel},
 };
-use crate::settings::Draft;
-use gpui_kit::{Bounds, Context, Pixels, Window, WindowBounds, component::WindowExt};
+use crate::{app::window::Placement, settings::Draft};
+use gpui_kit::{Context, Window, component::WindowExt};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "WindowBounds")]
-enum SavedBounds {
-    Windowed(Bounds<Pixels>),
-    Maximized(Bounds<Pixels>),
-    Fullscreen(Bounds<Pixels>),
-}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Session {
-    #[serde(with = "SavedBounds")]
-    pub bounds: WindowBounds,
+    pub placement: Placement,
+    dialog: Option<super::DialogDraft>,
     pub search: String,
     pub filters_open: bool,
     pub criteria: Criteria,
@@ -50,6 +42,9 @@ impl Session {
         }
         if let Some(draft) = self.settings {
             app.settings = Some(SettingsPanel::open(app, Some(draft), window, cx));
+        }
+        if let Some(dialog) = self.dialog {
+            dialog.restore(app, window, cx);
         }
     }
 
@@ -95,16 +90,22 @@ impl Fleetop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<bool> {
-        if window.has_active_dialog(cx) {
-            return Ok(false);
-        }
+        let dialog = if window.has_active_dialog(cx) {
+            let Some(draft) = self.dialog_draft(cx) else {
+                return Ok(false);
+            };
+            Some(draft)
+        } else {
+            None
+        };
         self.layout.protect_draft()?;
         self.save_window_size(window);
         if let Some(error) = &self.layout.error {
             anyhow::bail!("{error}");
         }
         Session {
-            bounds: crate::app::window::state(window),
+            placement: Placement::capture(window, cx),
+            dialog,
             search: self.search.read(cx).value().to_string(),
             filters_open: self.filters.open,
             criteria: self.filters.criteria.clone(),
@@ -127,10 +128,15 @@ impl Fleetop {
 mod tests {
     use super::*;
 
+    fn fixture() -> (crate::support::Home, std::path::PathBuf) {
+        let home = crate::support::Home::new();
+        let path = home.path().join("update-session.json");
+        (home, path)
+    }
+
     #[test]
     fn another_pending_note_prevents_consuming_the_update_draft() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("update-session.json");
+        let (_home, path) = fixture();
         Session {
             note: Some(Draft {
                 alias: "lab".into(),
@@ -148,8 +154,7 @@ mod tests {
 
     #[test]
     fn update_remembers_the_open_detail_and_ignored_process_page() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("update-session.json");
+        let (_home, path) = fixture();
         let mut table = Table::default();
         table.ignored = true;
         Session {
@@ -169,8 +174,7 @@ mod tests {
 
     #[test]
     fn update_keeps_unsubmitted_edits_and_the_original_note() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("update-session.json");
+        let (_home, path) = fixture();
         Session {
             settings: Some(SettingsDraft {
                 page: 2,
@@ -201,26 +205,29 @@ mod tests {
 
     #[test]
     fn update_restores_maximized_window_and_its_normal_bounds() {
-        use gpui_kit::{point, px, size};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("update-session.json");
+        use gpui_kit::{Bounds, WindowBounds, point, px, size};
+        let (_home, path) = fixture();
         let bounds = WindowBounds::Maximized(Bounds::new(
             point(px(-800.), px(50.)),
             size(px(700.), px(450.)),
         ));
         Session {
-            bounds,
+            placement: Placement {
+                bounds,
+                display: Some(42),
+            },
             ..Default::default()
         }
         .save(&path)
         .unwrap();
-        assert_eq!(Session::read(&path, false).unwrap().unwrap().bounds, bounds);
+        let restored = Session::read(&path, false).unwrap().unwrap();
+        assert_eq!(restored.placement.bounds, bounds);
+        assert_eq!(restored.placement.display, Some(42));
     }
 
     #[test]
     fn update_restores_search_and_filters() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("update-session.json");
+        let (_home, path) = fixture();
         let mut session = Session {
             search: "  lab  ".into(),
             ..Default::default()

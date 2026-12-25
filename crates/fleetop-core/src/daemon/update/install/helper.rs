@@ -69,7 +69,43 @@ pub(super) fn command(targets: &[Staged], version: &str, reopen: bool) -> Result
     Ok(cmd)
 }
 
-fn launch(targets: &[Staged], version: &str, rollback: bool) -> Result<()> {
+// Keep both backups until the actual restored window acknowledges startup.
+fn reopen_desktop(targets: &[Staged]) -> Result<()> {
+    let desktop = targets
+        .iter()
+        .find(|target| target.client.component == Component::Gui)
+        .context("Missing desktop installation")?;
+    let client = &desktop.client;
+    let ready = desktop.work.join("ready");
+    let mut cmd = client.command(&client.path);
+    cmd.env("FLEETOP_RESTART_DIR", desktop.work.file_name().unwrap())
+        .env(
+            "FLEETOP_RESUME",
+            serde_json::json!({"previous_version": client.version}).to_string(),
+        )
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    if let Some(root) = daemon::home() {
+        cmd.current_dir(root).args(["--ui-smoke", "--package"]);
+    }
+    let mut gui = Owned(cmd.spawn()?);
+    wait(|| ready.is_file() || !matches!(gui.0.try_wait(), Ok(None)))?;
+    ensure!(gui.0.try_wait()?.is_none(), "Desktop exited during startup");
+    fs::remove_file(ready).context("Desktop did not confirm startup")?;
+    if daemon::home().is_some() {
+        wait(|| !matches!(gui.0.try_wait(), Ok(None)))?;
+    } else {
+        std::mem::forget(gui);
+    }
+    Ok(())
+}
+
+fn launch(targets: &[Staged], version: &str, rollback: bool, reopen: bool) -> Result<()> {
     let first = &targets[0].client;
     let mut cmd = first.command(&first.path);
     #[cfg(unix)]
@@ -113,7 +149,14 @@ fn launch(targets: &[Staged], version: &str, rollback: bool) -> Result<()> {
                 !rollback && daemon::tray::desktop_available(),
             )
         })
-    };
+    }
+    .and_then(|()| {
+        if reopen {
+            reopen_desktop(targets)
+        } else {
+            Ok(())
+        }
+    });
     if result.is_err() {
         // A responsive but rejected release must drain SSH and its AppImage runtime first.
         if let Ok(Some(mut client)) = daemon::Client::connect()
@@ -177,7 +220,7 @@ pub(crate) fn run() -> Result<()> {
             updated.version.clone_from(&version);
             updated.save()?;
         }
-        launch(&targets, &version, false)
+        launch(&targets, &version, false, reopen)
     });
     if result.is_err() {
         // Retain backups and never start a mixed installation if restoration failed.
@@ -186,11 +229,10 @@ pub(crate) fn run() -> Result<()> {
                 .check(item.work.parent().unwrap(), &item.client.version)?;
             item.client.save()?;
         }
-        launch(&targets, &first.client.version, true)?;
+        launch(&targets, &first.client.version, true, false)?;
     }
-    // GUI startup takes the same lock. Only show it after verification or rollback.
     drop(lock);
-    let desktop = reopen.then(daemon::tray::show);
+    let desktop = (reopen && result.is_err()).then(daemon::tray::show);
     for item in &targets {
         #[cfg(unix)]
         fs::remove_dir_all(&item.work)?;

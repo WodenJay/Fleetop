@@ -10,6 +10,7 @@ mod metrics;
 pub(crate) mod motion;
 mod notes;
 mod organize;
+pub(crate) use organize::DialogDraft;
 pub(crate) mod overlays;
 pub(crate) mod selection;
 pub(crate) mod session;

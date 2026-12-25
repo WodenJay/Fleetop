@@ -111,7 +111,9 @@ impl Installed {
         let check = |path: &Path, name: &str| -> Result<()> {
             use std::io::Read;
             let mut cmd = self.command(path);
-            cmd.arg("--version").stdout(std::process::Stdio::piped());
+            cmd.env("FLEETOP_UPDATE_PROBE", "1")
+                .arg("--version")
+                .stdout(std::process::Stdio::piped());
             let probe = startup && name == "fleetop-gui";
             if probe {
                 cmd.arg("--check-startup");

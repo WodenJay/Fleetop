@@ -20,6 +20,7 @@ pub struct Fleetop {
     pub main: window::MainWindow,
     pub sessions: Sessions,
     pub search: Entity<InputState>,
+    pub(crate) dialog: std::rc::Weak<crate::ui::DialogDraft<Entity<InputState>>>,
     pub filters: crate::ui::FilterPanel,
     pub updates: Entity<crate::ui::updates::Updates>,
     pub settings: Option<SettingsPanel>,
@@ -78,6 +79,7 @@ impl Fleetop {
             main: window::MainWindow::new(window),
             updates,
             settings: None,
+            dialog: Default::default(),
             search,
             filters: crate::ui::FilterPanel::new(
                 session.filters_open,

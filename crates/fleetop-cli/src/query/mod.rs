@@ -153,9 +153,10 @@ pub fn run(
     let result = if watch.enabled {
         watch.run(aliases.clone(), query, options.json, display)
     } else {
-        Client::start()
-            .and_then(|mut c| c.status_with(&aliases, query))
-            .map(|status| display(&status))
+        Client::start().and_then(|mut client| {
+            let status = client.status_with(&aliases, query)?;
+            Ok(display(&status))
+        })
     };
     match result {
         Ok(code) => code,

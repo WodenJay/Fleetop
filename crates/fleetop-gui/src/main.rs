@@ -83,12 +83,18 @@ fn main() {
                 .nth(2)
                 .is_some_and(|arg| arg == "--package")
             {
+                let (_, handoff) = update::Resume::take();
                 fleetop_core::daemon::Client::start()
                     .unwrap()
                     .dashboard()
                     .next_frame()
                     .unwrap();
                 std::fs::write(root.join("desktop.ready"), b"").unwrap();
+                if let Some(handoff) = handoff {
+                    futures_lite::future::block_on(
+                        handoff.window_opened(&root.join("update-history")),
+                    );
+                }
                 return;
             }
             #[cfg(not(debug_assertions))]
@@ -199,8 +205,7 @@ fn main() {
                 ui::session::Session::load(layout.pending_note.is_some())
             };
             let restoring = session.is_some();
-            let options =
-                app::window::options(&layout, session.as_ref().map(|s| s.bounds), None, cx);
+            let options = app::window::options(&layout, session.as_ref().map(|s| s.placement), cx);
             let build = move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
                 cx.new(|cx| {
                     app::Fleetop::new(layout, resume, session.unwrap_or_default(), window, cx)
@@ -223,7 +228,7 @@ fn main() {
                         return Err(err);
                     }
                 };
-                if restoring {
+                if restoring && handoff.is_none() {
                     ui::session::Session::clear();
                 }
                 if let Some(root) = UI_SMOKE.get().filter(|_| ci_smoke()) {
@@ -232,6 +237,9 @@ fn main() {
                 if let Some(handoff) = handoff {
                     cx.background_spawn(async move {
                         handoff.window_opened(&update::history::path()).await;
+                        if restoring {
+                            ui::session::Session::clear();
+                        }
                     })
                     .detach();
                 }

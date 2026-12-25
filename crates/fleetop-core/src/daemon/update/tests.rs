@@ -178,7 +178,9 @@ fn only_a_verified_explicit_update_restarts_the_desktop() {
     assert!(!finished(&updates).restart_desktop);
     updates.align("v99.0.0".into());
     assert!(!finished(&updates).restart_desktop);
+    assert!(updates.state.lock().unwrap().installable(0).is_none());
     assert!(updates.request(Action::Stage).restart_desktop);
+    assert!(updates.state.lock().unwrap().installable(0).is_some());
     assert!(updates.request(Action::Status).restart_desktop);
 }
 

@@ -13,11 +13,36 @@ use gpui_kit::{
     WindowOptions, component::TitleBar, px, size,
 };
 
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "WindowBounds")]
+enum SavedBounds {
+    Windowed(Bounds<Pixels>),
+    Maximized(Bounds<Pixels>),
+    Fullscreen(Bounds<Pixels>),
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub(crate) struct Placement {
+    #[serde(with = "SavedBounds")]
+    pub bounds: WindowBounds,
+    pub display: Option<u64>,
+}
+
+impl Placement {
+    pub fn capture(window: &Window, cx: &App) -> Self {
+        Self {
+            bounds: state(window),
+            display: window.display(cx).map(|display| display.id().into()),
+        }
+    }
+}
+
 pub struct MainWindow {
     /// Stays after its window is gone. Updating it then fails.
     handle: AnyWindowHandle,
-    last: Option<WindowBounds>,
-    last_display: Option<DisplayId>,
+    last: Option<Placement>,
 }
 
 impl MainWindow {
@@ -25,7 +50,6 @@ impl MainWindow {
         Self {
             handle: window.window_handle(),
             last: None,
-            last_display: None,
         }
     }
 
@@ -43,7 +67,7 @@ impl MainWindow {
 
     /// Where the window opens when it is gone.
     pub fn launch_bounds(&self, layout: &Layout, cx: &App) -> (Option<DisplayId>, WindowBounds) {
-        launch_bounds(layout, self.last, self.last_display, cx)
+        launch_bounds(layout, self.last, cx)
     }
 
     /// Remembers the bounds for the next launch. `target` is the size an animation ends
@@ -58,7 +82,10 @@ impl MainWindow {
         if let (WindowBounds::Windowed(bounds), Some(size)) = (&mut state, target) {
             bounds.size = size;
         }
-        self.last = Some(state);
+        self.last = Some(Placement {
+            bounds: state,
+            display: self.last.and_then(|last| last.display),
+        });
         layout.remember_windowed_size(state) || target.is_some()
     }
 }
@@ -104,8 +131,8 @@ impl Fleetop {
         if !self.finish_note(cx) {
             return false;
         }
-        self.main.last_display = window.display(cx).map(|display| display.id());
         self.save_window_size(window);
+        self.main.last = Some(Placement::capture(window, cx));
         self.suspend_settings(window, cx);
         true
     }
@@ -152,7 +179,7 @@ pub async fn show(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     let view = view.clone();
     let opening = cx.update(|cx| {
         let app = view.read(cx);
-        let options = options(&app.layout, app.main.last, app.main.last_display, cx);
+        let options = options(&app.layout, app.main.last, cx);
         open(options, cx, move |window, cx| {
             view.update(cx, |app, cx| app.reattach(window, cx));
             view
@@ -228,13 +255,8 @@ pub fn open(
     })
 }
 
-pub fn options(
-    layout: &Layout,
-    last: Option<WindowBounds>,
-    display: Option<DisplayId>,
-    cx: &App,
-) -> WindowOptions {
-    let (display_id, bounds) = launch_bounds(layout, last, display, cx);
+pub fn options(layout: &Layout, last: Option<Placement>, cx: &App) -> WindowOptions {
+    let (display_id, bounds) = launch_bounds(layout, last, cx);
     WindowOptions {
         // On macOS activation also shows the window. The Windows harness
         // must move it offscreen before showing it without focus.
@@ -257,13 +279,12 @@ pub fn options(
 
 fn launch_bounds(
     layout: &Layout,
-    last: Option<WindowBounds>,
-    display: Option<DisplayId>,
+    last: Option<Placement>,
     cx: &App,
 ) -> (Option<DisplayId>, WindowBounds) {
     layout.launch_bounds(
-        last,
-        display,
+        last.map(|p| p.bounds),
+        last.and_then(|p| p.display.map(DisplayId::from)),
         cx.displays().iter().map(|d| (d.id(), d.bounds())),
         |size| Bounds::centered(None, size, cx),
     )
@@ -293,11 +314,13 @@ mod tests {
         let mut main = MainWindow {
             handle: WindowHandle::<gpui_kit::EmptyView>::new(WindowId::from(1)).into(),
             last: None,
-            last_display: None,
         };
         let shown = Bounds::new(point(px(360.), px(12.)), size(px(1200.), px(700.)));
         let target = size(px(1200.), px(400.));
         assert!(main.remember(Windowed(shown), Some(target), &mut Layout::default()));
-        assert_eq!(main.last, Some(Windowed(Bounds::new(shown.origin, target))));
+        assert_eq!(
+            main.last.map(|p| p.bounds),
+            Some(Windowed(Bounds::new(shown.origin, target)))
+        );
     }
 }

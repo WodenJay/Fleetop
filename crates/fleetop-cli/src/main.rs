@@ -139,6 +139,20 @@ fn main() -> ExitCode {
         }
     }
     let command = command.as_deref().unwrap_or("");
+    // Keep short commands visible to the installer through their last write,
+    // including offline queries. Never start a daemon just to report activity.
+    let owns_connection = matches!(
+        command,
+        "status" | "inspect" | "devices" | "free" | "ps" | "daemon"
+    ) && !options.help
+        && !args
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "-h" | "--help"));
+    let _activity = if owns_connection || std::env::var_os("FLEETOP_UPDATE_PROBE").is_some() {
+        None
+    } else {
+        fleetop_core::daemon::Client::connect().ok().flatten()
+    };
     if version
         && (options.help || options.json || options.wide || options.no_color || !command.is_empty())
     {

@@ -312,13 +312,7 @@ impl Updates {
     fn install(&self) -> anyhow::Result<()> {
         let (package, tag, reopen) = {
             let state = self.state.lock().unwrap();
-            if !state
-                .clients
-                .ready(state.requested.is_some(), 0, Instant::now())
-            {
-                return Ok(());
-            }
-            let Some(package) = state.handoff(false) else {
+            let Some(package) = state.installable(0) else {
                 return Ok(());
             };
             (
@@ -343,10 +337,7 @@ impl Updates {
         )?;
         let (work, mut command) = {
             let mut state = self.state.lock().unwrap();
-            if !state
-                .clients
-                .ready(state.requested.is_some(), 0, Instant::now())
-                || state.handoff(false).is_none()
+            if state.installable(0).is_none()
                 || state.status.version.as_ref() != Some(&tag)
                 || state.reopen != reopen
             {
@@ -391,11 +382,7 @@ impl Updates {
         if state.helper.as_deref() != Some(work) {
             return false;
         }
-        if !state
-            .clients
-            .ready(state.requested.is_some(), 1, Instant::now())
-            || state.handoff(false).is_none()
-        {
+        if state.installable(1).is_none() {
             state.helper = None;
             return false;
         }
@@ -439,11 +426,10 @@ impl Updates {
             state.pending_alignment = true;
             return;
         }
+        state.requested.get_or_insert(Action::Align);
         if state.staged.is_some() && state.status.version.as_ref() == Some(&tag) {
-            state.requested.get_or_insert(Action::Align);
             return;
         }
-        state.requested.get_or_insert(Action::Align);
         state.staged = None;
         state.status = Status {
             version: Some(tag.clone()),
@@ -563,11 +549,19 @@ impl State {
         }
     }
 
+    fn installable(&self, installer: usize) -> Option<&[release::Verified]> {
+        let manual = self.requested == Some(Action::Stage);
+        if !self.clients.ready(manual, installer, Instant::now()) {
+            return None;
+        }
+        self.handoff(false)
+    }
+
     fn snapshot(&self) -> Status {
         let mut status = self.status.clone();
         status.requested = self.handoff(true).is_some();
         status.restart_desktop = status.requested && self.requested == Some(Action::Stage);
-        status.waiting_for_background = self.handoff(false).is_some() && !status.requested;
+        status.waiting_for_background = self.handoff(false).is_some() && !status.restart_desktop;
         status
     }
 
