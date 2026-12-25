@@ -18,9 +18,7 @@ fn visibility_batches_are_atomic_before_monitoring_and_shared_with_the_dashboard
         serde_json::json!([])
     );
     assert_eq!(fleet.sessions("train"), 0);
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     let mut feed = client.dashboard();
     assert!(feed.next_frame().unwrap().hosts.is_empty());
     fleet.json(&["unhide", "train"], 0);
@@ -47,13 +45,8 @@ fn hiding_keeps_explicit_watchers_until_the_last_subscription_ends() {
     fleet.sample("train", 1024);
     fleet.sample("eval", 2048);
     fleet.json(&["status"], 0);
-    let connect = || {
-        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-            .unwrap()
-            .unwrap()
-    };
-    let mut a = connect();
-    let mut b = connect();
+    let mut a = fleet.client();
+    let mut b = fleet.client();
     let mut first = a.subscribe(vec!["train".into()]);
     first.next_status().unwrap();
     fleet.json(&["hide", "train"], 0);
@@ -94,9 +87,7 @@ fn releasing_a_watch_ends_only_its_subscription_on_a_reused_connection() {
     fleet.sample("train", 1024);
     fleet.sample("eval", 2048);
     fleet.json(&["status"], 0);
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     let mut watch =
         client
             .subscribe(vec!["train".into()])
@@ -188,9 +179,7 @@ fn hidden_retry_budget_follows_the_destination_across_leases() {
         .env("FLEETOP_TEST_RETRY_MS", "0")
         .output()
         .unwrap();
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     let train = ["train".into()];
     assert!(client.status(&train).unwrap().servers[0].retries_exhausted);
     assert_eq!(client.info().unwrap().monitored, 0);

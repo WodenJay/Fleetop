@@ -53,9 +53,7 @@ fn retarget_drops_history_without_restarting_neighbors() {
         .output()
         .unwrap();
     fleet.json(&["status", "train"], 0);
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     let mut feed = client.dashboard();
     let mut train = || {
         let frame = feed.next_frame().unwrap();
@@ -67,9 +65,7 @@ fn retarget_drops_history_without_restarting_neighbors() {
     };
     let first = train();
     assert_eq!(first.ram.total_mib, Some(1024));
-    let mut alerts = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut alerts = fleet.client();
     alerts.set_alert("train", true).unwrap();
     fleet.sample("train", 2048);
     let mut confirmation = fleetop_core::model::Confirmation::default();

@@ -69,8 +69,8 @@ fn independent_watches_repeat_complete_frames_and_share_collection() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn_guarded();
-    let mut lines = BufReader::new(slow.stdout.take().unwrap()).lines();
-    let mut read = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
+    let mut lines = super::frames(&mut slow);
+    let mut read = || lines.next().unwrap();
     let first = read();
     let start = Instant::now();
     assert_eq!(first["data"]["servers"][0]["memory"]["total_mib"], 1024);
@@ -151,9 +151,7 @@ fn watch_follows_ssh_recovery_but_does_not_revive_exhausted_servers() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn_guarded();
-    let mut frames = BufReader::new(watch.stdout.take().unwrap())
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    let mut frames = super::frames(&mut watch);
     let first = frames.next().unwrap();
     assert_eq!(first["status"], "partial");
     fleet.frame("train", "disconnect");

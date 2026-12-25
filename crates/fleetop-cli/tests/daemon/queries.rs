@@ -205,9 +205,7 @@ fn running_clients_share_committed_settings_and_keep_partial_results() {
     assert_eq!(partial["errors"][0]["alias"], "offline");
     assert_eq!(partial["data"]["summary"]["online"], 1);
     assert_eq!(partial["data"]["summary"]["unreachable"], 1);
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     let mut subscription = client.subscribe(vec!["train".into()]);
     assert_eq!(
         subscription.next_status().unwrap().servers[0]

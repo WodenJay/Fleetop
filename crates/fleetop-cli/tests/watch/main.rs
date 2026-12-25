@@ -19,6 +19,12 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 use support::Fleet;
 
+fn frames(watch: &mut std::process::Child) -> impl Iterator<Item = serde_json::Value> + use<> {
+    BufReader::new(watch.stdout.take().unwrap())
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+}
+
 #[cfg(windows)]
 fn interrupt(pid: u32) {
     use std::{os::windows::process::CommandExt, process::Command};
@@ -86,9 +92,7 @@ fn interrupt_only_ends_the_selected_watch() {
         .read_line(&mut first)
         .unwrap();
     assert!(first.contains("train"));
-    let mut other = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut other = fleet.client();
     let mut stream = other.subscribe(vec![]);
     assert_eq!(
         stream.next_status().unwrap().servers[0].memory.total_mib,

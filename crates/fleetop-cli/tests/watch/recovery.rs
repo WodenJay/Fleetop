@@ -29,18 +29,13 @@ fn intentional_shutdown_ends_existing_clients_without_relaunching() {
             assert!(lines.next().unwrap().unwrap().contains("1024"));
             (watch, lines)
         });
-        let connect = || {
-            fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-                .unwrap()
-                .unwrap()
-        };
-        let mut viewer = connect();
+        let mut viewer = fleet.client();
         let mut feed = viewer.dashboard();
         feed.next_frame().unwrap();
         if cli {
             assert_eq!(fleet.json(&["daemon", "stop"], 0)["data"]["running"], false);
         } else {
-            connect().shutdown().unwrap();
+            fleet.client().shutdown().unwrap();
         }
         let stopped = Instant::now();
         assert!(
@@ -212,14 +207,14 @@ fn dashboard_and_watches_share_recovery_after_crash_and_restart() {
             cmd.arg(alias).arg("--fresh");
         }
         let mut child = cmd.stdout(Stdio::piped()).spawn_guarded();
-        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let lines = super::frames(&mut child);
         (child, lines)
     });
     let mut observe = |mib: u64, sessions| {
         let start = Instant::now();
         for (i, (_, lines)) in watches.iter_mut().enumerate() {
             loop {
-                let frame: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+                let frame = lines.next().unwrap();
                 assert!(
                     frame["errors"]
                         .as_array()

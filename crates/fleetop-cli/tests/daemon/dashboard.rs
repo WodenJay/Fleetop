@@ -19,9 +19,7 @@ fn notes_follow_aliases_before_and_during_monitoring() {
         false
     );
     fleet.json(&["daemon", "start"], 0);
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     let mut feed = client.dashboard();
     let before = feed.next_frame().unwrap();
     let draft = before.settings.organization.note("train").unwrap();
@@ -60,13 +58,8 @@ fn notes_follow_aliases_before_and_during_monitoring() {
 fn layout_writes_preserve_alerts_but_hiding_cancels_them_even_offline() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
-    let connect = || {
-        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-            .unwrap()
-            .unwrap()
-    };
     fleet.json(&["daemon", "start"], 0);
-    let mut client = connect();
+    let mut client = fleet.client();
     client.set_alert("train", true).unwrap();
     let layout = serde_json::json!({"alerts":[],"theme":"dark"});
     let revision = client.dashboard().next_frame().unwrap().settings_revision;
@@ -76,16 +69,17 @@ fn layout_writes_preserve_alerts_but_hiding_cancels_them_even_offline() {
     client.set_alert("train", false).unwrap();
     assert!(client.dashboard().next_frame().unwrap().alerts.is_empty());
     for offline in [false, true] {
-        connect().set_alert("train", true).unwrap();
+        fleet.client().set_alert("train", true).unwrap();
         if offline {
-            connect().shutdown().unwrap();
+            fleet.client().shutdown().unwrap();
         }
         fleet.json(&["hide", "train"], 0);
         fleet.json(&["daemon", "start"], 0);
-        assert!(connect().set_alert("train", true).is_err());
+        assert!(fleet.client().set_alert("train", true).is_err());
         fleet.json(&["unhide", "train"], 0);
         assert!(
-            connect()
+            fleet
+                .client()
                 .dashboard()
                 .next_frame()
                 .unwrap()
@@ -101,13 +95,8 @@ fn dashboard_reopens_on_the_same_live_readings_and_trends() {
     fleet.configure("Host train", "{}");
     fleet.sample("train", 1024);
     let status = fleet.json(&["status"], 0);
-    let connect = || {
-        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-            .unwrap()
-            .unwrap()
-    };
     {
-        let mut client = connect();
+        let mut client = fleet.client();
         let frame = client.dashboard().next_frame().unwrap();
         let host = &frame.hosts[0];
         assert_eq!(
@@ -119,7 +108,7 @@ fn dashboard_reopens_on_the_same_live_readings_and_trends() {
     }
     fleet.sample("train", 2048);
     fleet.wait_for("train-2048");
-    let mut client = connect();
+    let mut client = fleet.client();
     let mut feed = client.dashboard();
     let mut frame = feed.next_frame().unwrap();
     if frame.hosts[0].ram.total_mib != Some(2048) {
@@ -137,15 +126,10 @@ fn shared_edits_wake_the_dashboard_and_survive_stale_preferences() {
     fleet.sample("train", 1024);
     fleet.sample("eval", 2048);
     fleet.json(&["status"], 0);
-    let connect = || {
-        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-            .unwrap()
-            .unwrap()
-    };
-    let mut viewer = connect();
+    let mut viewer = fleet.client();
     let mut feed = viewer.dashboard();
     let initial = feed.next_frame().unwrap();
-    let mut editor = connect();
+    let mut editor = fleet.client();
     let mut settings = initial.settings.clone();
     settings.organization.rename("train", "Training");
     settings.organization.hidden.remove("eval");
@@ -180,9 +164,7 @@ fn rule_changes_require_two_new_samples() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
     fleet.json(&["daemon", "start"], 0);
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     client.set_alert("train", true).unwrap();
     fleet.frame("train", "@fleetop:gpu\n0,H100,0,0,81920\n1,H100,0,80,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\ngpu 1\njob 1 42 80\nps 42 lee 1 120\nargs 42 1 586f7267003a3000\n@fleetop:end");
     client.status(&[]).unwrap();
@@ -207,9 +189,7 @@ fn dashboard_rules_reclassify_cached_jobs_without_losing_diagnostics() {
     fleet.configure("Host train", "{}");
     fleet.frame("train", "@fleetop:gpu\n0,H100,0,80,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\njob 0 42 80\nps 42 lee 1 120\nargs 42 1 586f7267003a3000\n@fleetop:conditions\nquery-failed\n@fleetop:end");
     fleet.json(&["status"], 0);
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     let mut initial = client.dashboard().next_frame().unwrap();
     let host = &initial.hosts[0];
     assert!(!host.diagnostics.is_empty());

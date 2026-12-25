@@ -1,7 +1,5 @@
 use crate::child::SpawnGuarded;
 use crate::support::Fleet;
-use serde_json::Value;
-use std::io::{BufRead, BufReader};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -57,16 +55,12 @@ args 42 1 586f7267003a3000
             ])
             .stdout(Stdio::piped())
             .spawn_guarded();
-        let mut frames = BufReader::new(watch.stdout.take().unwrap())
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+        let mut frames = super::frames(&mut watch);
         assert_eq!(
             frames.next().unwrap()["data"]["servers"],
             serde_json::json!([])
         );
-        let mut gui = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-            .unwrap()
-            .unwrap();
+        let mut gui = fleet.client();
         let mut draft = gui.dashboard().next_frame().unwrap();
         draft.settings.organization.set_note("train", "draft", 100);
         fleet.json(&["note", "set", "train", "reserved"], 0);
@@ -142,14 +136,10 @@ fn nested_includes_update_inventory_and_live_scopes() {
     fleet.sample("train", 1024);
     fleet.sample("eval", 2048);
     fleet.json(&["status"], 0);
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     let mut watch = client.subscribe(vec![]);
     assert_eq!(watch.next_status().unwrap().servers.len(), 1);
-    let mut second = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut second = fleet.client();
     let mut options = fleetop_core::daemon::StatusOptions::default();
     options.scope.groups.push("Lab".into());
     let mut lab = second.subscribe(vec![]).with_options(options);
@@ -201,9 +191,7 @@ fn explicit_watch_keeps_hidden_alias_until_ssh_removal() {
         .env("FLEETOP_TEST_STREAM", "1")
         .stdout(Stdio::piped())
         .spawn_guarded();
-    let mut frames = BufReader::new(watch.stdout.take().unwrap())
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    let mut frames = super::frames(&mut watch);
     assert_eq!(frames.next().unwrap()["status"], "success");
     fleet.json(&["hide", "eval"], 0);
     assert_eq!(

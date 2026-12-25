@@ -67,9 +67,7 @@ fn dynamic_alerts_only_count_live_samples_during_membership() {
     let config = fleet.0.path().join(".ssh/train.conf");
     std::fs::write(&config, "Host train\nhostname old").unwrap();
     fleet.json(&["hosts", "train"], 0);
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     let mut feed = client.dashboard();
     let mut sample = |mib| {
         fleet.sample("train", mib);
@@ -132,11 +130,7 @@ fn dynamic_alerts_keep_their_scope_across_restart_and_group_edits() {
     for label in ["Group: Training", "All visible hosts", "Fixed: train"] {
         assert!(text.contains(label), "{text}");
     }
-    fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap()
-        .shutdown()
-        .unwrap();
+    fleet.client().shutdown().unwrap();
     fleet.json(&["group", "remove", "Training"], 0);
     assert_eq!(
         fleet.json(&["alert", "list"], 0)["data"]["alerts"],
@@ -157,9 +151,7 @@ fn fixed_alert_keeps_one_id_through_reorganization_and_hiding() {
     fleet.json(&["group", "create", "Lab"], 0);
     fleet.json(&["group", "move", "Lab", "train", "spare"], 0);
     fleet.json(&["daemon", "restart"], 0);
-    let mut desktop = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut desktop = fleet.client();
     assert!(
         desktop
             .set_fixed_alert(vec!["train".into(), "missing".into()], true)
@@ -194,9 +186,7 @@ fn desktop_registration_can_be_listed_and_canceled_by_id() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
     fleet.json(&["daemon", "start"], 0);
-    let mut desktop = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut desktop = fleet.client();
     desktop.set_alert("train", true).unwrap();
     let mut feed = desktop.dashboard();
     let waiting = feed.next_frame().unwrap().alerts.remove(0);
@@ -221,9 +211,7 @@ fn simple_reminder_and_vendor_conditions_confirm_independently() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
     let amd = fleet.json(&["alert", "add", "train", "--vendor", "amd"], 0);
-    let mut desktop = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut desktop = fleet.client();
     desktop.set_alert("train", true).unwrap();
     let mut feed = desktop.dashboard();
     assert_eq!(feed.next_frame().unwrap().alerts.len(), 2);
@@ -247,13 +235,8 @@ fn joint_alert_requires_consecutive_evidence_on_one_server_and_delivers_once() {
     let fleet = Fleet::new();
     fleet.configure("Host train eval", r#"{"alert_sound":"glass"}"#);
     let added = fleet.json(&["alert", "add", "train", "eval"], 0);
-    let connect = || {
-        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-            .unwrap()
-            .unwrap()
-    };
     {
-        let mut desktop = connect();
+        let mut desktop = fleet.client();
         let mut feed = desktop.dashboard();
         feed.next_frame().unwrap();
         for (alias, free) in [
@@ -274,7 +257,7 @@ fn joint_alert_requires_consecutive_evidence_on_one_server_and_delivers_once() {
     fleet.sample("train", 2048);
     fleet.sample("eval", 2048);
     fleet.wait_for("notifications");
-    let mut reopened = connect();
+    let mut reopened = fleet.client();
     let mut feed = reopened.dashboard();
     let mut frame = feed.next_frame().unwrap();
     while frame
@@ -301,11 +284,6 @@ fn joint_alert_requires_consecutive_evidence_on_one_server_and_delivers_once() {
 fn alert_survives_restart_and_fires_once_without_clients() {
     let fleet = Fleet::new();
     fleet.configure("Host train", r#"{"alert_sound":"glass"}"#);
-    let connect = || {
-        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-            .unwrap()
-            .unwrap()
-    };
     let added = fleet.json(&["alert", "add", "train"], 0);
     assert_eq!(added["data"]["state"], "waiting");
     assert_eq!(
@@ -313,25 +291,31 @@ fn alert_survives_restart_and_fires_once_without_clients() {
         added["data"]
     );
     fleet.sample("train", 1024);
-    let first = connect().status(&[]).unwrap();
+    let first = fleet.client().status(&[]).unwrap();
     assert_eq!(
         first.servers[0].last_sample_at,
-        connect().status(&[]).unwrap().servers[0].last_sample_at
+        fleet.client().status(&[]).unwrap().servers[0].last_sample_at
     );
     {
-        let mut watcher = connect();
+        let mut watcher = fleet.client();
         let mut query = fleetop_core::daemon::StatusOptions::default();
         query.filter.search = Some("no-match".into());
         let mut filtered = watcher.subscribe(vec![]).with_options(query);
         assert!(filtered.next_status().unwrap().servers.is_empty());
         assert!(filtered.refresh().unwrap().servers.is_empty());
     }
-    let pending = connect().dashboard().next_frame().unwrap().alerts.remove(0);
+    let pending = fleet
+        .client()
+        .dashboard()
+        .next_frame()
+        .unwrap()
+        .alerts
+        .remove(0);
     assert_eq!(added["data"]["id"], pending.id);
     assert!(pending.triggered.is_none());
-    connect().shutdown().unwrap();
+    fleet.client().shutdown().unwrap();
     fleet.json(&["status"], 0);
-    let mut client = connect();
+    let mut client = fleet.client();
     let mut feed = client.dashboard();
     assert!(feed.next_frame().unwrap().alerts[0].triggered.is_none());
     fleet.frame(
@@ -348,7 +332,7 @@ fn alert_survives_restart_and_fires_once_without_clients() {
     drop(client);
     fleet.frame("train", "@fleetop:gpu\n@fleetop:source amd\n7,MI250X,0,20,64000,-,die-a\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 7\n@fleetop:end");
     fleet.wait_for("notifications");
-    let alerts = connect().dashboard().next_frame().unwrap().alerts;
+    let alerts = fleet.client().dashboard().next_frame().unwrap().alerts;
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].id, pending.id);
     let trigger = alerts[0].triggered.as_ref().unwrap();
@@ -357,7 +341,7 @@ fn alert_survives_restart_and_fires_once_without_clients() {
     assert_eq!(trigger.devices.len(), 1);
     assert_eq!(trigger.devices[0].vendor, fleetop_core::model::Vendor::Amd);
     assert_eq!(trigger.devices[0].id, "7");
-    connect().shutdown().unwrap();
+    fleet.client().shutdown().unwrap();
     let completed = fleet.json(&["alert", "list"], 0);
     let row = &completed["data"]["alerts"][0];
     assert_eq!(row["state"], "triggered");
@@ -374,7 +358,10 @@ fn alert_survives_restart_and_fires_once_without_clients() {
     fleet.json(&["status"], 0);
     fleet.sample("train", 4096);
     fleet.wait_for("train-4096");
-    assert_eq!(connect().dashboard().next_frame().unwrap().alerts, alerts);
+    assert_eq!(
+        fleet.client().dashboard().next_frame().unwrap().alerts,
+        alerts
+    );
     assert_eq!(
         std::fs::read_to_string(fleet.0.path().join("notifications"))
             .unwrap()
@@ -382,7 +369,7 @@ fn alert_survives_restart_and_fires_once_without_clients() {
             .collect::<Vec<_>>(),
         ["train Glass"]
     );
-    connect().shutdown().unwrap();
+    fleet.client().shutdown().unwrap();
     fleet.json(&["alert", "remove", &pending.id], 0);
     assert_eq!(
         fleet.json(&["daemon", "status"], 0)["data"]["running"],
@@ -390,7 +377,8 @@ fn alert_survives_restart_and_fires_once_without_clients() {
     );
     fleet.json(&["daemon", "start"], 0);
     assert!(
-        connect()
+        fleet
+            .client()
             .dashboard()
             .next_frame()
             .unwrap()

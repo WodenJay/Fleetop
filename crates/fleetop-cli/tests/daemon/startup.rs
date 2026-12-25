@@ -24,18 +24,13 @@ fn automatic_start_is_an_os_preference_independent_of_window_close() {
     let fleet = Fleet::new();
     fleet.configure("", r#"{"close":"quit"}"#);
     fleet.json(&["daemon", "start"], 0);
-    let connect = || {
-        fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-            .unwrap()
-            .unwrap()
-    };
-    assert!(!connect().autostart(None).unwrap());
+    assert!(!fleet.client().autostart(None).unwrap());
     for _ in 0..2 {
-        assert!(connect().autostart(Some(true)).unwrap());
+        assert!(fleet.client().autostart(Some(true)).unwrap());
     }
     fleet.json(&["daemon", "restart"], 0);
-    assert!(connect().autostart(None).unwrap());
-    assert!(!connect().autostart(Some(false)).unwrap());
+    assert!(fleet.client().autostart(None).unwrap());
+    assert!(!fleet.client().autostart(Some(false)).unwrap());
 }
 
 #[test]
@@ -77,9 +72,7 @@ fn restart_replaces_the_resident_and_reopens_committed_settings() {
     fleet.sample("train", 1024);
     let first = fleet.json(&["daemon", "restart"], 0);
     fleet.json(&["status"], 0);
-    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
-        .unwrap()
-        .unwrap();
+    let mut client = fleet.client();
     let mut frame = client.dashboard().next_frame().unwrap();
     frame.settings.organization.rename("train", "Training");
     let revision = client
