@@ -4,7 +4,7 @@ use fleetop_core::users::{Usage, summarize};
 use gpui_kit::{prelude::*, *};
 use std::collections::HashSet;
 
-#[derive(Default, Copy, Clone, PartialEq)]
+#[derive(Default, Copy, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Column {
     #[default]
     Name,
@@ -14,7 +14,7 @@ enum Column {
     Memory,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Users {
     selected: Option<String>,
     column: Column,

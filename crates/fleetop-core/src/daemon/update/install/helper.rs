@@ -32,13 +32,13 @@ pub(super) fn wait(mut ready: impl FnMut() -> bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn command(targets: &[Staged], version: &str) -> Result<Command> {
+pub(super) fn command(targets: &[Staged], version: &str, reopen: bool) -> Result<Command> {
     let first = targets.first().context("No packages to install")?;
     let work = &first.work;
     let source = &first.client.path;
     serde_json::to_writer(
         fs::File::create_new(work.join("plan"))?,
-        &(targets, version),
+        &(targets, version, reopen),
     )?;
     #[cfg(windows)]
     let mut cmd = {
@@ -135,7 +135,7 @@ pub(crate) fn run() -> Result<()> {
     #[cfg(unix)]
     let work =
         PathBuf::from(env::args_os().nth(2).context("Missing staged update")?).canonicalize()?;
-    let (targets, version): (Vec<Staged>, String) =
+    let (targets, version, reopen): (Vec<Staged>, String, bool) =
         serde_json::from_reader(fs::File::open(work.join("plan"))?)?;
     let first = targets.first().context("Empty installation")?;
     ensure!(
@@ -167,7 +167,7 @@ pub(crate) fn run() -> Result<()> {
         }
     }
     let _fixture = daemon::fixture_guard()?;
-    let _lock = daemon::startup_lock()?;
+    let lock = daemon::startup_lock()?;
     let client = daemon::Client::connect()?.context("No active resident")?;
     client.finish(daemon::Request::Install(work.canonicalize()?))?;
     let result = replace(&targets, || {
@@ -188,6 +188,9 @@ pub(crate) fn run() -> Result<()> {
         }
         launch(&targets, &first.client.version, true)?;
     }
+    // GUI startup takes the same lock. Only show it after verification or rollback.
+    drop(lock);
+    let desktop = reopen.then(daemon::tray::show);
     for item in &targets {
         #[cfg(unix)]
         fs::remove_dir_all(&item.work)?;
@@ -206,5 +209,6 @@ pub(crate) fn run() -> Result<()> {
             }
         }
     }
+    desktop.transpose()?;
     result
 }

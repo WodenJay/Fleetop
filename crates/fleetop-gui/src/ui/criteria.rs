@@ -21,9 +21,18 @@ pub(crate) struct FilterPanel {
 }
 
 impl FilterPanel {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Fleetop>) -> Self {
-        let mut field = |placeholder: &'static str, model: bool| {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+    pub(crate) fn new(
+        open: bool,
+        criteria: Criteria,
+        window: &mut Window,
+        cx: &mut Context<Fleetop>,
+    ) -> Self {
+        let mut field = |placeholder: &'static str, model: bool, value: Option<String>| {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(value.unwrap_or_default())
+            });
             cx.subscribe(&input, move |app, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let value = input.read(cx).value();
@@ -45,10 +54,10 @@ impl FilterPanel {
             input
         };
         Self {
-            open: false,
-            criteria: Default::default(),
-            model: field("Model contains…", true),
-            user: field("Exact user…", false),
+            open,
+            model: field("Model contains…", true, criteria.devices.model.clone()),
+            user: field("Exact user…", false, criteria.devices.user.clone()),
+            criteria,
         }
     }
 }

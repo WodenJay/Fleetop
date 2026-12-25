@@ -38,7 +38,7 @@ impl ProcessRow for Process {
     }
 }
 
-#[derive(Default, PartialEq, Clone, Copy)]
+#[derive(Default, PartialEq, Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Column {
     User,
     Pid,
@@ -50,12 +50,12 @@ enum Column {
     Command,
 }
 
-#[derive(Default)]
-pub(super) struct Table {
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(in crate::ui) struct Table {
     column: Column,
     descending: bool,
     expanded: HashSet<Identity>,
-    pub(super) ignored: bool,
+    pub(in crate::ui) ignored: bool,
     pub(super) show_ignored: bool,
 }
 

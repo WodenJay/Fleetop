@@ -31,12 +31,7 @@ use std::{
     env,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    thread,
+    process, thread,
     time::{Duration, Instant},
 };
 
@@ -579,7 +574,12 @@ impl Client {
                         Some(home) => {
                             Self::connect_isolated(home)?.ok_or(io::ErrorKind::NotConnected)?
                         }
-                        None => Self::recover(self.stop_token)?,
+                        None => {
+                            // The installer holds this lock across the swap, startup probes
+                            // and possible rollback. Never attach a watch to a trial release.
+                            drop(startup_lock()?);
+                            Self::recover(self.stop_token)?
+                        }
                     };
                     check_generation(self.stop_token, client.stop_token)?;
                     *self = client;
@@ -815,8 +815,8 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
     let live = live::Live::start(sources, file, document);
     let (changes, pending) = async_channel::unbounded();
     let resident = live.clone();
-    let clients = Arc::new(AtomicUsize::new(0));
-    live.updates().watch(clients.clone());
+    let updates = live.updates();
+    updates.watch();
     let (stop, stopped) = async_channel::bounded(1);
     thread::spawn(move || {
         loop {
@@ -827,16 +827,11 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                     return;
                 }
             };
-            let (clients, live, stop) = (clients.clone(), live.clone(), stop.clone());
-            let changes = changes.clone();
-            if clients
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                    count.checked_add(1)
-                })
-                .is_err()
-            {
+            if !updates.connect() {
                 continue;
             }
+            let (updates, live, stop) = (updates.clone(), live.clone(), stop.clone());
+            let changes = changes.clone();
             thread::spawn(move || {
                 let mut conn = BufReader::new(stream);
                 // A watch must not reuse a pre-request sample after its initial timeout.
@@ -859,6 +854,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                     .is_some()
                 };
                 let mut recording = false;
+                let mut watch = false;
                 while let Ok(request) = receive(&mut conn) {
                     let result = match request {
                         Request::Shortcuts => {
@@ -883,9 +879,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                             autostart::preference(change).map_err(|e| e.to_string()),
                         ),
                         Request::Update(action) => send(&mut conn, live.updates().request(action)),
-                        Request::Info => {
-                            send(&mut conn, live.info(clients.load(Ordering::Relaxed)))
-                        }
+                        Request::Info => send(&mut conn, live.info(updates.clients())),
                         Request::Alerts => send(&mut conn, live.alerts()),
                         Request::EditAlert(edit) => send(
                             &mut conn,
@@ -905,6 +899,10 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                             mut options,
                             wait,
                         } => {
+                            if options.watch && !watch {
+                                updates.register_watch();
+                                watch = true;
+                            }
                             let started = Instant::now();
                             if after.is_none() {
                                 requested = options.fresh.then(time::OffsetDateTime::now_utc);
@@ -942,14 +940,10 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                             send(&mut conn, result)
                         }
                         Request::Install(work) => {
-                            // Reserve the last connection so a foreground client cannot slip into the handoff.
-                            let reserved = clients
-                                .compare_exchange(1, usize::MAX, Ordering::SeqCst, Ordering::SeqCst)
-                                .is_ok();
-                            let granted = live.updates().authorize(&work, !reserved);
+                            let granted = updates.authorize(&work);
                             if send(&mut conn, granted).is_err() || !granted {
-                                if reserved {
-                                    clients.store(1, Ordering::SeqCst);
+                                if granted {
+                                    updates.release();
                                 }
                                 break;
                             }
@@ -975,7 +969,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                     shortcut::recording(Some(false));
                 }
                 lease(&[]);
-                clients.fetch_sub(1, Ordering::Relaxed);
+                updates.disconnect(watch);
             });
         }
     });

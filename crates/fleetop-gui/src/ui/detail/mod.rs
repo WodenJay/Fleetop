@@ -3,6 +3,8 @@ mod ignored;
 mod process_table;
 mod summary;
 
+pub(super) use process_table::Table;
+
 use super::{Colors, MONO, chart, dot, dp, metrics, palette, row, scale, status, status_dot};
 use crate::{app::Fleetop, model::Snapshot};
 use gpui_kit::{prelude::*, *};
@@ -15,7 +17,7 @@ pub(crate) struct Detail {
     pub(super) focus: FocusHandle,
     started: Instant,
     pub(super) closing: bool,
-    table: process_table::Table,
+    pub(super) table: Table,
 }
 
 impl Fleetop {
@@ -33,6 +35,17 @@ impl Fleetop {
             }
             return;
         }
+        self.show_detail(alias, origin, Table::default(), window, cx);
+    }
+
+    pub(super) fn show_detail(
+        &mut self,
+        alias: String,
+        origin: Origin,
+        table: Table,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.overlays.set_detail(Some(Detail {
@@ -41,7 +54,7 @@ impl Fleetop {
             focus,
             started: Instant::now(),
             closing: false,
-            table: Default::default(),
+            table,
         }));
         cx.notify();
     }
@@ -64,6 +77,10 @@ impl Fleetop {
     ) -> Option<Div> {
         let p = palette(cx);
         let detail = self.overlays.detail()?;
+        // A restored detail has no card until the first dashboard arrives.
+        if !self.sessions.connected() && self.sessions.error.is_none() && !detail.closing {
+            return None;
+        }
         let elapsed = detail.started.elapsed().as_secs_f32();
         let closing = detail.closing;
         let current = self.sessions.sections().iter().find_map(|section| {

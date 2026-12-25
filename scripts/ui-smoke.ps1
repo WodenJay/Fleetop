@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|update|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario,
+    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','update','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario,
     [switch]$OwnFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -693,6 +693,31 @@ function Test-Interaction($process) {
             } finally { $a.Dispose(); $b.Dispose() }
             Click 1060 14
             Capture restored
+        }
+        'update' {
+            Click 805 24
+            Capture expanded
+            foreach ($ch in 'lab-02'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Capture filtered
+            Set-Content "$root\update.ready" 'verified' -Encoding ASCII
+            if (!$process.WaitForExit(10000) -or $process.ExitCode) { throw 'Update did not close the desktop' }
+            if (!(Test-Path "$root\update-session.json")) { throw 'Missing saved desktop' }
+            Remove-Item "$root\update.ready"
+            $restored = [Diagnostics.Process]::Start($start)
+            try {
+                for ($i=0; $i -lt 75 -and $restored.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $restored.Refresh() }
+                $window = $restored.MainWindowHandle
+                Wait-Frames $window 1500
+                Save-Frame $window "$shots\restored.png"
+                if (((Get-Bounds $window)[2..3] -join ',') -ne ($before[2..3] -join ',')) { throw 'Update lost window size' }
+                if (Test-Path "$root\update-session.json") { throw 'Session was not consumed' }
+                if ((Changes before filtered 50 180 400 170) -lt 150 -or (Changes filtered restored 50 180 400 170) -gt 50) { throw 'Update lost search results' }
+            } finally {
+                if (!$restored.HasExited -and (!$restored.CloseMainWindow() -or !$restored.WaitForExit(5000))) { $restored.Kill() }
+                $restored.Dispose()
+            }
+            Write-Output "PASS: $Mode $Scenario"
+            return
         }
         'search' {
             Click 805 24

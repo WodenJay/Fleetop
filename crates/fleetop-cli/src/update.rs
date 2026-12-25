@@ -18,7 +18,8 @@ Options:
   -h, --help  Show this guide
 
 Even --check starts monitoring all unhidden servers if the daemon is stopped.
-Installing an update restarts the daemon.
+Installing an update restarts the daemon and reopens the desktop if it was open.
+Short commands finish first; watches reconnect automatically.
 
 Examples:
   fleetop update --check --json
@@ -49,7 +50,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                     output::line(format!("Fleetop {version} is available."));
                 } else {
                     output::line(format!(
-                        "Fleetop {version} verified. Installation starts when the desktop and active commands close."
+                        "Fleetop {version} verified. Fleetop will restart automatically after active commands finish."
                     ));
                 }
             } else {

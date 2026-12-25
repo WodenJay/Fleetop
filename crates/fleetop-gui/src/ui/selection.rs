@@ -17,13 +17,14 @@ use super::{dp, palette, row};
 
 const FLASH: Duration = Duration::from_millis(1400);
 
-/// Host cards picked for a batch action. Kept in memory only.
-#[derive(Default)]
+/// Host cards picked for a batch action.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Selection {
     aliases: HashSet<String>,
     /// The last card toggled, where a Shift range starts.
     anchor: Option<String>,
     /// Whether the last copy found free devices, shown briefly in the bar.
+    #[serde(skip)]
     copied: Option<(bool, Instant)>,
 }
 

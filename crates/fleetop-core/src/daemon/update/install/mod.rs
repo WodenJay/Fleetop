@@ -22,6 +22,7 @@ pub(super) fn prepare(
     installed: Vec<Installed>,
     packages: Vec<super::release::Verified>,
     tag: &str,
+    reopen: bool,
 ) -> Result<Option<(Vec<tempfile::TempDir>, Command)>> {
     use std::io::Seek;
     ensure!(!installed.is_empty(), "No installations remaining");
@@ -57,7 +58,7 @@ pub(super) fn prepare(
         });
         dirs.push(work);
     }
-    Ok(Some((dirs, helper::command(&targets, version)?)))
+    Ok(Some((dirs, helper::command(&targets, version, reopen)?)))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -88,6 +89,20 @@ fn replace(targets: &[Staged], launch: impl FnOnce() -> Result<()>) -> Result<()
     #[cfg(windows)]
     {
         let backup = first.work.join("previous");
+        if first.client.component == Component::Cli {
+            // Windows allows renaming a mapped image, but not overwriting it.
+            // The CLI is always first, so the outer helper owns its cleanup.
+            retry(|| fs::rename(target, &backup))?;
+            let result = retry(|| fs::rename(&next, target))
+                .map_err(anyhow::Error::from)
+                .and_then(|_| replace(rest, launch));
+            if result.is_err() {
+                retry(|| fs::rename(&backup, target)).context("Could not restore CLI")?;
+            } else if fs::remove_file(&backup).is_err() {
+                fs::rename(backup, first.work.join("retired"))?;
+            }
+            return result;
+        }
         fs::copy(target, &backup)?;
         // Reuse the original file so Explorer keeps its desktop position.
         retry(|| fs::OpenOptions::new().write(true).open(target))?;

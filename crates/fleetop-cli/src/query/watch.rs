@@ -101,12 +101,13 @@ impl Watch {
     pub(super) fn run(
         &self,
         aliases: Vec<String>,
-        query: StatusOptions,
+        mut query: StatusOptions,
         json: bool,
         display: impl Fn(&Status) -> ExitCode,
     ) -> io::Result<ExitCode> {
         handle_interrupt()?;
         let mut client = Client::start()?;
+        query.watch = true;
         let mut subscription = client.subscribe(aliases).with_options(query);
         let mut frame = subscription.next_status()?;
         let interactive = !json && io::stdout().is_terminal();

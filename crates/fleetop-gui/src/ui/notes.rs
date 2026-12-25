@@ -21,6 +21,16 @@ pub(super) struct Editor {
     original: Option<Note>,
 }
 
+impl Editor {
+    pub(super) fn draft(&self, cx: &App) -> Draft {
+        Draft {
+            alias: self.alias.clone(),
+            text: self.input.read(cx).value().to_string(),
+            original: self.original.clone(),
+        }
+    }
+}
+
 impl Fleetop {
     pub(super) fn edit_note(&mut self, alias: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.finish_note(cx) {
@@ -69,15 +79,7 @@ impl Fleetop {
     }
 
     pub(super) fn save_draft(&mut self, editor: Editor, cx: &mut Context<Self>) {
-        let text = editor.input.read(cx).value().to_string();
-        self.save_note(
-            Draft {
-                alias: editor.alias,
-                text,
-                original: editor.original,
-            },
-            cx,
-        );
+        self.save_note(editor.draft(cx), cx);
     }
 
     pub(super) fn clear_note(&mut self, alias: &str, cx: &mut Context<Self>) {
@@ -135,7 +137,7 @@ impl Fleetop {
         let title = if conflict {
             "Note changed elsewhere"
         } else {
-            "Could not save note"
+            "Unsaved note"
         };
         let panel = div()
             .popover_style(cx)
@@ -170,7 +172,7 @@ impl Fleetop {
                         Button::new("retry-note")
                             .small()
                             .primary()
-                            .label(if conflict { "Keep draft" } else { "Retry" })
+                            .label(if conflict { "Keep draft" } else { "Save draft" })
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 if let Some(mut draft) = app.layout.pending_note.take() {
                                     draft.original = latest.clone();

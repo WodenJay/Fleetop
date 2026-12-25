@@ -22,6 +22,7 @@ fn update_help_explains_check_without_starting_monitoring() {
     assert!(result.status.success());
     let help = String::from_utf8(result.stdout).unwrap();
     assert!(help.contains("--check") && help.contains("--json"));
+    assert!(help.contains("reopens") && help.contains("watches reconnect"));
     assert!(
         fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
             .unwrap()

@@ -10,7 +10,7 @@ use gpui_kit::{
         Icon, Sizable,
         button::{Button, ButtonVariants},
         input::{InputEvent, InputState},
-        setting::{SettingField, Settings},
+        setting::{SelectIndex, SettingField, Settings, SettingsState},
     },
     prelude::*,
     *,
@@ -19,8 +19,16 @@ use gpui_kit::{
 use super::{Colors, dp, palette, row, theme};
 use crate::app::Fleetop;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SettingsDraft {
+    pub page: usize,
+    pub group: Option<usize>,
+    pub template: String,
+}
+
 /// The open settings page and the editor it keeps across renders.
 pub(crate) struct SettingsPanel {
+    state: Entity<SettingsState>,
     focus: FocusHandle,
     picker: appearance::Picker,
     preview: Option<(crate::settings::AlertSound, Task<()>)>,
@@ -45,14 +53,43 @@ fn autostart(change: Option<bool>) -> bool {
 }
 
 impl SettingsPanel {
+    pub(super) fn draft(&self, cx: &App) -> SettingsDraft {
+        let index = self.state.read(cx).selected_index();
+        SettingsDraft {
+            page: index.page_ix,
+            group: index.group_ix,
+            template: self.template.read(cx).value().to_string(),
+        }
+    }
+
     /// Focus and blur listeners belong to `window`, so another window needs a new panel.
-    fn open(app: &Fleetop, window: &mut Window, cx: &mut Context<Fleetop>) -> Self {
+    pub(crate) fn open(
+        app: &Fleetop,
+        draft: Option<SettingsDraft>,
+        window: &mut Window,
+        cx: &mut Context<Fleetop>,
+    ) -> Self {
+        let state = cx.new(|cx| SettingsState::new(window, cx));
+        let text = if let Some(draft) = draft {
+            state.update(cx, |state, cx| {
+                state.set_selected_index(
+                    SelectIndex {
+                        page_ix: draft.page,
+                        group_ix: draft.group,
+                    },
+                    cx,
+                )
+            });
+            draft.template
+        } else {
+            app.layout.terminal.template.clone()
+        };
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let template = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(terminal::EXAMPLE)
-                .default_value(app.layout.terminal.template.clone())
+                .default_value(text)
         });
         let events = cx.subscribe(&template, |app, input, event: &InputEvent, cx| {
             match event {
@@ -68,6 +105,7 @@ impl SettingsPanel {
         let recorder = cx.focus_handle();
         let blur = cx.on_blur(&recorder, window, |app, _, cx| app.stop_recording(cx));
         Self {
+            state,
             focus,
             picker: appearance::Picker::default(),
             preview: None,
@@ -107,7 +145,7 @@ impl Fleetop {
             }
         } else {
             self.updates.update(cx, |updates, cx| updates.refresh(cx));
-            self.settings = Some(SettingsPanel::open(self, window, cx));
+            self.settings = Some(SettingsPanel::open(self, None, window, cx));
         }
         cx.notify();
     }
@@ -133,8 +171,8 @@ impl Fleetop {
 
     /// A new window replaced the one that the panel was opened in.
     pub(crate) fn reopen_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() {
-            self.settings = Some(SettingsPanel::open(self, window, cx));
+        if let Some(panel) = &self.settings {
+            self.settings = Some(SettingsPanel::open(self, Some(panel.draft(cx)), window, cx));
         }
     }
 
@@ -163,6 +201,7 @@ impl Fleetop {
                 .child(
                     div().flex_1().min_h_0().child(
                         Settings::new("settings")
+                            .state(&panel.state)
                             .searchable(false)
                             .page(general::page(
                                 view.clone(),

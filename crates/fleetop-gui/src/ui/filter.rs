@@ -3,7 +3,7 @@ use crate::{
     settings::{Layout, Section},
 };
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Criteria {
     pub scope: fleetop_core::settings::GroupScope,
     pub devices: fleetop_core::filter::Filter,

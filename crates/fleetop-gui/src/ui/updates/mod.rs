@@ -21,6 +21,18 @@ pub struct Updates {
 }
 
 fn request(action: Action) -> Status {
+    #[cfg(debug_assertions)]
+    if crate::UI_SMOKE
+        .get()
+        .is_some_and(|root| root.join("update.ready").is_file())
+    {
+        return Status {
+            phase: Phase::Staged,
+            requested: true,
+            restart_desktop: true,
+            ..Default::default()
+        };
+    }
     Client::connect()
         .and_then(|client| client.ok_or(std::io::ErrorKind::NotConnected.into()))
         .and_then(|mut client| client.update(action))
@@ -29,6 +41,47 @@ fn request(action: Action) -> Status {
             error: Some("Could not reach Fleetop. Try again.".into()),
             ..Default::default()
         })
+}
+
+impl crate::app::Fleetop {
+    pub(crate) fn update_changed(&mut self, updates: Entity<Updates>, cx: &mut Context<Self>) {
+        cx.notify();
+        if !updates.read(cx).status.restart_desktop || self.peek.showing() {
+            return;
+        }
+        if !self.main.open(cx) {
+            if self.finish_note(cx) {
+                cx.quit();
+            }
+            return;
+        }
+        let view = cx.weak_entity();
+        let handle = self.main.handle();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = view.update(cx, |app, cx| {
+                    let message = match app.save_for_update(window, cx) {
+                        Ok(true) => {
+                            // Only a desktop with a durable session should come back.
+                            if request(Action::Reopen).restart_desktop {
+                                cx.quit();
+                            } else {
+                                super::session::Session::clear();
+                            }
+                            return;
+                        }
+                        Ok(false) => "Update paused. Finish or cancel the open dialog to continue.",
+                        Err(error) => {
+                            eprintln!("Cannot save update session: {error}");
+                            "Update paused. Fleetop could not save your work. Check disk space and write access."
+                        }
+                    };
+                    updates.update(cx, |state, _| state.status.error = Some(message.into()));
+                    cx.notify();
+                });
+            });
+        });
+    }
 }
 
 impl Updates {
@@ -43,12 +96,14 @@ impl Updates {
                 let status = cx.background_spawn(async move { request(action) }).await;
                 let delay = if status.busy() {
                     Duration::from_millis(250)
+                } else if status.restart_desktop {
+                    Duration::from_secs(1)
                 } else {
                     Duration::from_secs(5)
                 };
                 if this
                     .update(cx, |state, cx| {
-                        if state.status != status {
+                        if state.status != status || status.restart_desktop {
                             state.status = status;
                             cx.notify();
                         }
@@ -121,11 +176,10 @@ impl Render for Updates {
                     .into(),
                 );
             }
-            Phase::Staged if self.status.requested => {
-                lines.push(
-                    "Close Fleetop and finish active terminal commands to install the update."
-                        .into(),
-                );
+            Phase::Staged if self.status.restart_desktop => {
+                if self.status.error.is_none() {
+                    lines.push("Restarting Fleetop to install the update…".into());
+                }
             }
             _ if !self.available() => {
                 if self.status.phase == Phase::Current {
@@ -156,7 +210,7 @@ impl Render for Updates {
                 if self.status.phase == Phase::Staged {
                     lines.push(
                         if self.status.waiting_for_background {
-                            "Update verified. Waiting for Fleetop to be in the background."
+                            "Ready to install after 5 minutes with no desktop or terminal commands open."
                         } else {
                             "Update verified and ready."
                         }

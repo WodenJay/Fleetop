@@ -43,7 +43,7 @@ impl MainWindow {
 
     /// Where the window opens when it is gone.
     pub fn launch_bounds(&self, layout: &Layout, cx: &App) -> (Option<DisplayId>, WindowBounds) {
-        launch_bounds(layout, Some(self), cx)
+        launch_bounds(layout, self.last, self.last_display, cx)
     }
 
     /// Remembers the bounds for the next launch. `target` is the size an animation ends
@@ -152,7 +152,7 @@ pub async fn show(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     let view = view.clone();
     let opening = cx.update(|cx| {
         let app = view.read(cx);
-        let options = options(&app.layout, Some(&app.main), cx);
+        let options = options(&app.layout, app.main.last, app.main.last_display, cx);
         open(options, cx, move |window, cx| {
             view.update(cx, |app, cx| app.reattach(window, cx));
             view
@@ -228,8 +228,13 @@ pub fn open(
     })
 }
 
-pub fn options(layout: &Layout, main: Option<&MainWindow>, cx: &App) -> WindowOptions {
-    let (display_id, bounds) = launch_bounds(layout, main, cx);
+pub fn options(
+    layout: &Layout,
+    last: Option<WindowBounds>,
+    display: Option<DisplayId>,
+    cx: &App,
+) -> WindowOptions {
+    let (display_id, bounds) = launch_bounds(layout, last, display, cx);
     WindowOptions {
         // On macOS activation also shows the window. The Windows harness
         // must move it offscreen before showing it without focus.
@@ -252,12 +257,13 @@ pub fn options(layout: &Layout, main: Option<&MainWindow>, cx: &App) -> WindowOp
 
 fn launch_bounds(
     layout: &Layout,
-    main: Option<&MainWindow>,
+    last: Option<WindowBounds>,
+    display: Option<DisplayId>,
     cx: &App,
 ) -> (Option<DisplayId>, WindowBounds) {
     layout.launch_bounds(
-        main.and_then(|main| main.last),
-        main.and_then(|main| main.last_display),
+        last,
+        display,
         cx.displays().iter().map(|d| (d.id(), d.bounds())),
         |size| Bounds::centered(None, size, cx),
     )

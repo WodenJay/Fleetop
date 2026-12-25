@@ -12,6 +12,7 @@ mod notes;
 mod organize;
 pub(crate) mod overlays;
 pub(crate) mod selection;
+pub(crate) mod session;
 pub(crate) mod settings;
 mod shortcuts;
 pub(crate) mod stage;

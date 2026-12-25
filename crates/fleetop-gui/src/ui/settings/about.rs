@@ -77,7 +77,7 @@ pub(super) fn page(view: WeakEntity<Fleetop>, updates: Entity<Updates>) -> Setti
     if crate::update::DISTRIBUTION {
         group = group.item(
             SettingItem::new("Update automatically", automatic)
-                .description("Download verified updates in the background."),
+                .description("Install updates after the desktop and terminal commands have been closed for 5 minutes."),
         );
     }
     SettingPage::new("About")

@@ -20,6 +20,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StatusOptions {
+    #[serde(default)]
+    pub watch: bool,
     pub scope: GroupScope,
     pub filter: Filter,
     pub device_rows: bool,
@@ -34,6 +36,7 @@ pub struct StatusOptions {
 impl Default for StatusOptions {
     fn default() -> Self {
         Self {
+            watch: false,
             scope: GroupScope::default(),
             filter: Filter::default(),
             device_rows: false,

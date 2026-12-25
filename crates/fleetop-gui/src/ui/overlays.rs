@@ -40,6 +40,10 @@ impl Overlays {
         self.editor = Some(editor);
     }
 
+    pub(super) fn editor(&self) -> Option<&Editor> {
+        self.editor.as_ref()
+    }
+
     pub(super) fn take_editor(&mut self) -> Option<Editor> {
         self.editor.take()
     }

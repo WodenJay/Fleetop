@@ -1,0 +1,236 @@
+use super::{
+    Fleetop, Users,
+    detail::Table,
+    filter::Criteria,
+    selection::Selection,
+    settings::{SettingsDraft, SettingsPanel},
+};
+use crate::settings::Draft;
+use gpui_kit::{Bounds, Context, Pixels, Window, WindowBounds, component::WindowExt};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::Path};
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "WindowBounds")]
+enum SavedBounds {
+    Windowed(Bounds<Pixels>),
+    Maximized(Bounds<Pixels>),
+    Fullscreen(Bounds<Pixels>),
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Session {
+    #[serde(with = "SavedBounds")]
+    pub bounds: WindowBounds,
+    pub search: String,
+    pub filters_open: bool,
+    pub criteria: Criteria,
+    settings: Option<SettingsDraft>,
+    note: Option<Draft>,
+    detail: Option<(String, Table)>,
+    users: Users,
+    selection: Selection,
+}
+
+fn path() -> std::path::PathBuf {
+    crate::instance::directory().join("update-session.json")
+}
+
+impl Session {
+    pub(crate) fn restore(self, app: &mut Fleetop, window: &mut Window, cx: &mut Context<Fleetop>) {
+        app.users = self.users;
+        app.selection = self.selection;
+        // Without a visible card an editor would auto-save on the first render.
+        if let Some(note) = self.note {
+            app.layout.pending_note = Some(note);
+        }
+        if let Some((alias, table)) = self.detail {
+            app.show_detail(alias, Default::default(), table, window, cx);
+        }
+        if let Some(draft) = self.settings {
+            app.settings = Some(SettingsPanel::open(app, Some(draft), window, cx));
+        }
+    }
+
+    fn save(&self, path: &Path) -> anyhow::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        serde_json::to_writer(&mut file, self)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(path)?;
+        Ok(())
+    }
+
+    fn read(path: &Path, pending_note: bool) -> anyhow::Result<Option<Self>> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let session: Self = serde_json::from_slice(&bytes)?;
+        anyhow::ensure!(
+            !pending_note || session.note.is_none(),
+            "Resolve the pending note before restoring the update draft."
+        );
+        Ok(Some(session))
+    }
+
+    pub(crate) fn load(pending_note: bool) -> Option<Self> {
+        Self::read(&path(), pending_note).unwrap_or_else(|e| {
+            eprintln!("Cannot restore update session: {e}");
+            None
+        })
+    }
+
+    pub(crate) fn clear() {
+        if let Err(error) = fs::remove_file(path()) {
+            eprintln!("Cannot remove saved update session: {error}");
+        }
+    }
+}
+
+impl Fleetop {
+    pub fn save_for_update(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<bool> {
+        if window.has_active_dialog(cx) {
+            return Ok(false);
+        }
+        self.layout.protect_draft()?;
+        self.save_window_size(window);
+        if let Some(error) = &self.layout.error {
+            anyhow::bail!("{error}");
+        }
+        Session {
+            bounds: crate::app::window::state(window),
+            search: self.search.read(cx).value().to_string(),
+            filters_open: self.filters.open,
+            criteria: self.filters.criteria.clone(),
+            settings: self.settings.as_ref().map(|panel| panel.draft(cx)),
+            note: self.overlays.editor().map(|editor| editor.draft(cx)),
+            detail: self
+                .overlays
+                .detail()
+                .filter(|detail| !detail.closing)
+                .map(|detail| (detail.alias.clone(), detail.table.clone())),
+            users: self.users.clone(),
+            selection: self.selection.clone(),
+        }
+        .save(&path())?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_pending_note_prevents_consuming_the_update_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-session.json");
+        Session {
+            note: Some(Draft {
+                alias: "lab".into(),
+                text: "unfinished".into(),
+                original: None,
+            }),
+            ..Default::default()
+        }
+        .save(&path)
+        .unwrap();
+        assert!(Session::read(&path, true).is_err());
+        let session = Session::read(&path, false).unwrap().unwrap();
+        assert_eq!(session.note.unwrap().text, "unfinished");
+    }
+
+    #[test]
+    fn update_remembers_the_open_detail_and_ignored_process_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-session.json");
+        let mut table = Table::default();
+        table.ignored = true;
+        Session {
+            detail: Some(("lab".into(), table)),
+            ..Default::default()
+        }
+        .save(&path)
+        .unwrap();
+        let (alias, table) = Session::read(&path, false)
+            .unwrap()
+            .unwrap()
+            .detail
+            .unwrap();
+        assert_eq!(alias, "lab");
+        assert!(table.ignored);
+    }
+
+    #[test]
+    fn update_keeps_unsubmitted_edits_and_the_original_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-session.json");
+        Session {
+            settings: Some(SettingsDraft {
+                page: 2,
+                group: None,
+                template: "ssh {".into(),
+            }),
+            note: Some(Draft {
+                alias: "lab".into(),
+                text: "in progress\n".into(),
+                original: Some(fleetop_core::settings::Note {
+                    text: "before".into(),
+                    updated: 42,
+                }),
+            }),
+            ..Default::default()
+        }
+        .save(&path)
+        .unwrap();
+        assert!(Session::default().save(&path).is_err());
+        let session = Session::read(&path, false).unwrap().unwrap();
+        let settings = session.settings.unwrap();
+        assert_eq!(settings.page, 2);
+        assert_eq!(settings.template, "ssh {");
+        let draft = session.note.unwrap();
+        assert_eq!(draft.text, "in progress\n");
+        assert_eq!(draft.original.unwrap().updated, 42);
+    }
+
+    #[test]
+    fn update_restores_maximized_window_and_its_normal_bounds() {
+        use gpui_kit::{point, px, size};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-session.json");
+        let bounds = WindowBounds::Maximized(Bounds::new(
+            point(px(-800.), px(50.)),
+            size(px(700.), px(450.)),
+        ));
+        Session {
+            bounds,
+            ..Default::default()
+        }
+        .save(&path)
+        .unwrap();
+        assert_eq!(Session::read(&path, false).unwrap().unwrap().bounds, bounds);
+    }
+
+    #[test]
+    fn update_restores_search_and_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-session.json");
+        let mut session = Session {
+            search: "  lab  ".into(),
+            ..Default::default()
+        };
+        session.criteria.scope.pinned = true;
+        session.criteria.devices.model = Some("H100".into());
+        session.save(&path).unwrap();
+        let restored = Session::read(&path, false).unwrap().unwrap();
+        assert_eq!(restored.search, "  lab  ");
+        assert!(restored.criteria.scope.pinned);
+        assert_eq!(restored.criteria.devices.model.as_deref(), Some("H100"));
+    }
+}

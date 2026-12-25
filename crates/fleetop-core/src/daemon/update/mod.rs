@@ -8,12 +8,9 @@ pub use release::{DISTRIBUTION, RELEASES};
 
 use serde::{Deserialize, Serialize};
 use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(super) fn align_installation() -> std::io::Result<()> {
@@ -44,6 +41,7 @@ pub enum UpdateMode {
 pub enum Action {
     Check,
     Stage,
+    Reopen,
     Align,
     Status,
 }
@@ -69,6 +67,8 @@ pub struct Status {
     pub package: Option<String>,
     pub waiting_for_background: bool,
     pub requested: bool,
+    #[serde(default)]
+    pub restart_desktop: bool,
     pub received: u64,
     pub total: Option<u64>,
     pub error: Option<String>,
@@ -114,11 +114,51 @@ impl Source for Github {
 }
 
 #[derive(Default)]
+struct Clients {
+    count: usize,
+    watches: usize,
+    reserved: bool,
+    quiet_since: Option<Instant>,
+}
+
+impl Clients {
+    fn connect(&mut self) -> bool {
+        if self.reserved {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+
+    fn disconnect(&mut self, now: Instant) {
+        self.count -= 1;
+        self.quiet_since = Some(now);
+    }
+
+    fn staged(&mut self, now: Instant) {
+        self.quiet_since = Some(now);
+    }
+
+    // At final authorization the installer itself owns one connection.
+    fn ready(&self, requested: bool, installer: usize, now: Instant) -> bool {
+        if requested {
+            return self.count == installer + self.watches;
+        }
+        self.count == installer
+            && self
+                .quiet_since
+                .is_some_and(|since| now.duration_since(since) >= Duration::from_secs(300))
+    }
+}
+
+#[derive(Default)]
 struct State {
+    clients: Clients,
     staged: Option<Vec<release::Verified>>,
     pending_alignment: bool,
     helper: Option<std::path::PathBuf>,
-    requested: bool,
+    requested: Option<Action>,
+    reopen: bool,
     disabled: bool,
     mode: UpdateMode,
     status: Status,
@@ -220,7 +260,27 @@ impl Updates {
         }
     }
 
-    pub(super) fn watch(self: &Arc<Self>, clients: Arc<AtomicUsize>) {
+    pub(super) fn connect(&self) -> bool {
+        self.state.lock().unwrap().clients.connect()
+    }
+
+    pub(super) fn register_watch(&self) {
+        self.state.lock().unwrap().clients.watches += 1;
+    }
+
+    pub(super) fn disconnect(&self, watch: bool) {
+        let mut state = self.state.lock().unwrap();
+        if watch {
+            state.clients.watches -= 1;
+        }
+        state.clients.disconnect(Instant::now());
+    }
+
+    pub(super) fn clients(&self) -> usize {
+        self.state.lock().unwrap().clients.count
+    }
+
+    pub(super) fn watch(self: &Arc<Self>) {
         if !DISTRIBUTION || super::home().is_some() {
             return;
         }
@@ -236,9 +296,7 @@ impl Updates {
                     updates.request(Action::Align);
                 }
                 // Wait for the requesting CLI to print its result and release its executable, too.
-                if clients.load(Ordering::SeqCst) == 0
-                    && let Err(error) = updates.install(&clients)
-                {
+                if let Err(error) = updates.install() {
                     let mut state = updates.state.lock().unwrap();
                     state.staged = None;
                     state.helper = None;
@@ -251,9 +309,15 @@ impl Updates {
         });
     }
 
-    fn install(&self, clients: &AtomicUsize) -> anyhow::Result<()> {
-        let (package, tag) = {
+    fn install(&self) -> anyhow::Result<()> {
+        let (package, tag, reopen) = {
             let state = self.state.lock().unwrap();
+            if !state
+                .clients
+                .ready(state.requested.is_some(), 0, Instant::now())
+            {
+                return Ok(());
+            }
             let Some(package) = state.handoff(false) else {
                 return Ok(());
             };
@@ -268,14 +332,23 @@ impl Updates {
                     })
                     .collect::<std::io::Result<Vec<_>>>()?,
                 state.status.version.clone().unwrap(),
+                state.reopen,
             )
         };
-        let prepared = install::prepare(super::installation::Installed::all()?, package, &tag)?;
+        let prepared = install::prepare(
+            super::installation::Installed::all()?,
+            package,
+            &tag,
+            reopen,
+        )?;
         let (work, mut command) = {
             let mut state = self.state.lock().unwrap();
-            if clients.load(Ordering::SeqCst) != 0
+            if !state
+                .clients
+                .ready(state.requested.is_some(), 0, Instant::now())
                 || state.handoff(false).is_none()
                 || state.status.version.as_ref() != Some(&tag)
+                || state.reopen != reopen
             {
                 return Ok(());
             }
@@ -306,18 +379,23 @@ impl Updates {
         Ok(())
     }
 
-    pub(super) fn authorize(&self, work: &std::path::Path, busy: bool) -> bool {
+    pub(super) fn authorize(&self, work: &std::path::Path) -> bool {
+        let mut state = self.state.lock().unwrap();
         if let Some(home) = super::home() {
-            return !busy
+            state.clients.reserved = state.clients.ready(true, 1, Instant::now())
                 && home
                     .canonicalize()
                     .is_ok_and(|home| work.starts_with(home.join("test-install")));
+            return state.clients.reserved;
         }
-        let mut state = self.state.lock().unwrap();
         if state.helper.as_deref() != Some(work) {
             return false;
         }
-        if busy || state.handoff(false).is_none() {
+        if !state
+            .clients
+            .ready(state.requested.is_some(), 1, Instant::now())
+            || state.handoff(false).is_none()
+        {
             state.helper = None;
             return false;
         }
@@ -330,7 +408,12 @@ impl Updates {
             return false;
         }
         state.helper = None;
+        state.clients.reserved = true;
         true
+    }
+
+    pub(super) fn release(&self) {
+        self.state.lock().unwrap().clients.reserved = false;
     }
 
     fn scheduled(self: &Arc<Self>) {
@@ -357,10 +440,10 @@ impl Updates {
             return;
         }
         if state.staged.is_some() && state.status.version.as_ref() == Some(&tag) {
-            state.requested = true;
+            state.requested.get_or_insert(Action::Align);
             return;
         }
-        state.requested = true;
+        state.requested.get_or_insert(Action::Align);
         state.staged = None;
         state.status = Status {
             version: Some(tag.clone()),
@@ -373,11 +456,20 @@ impl Updates {
 
     fn begin(self: &Arc<Self>, action: Action, scheduled: bool) -> Status {
         let mut state = self.state.lock().unwrap();
+        if action == Action::Reopen {
+            let status = state.snapshot();
+            if status.restart_desktop && !state.reopen {
+                state.reopen = true;
+                // A desktop may have opened after the helper's plan was written.
+                state.helper = None;
+            }
+            return status;
+        }
         if action == Action::Status || state.disabled {
             return state.snapshot();
         }
         if action == Action::Stage {
-            state.requested = true;
+            state.requested = Some(action);
         }
         if state.status.busy() || state.staged.is_some() {
             return state.snapshot();
@@ -406,7 +498,7 @@ impl Updates {
                 state.status.version = Some(release.tag_name.clone());
                 state.status.notes = release.body;
                 state.status.phase = Phase::Available;
-                if !state.requested && self.source.attempted(&release.tag_name) {
+                if state.requested.is_none() && self.source.attempted(&release.tag_name) {
                     state.status.phase = Phase::Failed;
                     state.status.error = Some(format!(
                         "Fleetop {} could not be installed. Version {} is still running. Retry the update manually.",
@@ -415,7 +507,7 @@ impl Updates {
                     ));
                     return;
                 }
-                if state.requested
+                if state.requested.is_some()
                     || (scheduled && state.mode == UpdateMode::Automatic && self.source.automatic())
                 {
                     state.downloading();
@@ -425,7 +517,7 @@ impl Updates {
             }
             Ok(None) => {
                 state.status.phase = Phase::Current;
-                state.requested = false;
+                state.requested = None;
             }
             Err(error) => state.fail(error, "Could not check for updates. Try again later."),
         }
@@ -449,6 +541,7 @@ impl Updates {
                         .join(", "),
                 );
                 state.staged = Some(package);
+                state.clients.staged(Instant::now());
                 state.status.phase = Phase::Staged;
             }
             Err(error) => state.fail(
@@ -463,7 +556,7 @@ impl State {
     // The installer must recheck eligibility at the point of handoff, not when
     // a scheduled check or a potentially long download began.
     fn handoff(&self, foreground: bool) -> Option<&[release::Verified]> {
-        if self.requested || (!foreground && self.mode == UpdateMode::Automatic) {
+        if self.requested.is_some() || (!foreground && self.mode == UpdateMode::Automatic) {
             self.staged.as_deref()
         } else {
             None
@@ -473,6 +566,7 @@ impl State {
     fn snapshot(&self) -> Status {
         let mut status = self.status.clone();
         status.requested = self.handoff(true).is_some();
+        status.restart_desktop = status.requested && self.requested == Some(Action::Stage);
         status.waiting_for_background = self.handoff(false).is_some() && !status.requested;
         status
     }
@@ -485,7 +579,15 @@ impl State {
     }
 
     fn fail(&mut self, error: anyhow::Error, fallback: &'static str) {
-        self.requested = false;
+        self.requested = None;
+        if std::mem::take(&mut self.reopen) {
+            // Preparation failed before the helper took responsibility for the desktop.
+            thread::spawn(|| {
+                if let Err(error) = super::tray::show() {
+                    eprintln!("Cannot reopen Fleetop: {error}");
+                }
+            });
+        }
         self.status.phase = Phase::Failed;
         self.status.error = Some(release::failure_message(error, fallback));
     }

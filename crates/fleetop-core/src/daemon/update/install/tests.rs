@@ -119,6 +119,7 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
                     work: work.path().to_owned(),
                 }],
                 version,
+                desktop && reject,
             )?;
             let mut helper = Owned(
                 command
@@ -128,6 +129,7 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             );
             let result = helper.0.wait()?;
             assert_eq!(result.success(), !reject);
+            assert_eq!(home.join("desktop.ready").exists(), desktop && reject);
             assert!(!work.path().exists());
             #[cfg(unix)]
             assert_eq!(
@@ -200,15 +202,33 @@ fn joint_update_relaunches_only_after_both_packages_are_ready() -> Result<()> {
     );
     let connect = || daemon::Client::connect_isolated(home)?.context("resident not restored");
     wait(|| connect().is_ok())?;
-    let (work, mut command) = prepare(clients, packages, &format!("v{}", crate::VERSION))?.unwrap();
+    let frames = home.join("frames");
+    let size = || frames.metadata().map_or(0, |meta| meta.len());
+    let watch = Owned(
+        clients[0]
+            .command(&clients[0].path)
+            .env("FLEETOP_HOME", home)
+            .env("FLEETOP_TEST_FENCED", "1")
+            .args(["status", "--watch", "--interval", "0.1", "--json"])
+            .stdout(fs::File::create(&frames)?)
+            .spawn()?,
+    );
+    wait(|| size() > 0).context("watch did not start")?;
+    let (work, mut command) =
+        prepare(clients, packages, &format!("v{}", crate::VERSION), true)?.unwrap();
     let mut helper = Owned(
         command
             .env("FLEETOP_HOME", home)
             .env("FLEETOP_TEST_FENCED", "1")
             .spawn()?,
     );
-    assert!(helper.0.wait()?.success());
+    wait(|| !matches!(resident.0.try_wait(), Ok(None))).context("watch blocked installation")?;
     assert!(resident.0.wait()?.success());
+    let before = size();
+    wait(|| size() > before).context("watch did not reconnect")?;
+    drop(watch);
+    assert!(helper.0.wait()?.success());
+    assert!(home.join("desktop.ready").exists());
     assert!(work.iter().all(|dir| !dir.path().exists()));
     assert_eq!(connect()?.info()?.version, crate::VERSION);
     connect()?.shutdown()?;
@@ -255,7 +275,33 @@ fn adding_a_desktop_after_staging_requires_a_fresh_download() -> Result<()> {
     let cli = installed(fleet.0.path(), false);
     let gui = installed(fleet.0.path(), true);
     let package = super::super::release::fixture("v99.0.0", false, false, &|_, _| {})?;
-    assert!(prepare(vec![cli, gui], vec![package], "v99.0.0")?.is_none());
+    assert!(prepare(vec![cli, gui], vec![package], "v99.0.0", false)?.is_none());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn replacing_the_cli_keeps_a_running_watch_alive() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cli = installed(dir.path(), false);
+    let work = tempfile::tempdir_in(dir.path())?;
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    fs::copy(system.join("System32/cmd.exe"), &cli.path)?;
+    let mut watch = Owned(
+        cli.command(&cli.path)
+            .args(["/D", "/Q"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()?,
+    );
+    fs::write(cli.resident(work.path())?, b"new cli")?;
+    let target = Staged {
+        client: cli.clone(),
+        work: work.path().to_owned(),
+    };
+    replace(&[target], || Ok(()))?;
+    assert_eq!(fs::read(cli.path)?, b"new cli");
+    assert!(watch.0.try_wait()?.is_none());
     Ok(())
 }
 

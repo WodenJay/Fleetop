@@ -126,6 +126,63 @@ fn automatic_mode_stages_only_scheduled_updates() {
 }
 
 #[test]
+fn automatic_install_needs_five_continuous_minutes_without_clients() {
+    let start = Instant::now();
+    let mut clients = Clients::default();
+    clients.staged(start);
+    let at = |seconds| start + Duration::from_secs(seconds);
+    assert!(!clients.ready(false, 0, at(299)));
+    assert!(clients.ready(false, 0, at(300)));
+
+    // Even a command that starts and finishes between installer polls resets the timer.
+    assert!(clients.connect());
+    assert!(!clients.ready(false, 0, at(301)));
+    clients.disconnect(at(301));
+    assert!(!clients.ready(false, 0, at(600)));
+    assert!(clients.ready(false, 0, at(601)));
+    assert!(clients.connect());
+    assert!(clients.ready(false, 1, at(601)));
+}
+
+#[test]
+fn manual_install_waits_for_commands_but_not_watches() {
+    let now = Instant::now();
+    let mut clients = Clients::default();
+    clients.staged(now);
+    assert!(clients.connect());
+    clients.watches += 1;
+    assert!(clients.connect());
+    assert!(!clients.ready(true, 0, now));
+    clients.disconnect(now);
+    assert!(clients.ready(true, 0, now));
+    assert!(!clients.ready(false, 0, now + Duration::from_secs(301)));
+    assert!(clients.connect());
+    assert!(clients.ready(true, 1, now));
+}
+
+#[test]
+fn installer_reopens_only_a_desktop_that_saved_its_session() {
+    let updates = Updates::new(Arc::new(Fixture::default()), UpdateMode::Manual);
+    updates.request(Action::Reopen);
+    updates.request(Action::Stage);
+    assert!(finished(&updates).restart_desktop);
+    assert!(!updates.state.lock().unwrap().reopen);
+    assert!(updates.request(Action::Reopen).restart_desktop);
+    assert!(updates.state.lock().unwrap().reopen);
+}
+
+#[test]
+fn only_a_verified_explicit_update_restarts_the_desktop() {
+    let updates = Updates::new(Arc::new(Fixture::default()), UpdateMode::Automatic);
+    updates.scheduled();
+    assert!(!finished(&updates).restart_desktop);
+    updates.align("v99.0.0".into());
+    assert!(!finished(&updates).restart_desktop);
+    assert!(updates.request(Action::Stage).restart_desktop);
+    assert!(updates.request(Action::Status).restart_desktop);
+}
+
+#[test]
 fn automatic_handoff_requires_background_and_rechecks_preference() {
     use std::io::Read;
     let updates = Updates::new(Arc::new(Fixture::default()), UpdateMode::Automatic);

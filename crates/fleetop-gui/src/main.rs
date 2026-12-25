@@ -43,7 +43,15 @@ fn check_startup() {
             gpui_kit::init(cx);
             cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
             let opening = app::window::open_background(cx, |window, cx| {
-                cx.new(|cx| app::Fleetop::new(Default::default(), Default::default(), window, cx))
+                cx.new(|cx| {
+                    app::Fleetop::new(
+                        Default::default(),
+                        Default::default(),
+                        Default::default(),
+                        window,
+                        cx,
+                    )
+                })
             });
             cx.spawn(async move |cx| {
                 match opening.await {
@@ -80,6 +88,7 @@ fn main() {
                     .dashboard()
                     .next_frame()
                     .unwrap();
+                std::fs::write(root.join("desktop.ready"), b"").unwrap();
                 return;
             }
             #[cfg(not(debug_assertions))]
@@ -184,9 +193,18 @@ fn main() {
                 .map(|dir| dir.join("Fleetop/layout.json"))
                 .or_else(fleetop_core::settings::path);
             let layout = settings::Layout::open(path);
-            let options = app::window::options(&layout, None, cx);
+            let session = if background || layout.error.is_some() {
+                None
+            } else {
+                ui::session::Session::load(layout.pending_note.is_some())
+            };
+            let restoring = session.is_some();
+            let options =
+                app::window::options(&layout, session.as_ref().map(|s| s.bounds), None, cx);
             let build = move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
-                cx.new(|cx| app::Fleetop::new(layout, resume, window, cx))
+                cx.new(|cx| {
+                    app::Fleetop::new(layout, resume, session.unwrap_or_default(), window, cx)
+                })
             };
             let opening = if background {
                 app::window::open_background(cx, build)
@@ -205,6 +223,9 @@ fn main() {
                         return Err(err);
                     }
                 };
+                if restoring {
+                    ui::session::Session::clear();
+                }
                 if let Some(root) = UI_SMOKE.get().filter(|_| ci_smoke()) {
                     std::fs::write(root.join("window.ready"), b"")?;
                 }

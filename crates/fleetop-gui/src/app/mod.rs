@@ -37,6 +37,7 @@ impl Fleetop {
     pub fn new(
         mut layout: Layout,
         resume: crate::update::Resume,
+        mut session: crate::ui::session::Session,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -44,9 +45,10 @@ impl Fleetop {
         let attached = layout.attach();
         let updates =
             cx.new(|cx| crate::ui::updates::Updates::new(resume.error.is_some(), attached, cx));
-        cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        cx.observe(&updates, Self::update_changed).detach();
         let search = cx.new(|cx| {
             InputState::new(window, cx)
+                .default_value(std::mem::take(&mut session.search))
                 .clean_on_escape()
                 .placeholder("Filter hosts, users, commands…")
         });
@@ -70,14 +72,19 @@ impl Fleetop {
             Self::subscribe(cx);
         }
         crate::ui::theme::restyle(&layout, window, cx);
-        Self {
+        let mut app = Self {
             sessions: Sessions::default(),
             _shortcut: Self::intercept_shortcuts(cx),
             main: window::MainWindow::new(window),
             updates,
             settings: None,
             search,
-            filters: crate::ui::FilterPanel::new(window, cx),
+            filters: crate::ui::FilterPanel::new(
+                session.filters_open,
+                std::mem::take(&mut session.criteria),
+                window,
+                cx,
+            ),
             overlays: Default::default(),
             motion: Default::default(),
             aliases: Vec::new(),
@@ -86,7 +93,9 @@ impl Fleetop {
             users: Default::default(),
             hotkey: Default::default(),
             peek: Default::default(),
-        }
+        };
+        session.restore(&mut app, window, cx);
+        app
     }
 
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
