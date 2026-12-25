@@ -11,6 +11,8 @@ use futures_lite::future;
 use futures_lite::{AsyncBufReadExt, AsyncRead, StreamExt, io::BufReader};
 use std::{io, time::Duration};
 
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(10);
+
 // Only recognized network and stream failures may be retried early.
 pub(crate) fn failure(error: &io::Error) -> (&'static str, bool) {
     use io::ErrorKind::*;
@@ -102,7 +104,9 @@ async fn read_frames(
             if updates.send(snapshot).await.is_err() {
                 break;
             }
-            deadline.set_after(timeout);
+            // The first frame starts immediately. Later frames can spend a full
+            // interval waiting before using the same collection budget.
+            deadline.set_after(SAMPLE_INTERVAL + timeout);
         }
     }
     Ok(())

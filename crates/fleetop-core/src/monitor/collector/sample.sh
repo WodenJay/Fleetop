@@ -52,6 +52,9 @@ processes() {
 }
 
 while :; do
+    # Start the timer with the work so slow rounds never overlap or accumulate delay.
+    sleep "$interval" &
+    tick=$!
     printf '%s\n' '@fleetop:gpu'
     readings=$(sources)
     printf '%s\n' "$readings"
@@ -66,5 +69,5 @@ while :; do
         printf 'users %s\n' "$sessions"
     fi
     printf '%s\n' '@fleetop:end' || exit
-    sleep 1
+    wait "$tick" || exit 1
 done

@@ -42,7 +42,7 @@ Options:
 Filters select whole server overviews, including all devices and co-users.
 Starts background monitoring for all unhidden servers, even when you select
 one alias. Named hidden servers are monitored only for the query or watch.
-Reuses connected samples up to 3 seconds old. Mine counts devices
+Reuses connected samples up to 15 seconds old. Mine counts devices
 used by your SSH login on each server. Partial memory includes only known
 amounts. An em dash means no reliable amount is available.
 

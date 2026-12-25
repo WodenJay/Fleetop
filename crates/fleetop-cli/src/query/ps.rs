@@ -41,7 +41,7 @@ Options:
   --no-color        Disable terminal color (also set NO_COLOR)
   -h, --help        Show this guide
 
-Starts monitoring all unhidden servers. Reuses live samples up to 3 seconds old.
+Starts monitoring all unhidden servers. Reuses live samples up to 15 seconds old.
 Explicit hidden aliases are monitored temporarily. By default, ignored jobs
 and command arguments are omitted, including in JSON and watches. Missing
 readings appear as an em dash or null.

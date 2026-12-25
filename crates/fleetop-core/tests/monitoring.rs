@@ -14,19 +14,22 @@ fn sample(frame: &[u8]) -> Snapshot {
 fn stale_or_disconnected_samples_cannot_prove_availability() {
     let mut host = sample(b"@fleetop:gpu\n0,H100,0,0,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\n@fleetop:end\n");
     let seen = host.last_seen.unwrap();
-    let boundary = seen + time::Duration::seconds(3);
+    let boundary = seen + time::Duration::seconds(15);
     assert!(host.live_at(boundary));
     assert!(!host.live_at(boundary + time::Duration::NANOSECOND));
     let mut alert = fleetop_core::model::Confirmation::default();
     assert!(!alert.observe(Some(&host)));
-    host.last_seen = Some(seen - time::Duration::seconds(4));
+    let next = seen + time::Duration::seconds(10);
+    host.last_seen = Some(next);
+    assert!(alert.observe_at(Some(&host), next));
+    host.last_seen = Some(seen - time::Duration::seconds(16));
     assert_eq!(host.free_gpus(), 0);
     assert!(totals([&host].into_iter()).vendors.is_empty());
     assert!(available_gpus([&host]).is_none());
     assert!(!alert.observe(Some(&host)));
     host.last_seen = Some(seen + time::Duration::NANOSECOND);
     assert!(!alert.observe_at(Some(&host), boundary));
-    let later = seen + time::Duration::seconds(5);
+    let later = seen + time::Duration::seconds(16);
     host.last_seen = Some(later);
     assert!(!alert.observe_at(Some(&host), later));
     host.fail("disconnected".into());
