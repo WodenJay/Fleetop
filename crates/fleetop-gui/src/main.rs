@@ -92,7 +92,7 @@ fn main() {
                 std::fs::write(root.join("desktop.ready"), b"").unwrap();
                 if let Some(handoff) = handoff {
                     futures_lite::future::block_on(
-                        handoff.window_opened(&root.join("update-history")),
+                        handoff.window_opened(&root.join("update-history"), || {}),
                     );
                 }
                 return;
@@ -240,20 +240,23 @@ fn main() {
                         return Err(err);
                     }
                 };
-                if restoring && handoff.is_none() {
-                    ui::session::Session::clear();
-                }
+                let finish_restore = move || {
+                    if restoring {
+                        ui::session::Session::clear();
+                    }
+                };
                 if let Some(root) = UI_SMOKE.get().filter(|_| ci_smoke()) {
                     std::fs::write(root.join("window.ready"), b"")?;
                 }
                 if let Some(handoff) = handoff {
                     cx.background_spawn(async move {
-                        handoff.window_opened(&update::history::path()).await;
-                        if restoring {
-                            ui::session::Session::clear();
-                        }
+                        handoff
+                            .window_opened(&update::history::path(), finish_restore)
+                            .await;
                     })
                     .detach();
+                } else {
+                    finish_restore();
                 }
                 if UI_SMOKE.get().is_none()
                     || std::env::args_os()

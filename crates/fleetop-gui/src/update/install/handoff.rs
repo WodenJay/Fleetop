@@ -74,7 +74,7 @@ pub(super) fn restart_dir() -> Option<PathBuf> {
 }
 
 impl Handoff {
-    pub async fn window_opened(self, history: &Path) {
+    pub async fn window_opened(self, history: &Path, accepted: impl FnOnce()) {
         let work = self.work;
         let ready = work.join("ready");
         let Ok(_) = fs::File::create_new(&ready) else {
@@ -91,6 +91,7 @@ impl Handoff {
             }
             async_io::Timer::after(Duration::from_millis(50)).await;
         }
+        accepted();
         if let Err(err) = crate::update::history::record(history, self.previous, self.automatic) {
             eprintln!("Cannot save update history: {err}");
         }
@@ -116,11 +117,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn history_waits_for_the_helper_to_accept_the_new_window() -> std::io::Result<()> {
+    fn history_and_draft_cleanup_wait_for_the_helper_to_accept_the_window() -> std::io::Result<()> {
         use futures_lite::future::{block_on, poll_once};
         let dir = crate::support::Home::new();
         let work = dir.path();
         let history = work.join("history");
+        let draft = work.join("update-session.json");
+        fs::write(&draft, "unfinished")?;
         fs::write(work.join("waiting"), "")?;
         let open = || {
             Handoff {
@@ -128,7 +131,7 @@ mod tests {
                 previous: Some("0.6.7".into()),
                 automatic: true,
             }
-            .window_opened(&history)
+            .window_opened(&history, || fs::remove_file(&draft).unwrap())
         };
 
         let mut opening = std::pin::pin!(open());
@@ -136,9 +139,11 @@ mod tests {
         assert!(work.join("ready").exists());
         block_on(open());
         assert!(!history.exists());
+        assert_eq!(fs::read_to_string(&draft)?, "unfinished");
 
         fs::remove_file(work.join("ready"))?;
         block_on(opening);
+        assert!(!draft.exists());
         let entries = crate::update::history::read(&history)?;
         assert_eq!(entries.len(), 1);
         assert!(entries[0].automatic);
