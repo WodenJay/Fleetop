@@ -88,6 +88,30 @@ fn hiding_keeps_explicit_watchers_until_the_last_subscription_ends() {
 }
 
 #[test]
+fn releasing_a_watch_ends_only_its_subscription_on_a_reused_connection() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train eval", r#"{"hidden":["train"]}"#);
+    fleet.sample("train", 1024);
+    fleet.sample("eval", 2048);
+    fleet.json(&["status"], 0);
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let mut watch =
+        client
+            .subscribe(vec!["train".into()])
+            .with_options(fleetop_core::daemon::StatusOptions {
+                watch: true,
+                ..Default::default()
+            });
+    assert_eq!(watch.next_status().unwrap().servers[0].alias, "train");
+    drop(watch);
+    assert_eq!(client.info().unwrap().monitored, 1);
+    assert_eq!(client.status(&[]).unwrap().servers[0].alias, "eval");
+    assert_eq!(fleet.sessions("eval"), 1);
+}
+
+#[test]
 fn interrupted_hidden_watch_releases_the_collector_before_the_first_sample() {
     let fleet = Fleet::new();
     fleet.configure("Host train", r#"{"hidden":["train"]}"#);

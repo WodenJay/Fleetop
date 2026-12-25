@@ -1,5 +1,6 @@
 use super::{
-    Alert, AlertTarget, IgnoreTarget, Info, Status, StatusOptions, alerts, status::eligible,
+    Alert, AlertTarget, IgnoreTarget, Info, Status, StatusOptions, alerts, session::Scope,
+    status::eligible,
 };
 use crate::{
     inventory::{self, Sources},
@@ -169,7 +170,7 @@ impl Retry {
     }
 }
 
-type Pending = (Change, async_channel::Sender<Result<u64, String>>);
+pub(super) type Pending = (Change, async_channel::Sender<Result<u64, String>>);
 
 type Resolution = (String, io::Result<transport::Resolved>);
 
@@ -744,7 +745,19 @@ impl Live {
             readings.revision,
             Dashboard {
                 run_id: self.run_id,
-                hosts: readings.scoped(&[]).cloned().collect(),
+                hosts: readings
+                    .hosts
+                    .iter()
+                    .filter(|h| {
+                        !readings
+                            .document
+                            .settings
+                            .organization
+                            .hidden
+                            .contains(&h.alias)
+                    })
+                    .map(|h| readings.checked_snapshot(h).clone())
+                    .collect(),
                 aliases: readings.sources.aliases.clone(),
                 alerts: readings.document.alerts.clone(),
                 settings: readings.document.settings.clone(),
@@ -776,9 +789,8 @@ impl Live {
 
     pub fn status(
         &self,
-        aliases: &[String],
+        scope: &Scope,
         after: Option<u64>,
-        requested: Option<OffsetDateTime>,
         options: &StatusOptions,
         mut probe: impl FnMut() -> io::Result<()>,
     ) -> io::Result<(u64, Status)> {
@@ -792,7 +804,7 @@ impl Live {
             } = &mut *readings;
             let mut started = false;
             for host in hosts {
-                if options.selects(aliases, &document.settings.organization, &host.alias)
+                if options.selects(&scope.aliases, &document.settings.organization, &host.alias)
                     && let Some(retry) = retries.get(&host.alias)
                     && host
                         .failure
@@ -811,7 +823,7 @@ impl Live {
         let started = Instant::now();
         loop {
             let remaining = options.timeout.saturating_sub(started.elapsed());
-            let period = if aliases.is_empty() {
+            let period = if scope.aliases.is_empty() {
                 remaining
             } else {
                 remaining.min(Duration::from_millis(250))
@@ -823,14 +835,14 @@ impl Live {
                         return r.revision == after;
                     }
                     let now = OffsetDateTime::now_utc();
-                    r.selected(aliases, options).any(|h| match &h.failure {
+                    r.selected(scope, options).any(|h| match &h.failure {
                         Some(f) => !f.can_retry_now(),
-                        None => !eligible(h, now, requested),
+                        None => !eligible(h, now, scope.requested),
                     })
                 })
                 .unwrap();
             if !wait.timed_out() || started.elapsed() >= options.timeout {
-                return Ok(guard.status(aliases, options, requested, wait.timed_out()));
+                return Ok(guard.status(scope, options, wait.timed_out()));
             }
             drop(guard);
             probe()?;
@@ -838,16 +850,8 @@ impl Live {
         }
     }
 
-    pub fn refresh(
-        &self,
-        aliases: &[String],
-        options: &StatusOptions,
-        requested: Option<OffsetDateTime>,
-    ) -> (u64, Status) {
-        self.readings
-            .lock()
-            .unwrap()
-            .status(aliases, options, requested, false)
+    pub fn refresh(&self, scope: &Scope, options: &StatusOptions) -> (u64, Status) {
+        self.readings.lock().unwrap().status(scope, options, false)
     }
 }
 
@@ -968,60 +972,35 @@ impl Readings {
         }
     }
 
-    fn leased(&self) -> &[String] {
-        // Each IPC connection owns one worker thread and at most one subscription.
-        self.leases
-            .get(&std::thread::current().id())
-            .map_or(&[], Vec::as_slice)
+    fn leased(&self, scope: &Scope) -> &[String] {
+        self.leases.get(&scope.client).map_or(&[], Vec::as_slice)
     }
 
-    fn scoped(&self, aliases: &[String]) -> impl Iterator<Item = &Snapshot> + Clone {
-        let leased = self.leased();
+    fn selected(&self, scope: &Scope, options: &StatusOptions) -> impl Iterator<Item = &Snapshot> {
+        let layout = &self.document.settings.organization;
+        let leased = self.leased(scope);
         self.hosts
             .iter()
             .filter(move |h| {
-                if aliases.is_empty() {
-                    !self
-                        .document
-                        .settings
-                        .organization
-                        .hidden
-                        .contains(&h.alias)
-                } else {
-                    leased.contains(&h.alias)
-                }
+                (scope.aliases.is_empty() || leased.contains(&h.alias))
+                    && options.selects(&scope.aliases, layout, &h.alias)
             })
             .map(|h| self.checked_snapshot(h))
     }
 
-    fn selected(
-        &self,
-        aliases: &[String],
-        options: &StatusOptions,
-    ) -> impl Iterator<Item = &Snapshot> + Clone {
-        let layout = &self.document.settings.organization;
-        self.scoped(aliases)
-            .filter(move |h| options.selects(aliases, layout, &h.alias))
-    }
-
-    fn status(
-        &self,
-        aliases: &[String],
-        options: &StatusOptions,
-        requested: Option<OffsetDateTime>,
-        timed_out: bool,
-    ) -> (u64, Status) {
-        let leased = self.leased();
-        let removed = aliases
+    fn status(&self, scope: &Scope, options: &StatusOptions, timed_out: bool) -> (u64, Status) {
+        let leased = self.leased(scope);
+        let removed = scope
+            .aliases
             .iter()
             .filter(|a| !leased.contains(a))
             .cloned()
             .collect();
         let report = Status::collect(
-            self.selected(aliases, options),
+            self.selected(scope, options),
             &self.document.settings,
             options,
-            requested,
+            scope.requested,
             timed_out,
             removed,
         );
