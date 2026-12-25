@@ -20,7 +20,7 @@ trap 'exit 1' INT TERM HUP
 cd "$root"
 export FLEETOP_HOME="$PWD" HOME="$PWD" TMPDIR="$PWD"
 export XDG_CONFIG_HOME="$PWD/config" XDG_CACHE_HOME="$PWD/cache" XDG_DATA_HOME="$PWD/data"
-unset FLEETOP_RESTART_DIR FLEETOP_RESUME FLEETOP_UPDATE_ERROR APPDIR APPIMAGE ARGV0
+unset FLEETOP_RESTART_DIR FLEETOP_RESUME FLEETOP_UPDATE_ERROR APPDIR APPIMAGE
 if [[ $exe == *.AppImage ]]; then
     # Own both child PIDs directly, without the runtime's extract-and-run wrapper.
     cp "$exe" Fleetop.AppImage

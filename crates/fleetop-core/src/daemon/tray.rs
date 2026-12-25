@@ -186,7 +186,7 @@ pub(super) fn launch(shortcut: bool) -> io::Result<()> {
         command
     };
     if let Some(home) = super::home() {
-        if env::var_os("FLEETOP_TEST_FULL").is_some() {
+        if env::var_os("FLEETOP_TEST_GUI").is_some() {
             let result = command
                 .current_dir(home)
                 .args(["--ui-smoke", "--package"])

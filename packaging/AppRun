@@ -1,7 +1,3 @@
 #!/bin/sh
-# A symlink named fleetop exposes the bundled command without extracting the image.
 APPDIR=${APPDIR:-$(dirname "$0")}
-if [ "${ARGV0##*/}" = fleetop ]; then
-    exec "$APPDIR/usr/bin/fleetop" "$@"
-fi
 exec "$APPDIR/usr/bin/fleetop-gui" "$@"

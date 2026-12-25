@@ -71,15 +71,11 @@ jobs:
           key: rehearsal-${{ matrix.target }}
           save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
       - run: cargo +stable build --workspace --locked --release
-      - shell: bash
-        run: bash packaging/package.sh "$TAG" "$TARGET"
-      - name: Test native update package, replacement and relaunch
+      - name: Package both clients and test replacement and relaunch
         shell: bash
         run: |
-          ext=zip
-          if [[ $TARGET == linux-* ]]; then ext=AppImage; fi
-          export FLEETOP_TEST_PACKAGE="$GITHUB_WORKSPACE/dist/fleetop-$TAG-$TARGET.$ext"
-          export FLEETOP_TEST_FULL="$FLEETOP_TEST_PACKAGE"
+          gui=$(bash packaging/package.sh "$TAG" "$TARGET")
+          export FLEETOP_TEST_GUI="$GITHUB_WORKSPACE/$gui"
           archive=$(bash packaging/cli.sh "$TAG" "$TARGET")
           export FLEETOP_TEST_CLI="$GITHUB_WORKSPACE/$archive"
           cargo +stable test --workspace --locked --release

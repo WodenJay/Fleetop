@@ -9,12 +9,10 @@ curl --fail --location --retry 3 --output "$work/runtime" \
 printf '%s  %s\n' "$sha" "$work/runtime" | sha256sum --check
 # ELF e_machine must match the pinned native runtime.
 cmp -i 18 -n 2 "$work/runtime" "$binary"
-cmp -i 18 -n 2 "$work/runtime" "$cli"
 
 # tray-icon's ksni backend uses the desktop's D-Bus StatusNotifier host.
 # It links no GTK or AppIndicator libraries into the AppImage.
 app=$work/AppDir
-install -Dm755 "$cli" "$app/usr/bin/fleetop"
 install -Dm755 "$binary" "$app/usr/bin/fleetop-gui"
 install -Dm644 "$assets/icon.png" "$app/usr/share/icons/hicolor/512x512/apps/fleetop.png"
 install -Dm644 packaging/fleetop.desktop "$app/usr/share/applications/fleetop.desktop"
@@ -30,15 +28,12 @@ cat "$work/runtime" "$work/root.squashfs" > "$image"
 chmod +x "$image"
 (cd "$work" && "$image" --appimage-extract)
 root=$work/squashfs-root
-[[ -x $root/AppRun && -x $root/usr/bin/fleetop ]]
-cmp "$cli" "$root/usr/bin/fleetop"
+[[ -x $root/AppRun && -x $root/usr/bin/fleetop-gui && ! -e $root/usr/bin/fleetop ]]
 cmp "$binary" "$root/usr/bin/fleetop-gui"
 cmp packaging/AppRun "$root/AppRun"
-[[ $(APPDIR="$root" ARGV0=Fleetop.AppImage "$root/AppRun" --version) == "fleetop-gui $version" ]]
-ln -s "$image" "$work/fleetop"
-[[ $("$work/fleetop" --appimage-extract-and-run --version) == "fleetop $version" ]]
+[[ $("$image" --appimage-extract-and-run --version) == "fleetop-gui $version" ]]
 cmp "$assets/icon.png" "$root/.DirIcon"
 cmp packaging/fleetop.desktop "$root/fleetop.desktop"
 desktop-file-validate "$root/fleetop.desktop"
-ldd "$root/usr/bin/fleetop-gui" "$root/usr/bin/fleetop" | tee "$work/dependencies"
+ldd "$root/usr/bin/fleetop-gui" | tee "$work/dependencies"
 if grep -q 'not found' "$work/dependencies"; then exit 1; fi

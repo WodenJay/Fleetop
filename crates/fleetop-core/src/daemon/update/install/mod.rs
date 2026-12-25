@@ -1,4 +1,4 @@
-use crate::daemon;
+use crate::daemon::{self, Component, installation::Installed};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
@@ -19,122 +19,85 @@ mod swap;
 mod tests;
 
 pub(super) fn prepare(
-    verified: super::release::Verified,
+    installed: Vec<Installed>,
+    packages: Vec<super::release::Verified>,
     tag: &str,
-) -> Result<(tempfile::TempDir, Command)> {
+) -> Result<(Vec<tempfile::TempDir>, Command)> {
     use std::io::Seek;
-    let exe = std::env::current_exe()?;
-    let full = daemon::gui_executable()?.is_file();
     ensure!(
-        verified.name == super::release::filename(tag, full),
+        !installed.is_empty() && installed.len() == packages.len(),
         "Installation changed during download"
     );
-    #[cfg(windows)]
-    let (set, target) = (Installation::package(full), exe);
-    #[cfg(unix)]
-    let (set, target) = if full {
-        #[cfg(target_os = "linux")]
-        let target = daemon::appimage(&exe)?.context("Not an AppImage")?;
-        #[cfg(target_os = "macos")]
-        let target = {
-            let bundle = exe.ancestors().nth(3).context("Not an app bundle")?;
-            ensure!(
-                bundle.extension().is_some_and(|e| e == "app")
-                    && exe.parent() == Some(bundle.join("Contents/MacOS").as_path()),
-                "Not an app bundle"
-            );
-            bundle.to_owned()
-        };
-        (
-            Installation::Desktop(
-                target
-                    .file_name()
-                    .context("Missing application name")?
-                    .into(),
-            ),
-            target,
-        )
-    } else {
-        ensure!(
-            exe.file_name().is_some_and(|n| n == "fleetop"),
-            "Not a CLI installation"
-        );
-        (Installation::package(false), exe)
-    };
-    let bin = target.parent().context("Missing installation directory")?;
-    let work = tempfile::Builder::new()
-        .prefix(".fleetop-")
-        .tempdir_in(bin)?;
-    let mut file = verified.file;
-    file.rewind()?;
-    set.stage(file, work.path())?;
     let version = tag.strip_prefix('v').context("Invalid release tag")?;
-    set.check(work.path(), version)?;
-    let command = set.helper(work.path(), &set.resident(bin), version)?;
-    Ok((work, command))
+    let mut dirs = Vec::new();
+    let mut targets = Vec::new();
+    for (client, mut package) in installed.into_iter().zip(packages) {
+        ensure!(
+            package.name == super::release::filename(tag, client.component == Component::Gui),
+            "Installation changed during download"
+        );
+        ensure!(
+            semver::Version::parse(&client.version)? <= semver::Version::parse(version)?,
+            "Cannot downgrade Fleetop"
+        );
+        let bin = client
+            .destination()?
+            .parent()
+            .context("Missing installation directory")?;
+        client.check(bin, &client.version)?;
+        let work = tempfile::Builder::new()
+            .prefix(".fleetop-")
+            .tempdir_in(bin)?;
+        package.file.rewind()?;
+        client.stage(package.file, work.path())?;
+        client.check(work.path(), version)?;
+        targets.push(Staged {
+            client,
+            work: work.path().to_owned(),
+        });
+        dirs.push(work);
+    }
+    Ok((dirs, helper::command(&targets, version)?))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-enum Installation {
-    #[cfg(unix)]
-    Cli,
-    #[cfg(unix)]
-    Desktop(PathBuf),
-    #[cfg(windows)]
-    Windows { full: bool },
+struct Staged {
+    client: Installed,
+    work: PathBuf,
 }
 
-#[cfg(unix)]
-impl Installation {
-    fn replace(&self, work: &Path, launch: impl FnOnce() -> Result<()>) -> Result<()> {
-        let target = work.parent().unwrap().join(self.name());
-        let staged = work.join(self.name());
-        swap::exchange(&target, &staged)?;
-        let result = launch();
+// Each package stays on the destination's filesystem. Unwind replacements in
+// reverse order if any later swap or the final startup check fails.
+fn replace(targets: &[Staged], launch: impl FnOnce() -> Result<()>) -> Result<()> {
+    let Some((first, rest)) = targets.split_first() else {
+        return launch();
+    };
+    let target = first.client.destination()?;
+    let next = first
+        .work
+        .join(target.file_name().context("Missing filename")?);
+    #[cfg(unix)]
+    {
+        swap::exchange(target, &next)?;
+        let result = replace(rest, launch);
         if result.is_err() {
-            swap::exchange(&target, &staged).context("Cannot restore original installation")?;
+            swap::exchange(target, &next).context("Cannot restore original installation")?;
         }
         result
     }
-}
-
-#[cfg(windows)]
-impl Installation {
-    fn names(&self) -> &'static [&'static str] {
-        match self {
-            Self::Windows { full: true } => &["fleetop.exe", "fleetop-gui.exe"],
-            Self::Windows { full: false } => &["fleetop.exe"],
-        }
-    }
-
-    fn replace(&self, work: &Path, launch: impl FnOnce() -> Result<()>) -> Result<()> {
-        let bin = work.parent().context("Missing installation directory")?;
-        let backup = work.join("previous");
-        fs::create_dir(&backup)?;
-        let mut changed = Vec::new();
-        let result = (|| {
-            for name in self.names() {
-                let target = bin.join(name);
-                let saved = backup.join(name);
-                fs::copy(&target, &saved)?;
-                // Keep the original file identity so Explorer keeps its desktop position.
-                retry(|| fs::OpenOptions::new().write(true).open(&target))?;
-                changed.push((saved, target.clone()));
-                retry(|| fs::copy(work.join(name), &target))?;
-            }
-            launch()
-        })();
+    #[cfg(windows)]
+    {
+        let backup = first.work.join("previous");
+        fs::copy(target, &backup)?;
+        // Reuse the original file so Explorer keeps its desktop position.
+        retry(|| fs::OpenOptions::new().write(true).open(target))?;
+        let result = retry(|| fs::copy(&next, target))
+            .map_err(anyhow::Error::from)
+            .and_then(|_| replace(rest, launch));
         if result.is_err() {
-            let mut restored = Ok(());
-            for (saved, target) in changed.into_iter().rev() {
-                // An unavailable companion must not prevent restoring the resident executable.
-                if let Err(error) = retry(|| fs::copy(&saved, &target)) {
-                    restored = Err(error);
-                }
-            }
-            restored.context("Could not restore backup")?;
+            retry(|| fs::copy(&backup, target)).context("Could not restore backup")?;
         }
-        fs::remove_dir_all(backup).ok();
+        fs::remove_file(backup).ok();
         result
     }
 }

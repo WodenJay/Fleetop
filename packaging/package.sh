@@ -11,19 +11,19 @@ target=$2
 arch=${target#*-}
 bin=${3:-target/release}
 binary=$bin/fleetop-gui
-cli=$bin/fleetop
 assets=crates/fleetop-gui/assets
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 output="$work/fleetop-$1-$target"
 
 case "$target" in
-    windows-x86_64) python packaging/windows.py "$binary.exe" "$cli.exe" "$output.zip" ;;
-    macos-aarch64|macos-x86_64) source packaging/macos.sh ;;
-    linux-aarch64|linux-x86_64) source packaging/linux.sh ;;
+    windows-x86_64) ext=exe; python packaging/windows.py "$binary.exe" "$output.exe" ;;
+    macos-aarch64|macos-x86_64) ext=zip; source packaging/macos.sh >&2 ;;
+    linux-aarch64|linux-x86_64) ext=AppImage; source packaging/linux.sh >&2 ;;
     *) echo "Unsupported target: $target" >&2; exit 2 ;;
 esac
 
 # Only expose verified packages to the artifact upload step.
 mkdir -p dist
 mv "$output".* dist/
+printf 'dist/%s.%s\n' "${output##*/}" "$ext"

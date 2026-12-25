@@ -79,6 +79,10 @@ pub(super) fn configure(fields: &serde_json::Map<String, serde_json::Value>) {
 
 pub(super) fn subscribe(conn: Connection) {
     dispatch(move |owner| {
+        // A terminal-only resident may have started before the first desktop launch.
+        if owner.active.is_none() {
+            owner.register();
+        }
         owner.gui = Some(conn);
         if let Some(event) = owner.pending.take() {
             owner.deliver(event);

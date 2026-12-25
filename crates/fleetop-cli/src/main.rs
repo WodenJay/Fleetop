@@ -130,7 +130,7 @@ impl Options {
 }
 
 fn main() -> ExitCode {
-    fleetop_core::daemon::entry();
+    fleetop_core::daemon::entry(fleetop_core::daemon::Component::Cli);
     let mut options = Options::default();
     let mut version = false;
     let mut command = None;

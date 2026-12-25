@@ -32,88 +32,101 @@ pub(super) fn wait(mut ready: impl FnMut() -> bool) -> Result<()> {
     Ok(())
 }
 
-impl Installation {
-    pub(super) fn helper(&self, work: &Path, source: &Path, version: &str) -> Result<Command> {
-        serde_json::to_writer(fs::File::create_new(work.join("plan"))?, &(self, version))?;
-        #[cfg(windows)]
-        let mut cmd = {
-            use std::os::windows::process::CommandExt;
-            let helper = work.join("installer.exe");
-            fs::copy(source, &helper)?;
-            let mut cmd = Command::new(
-                PathBuf::from(env::var_os("SystemRoot").context("Missing SystemRoot")?)
-                    .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
-            );
-            cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-                .env("FLEETOP_HELPER", helper)
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    include_str!("helper.ps1"),
-                ]);
-            cmd
-        };
-        #[cfg(unix)]
-        let mut cmd = {
-            let mut cmd = self.command(source);
-            cmd.arg("--fleetop-install").arg(work);
-            cmd
-        };
-        cmd.stdin(Stdio::null()).stdout(Stdio::null());
-        Ok(cmd)
-    }
+pub(super) fn command(targets: &[Staged], version: &str) -> Result<Command> {
+    let first = targets.first().context("No packages to install")?;
+    let work = &first.work;
+    let source = &first.client.path;
+    serde_json::to_writer(
+        fs::File::create_new(work.join("plan"))?,
+        &(targets, version),
+    )?;
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let helper = work.join(".fleetop-installer.exe");
+        fs::copy(source, &helper)?;
+        let mut cmd = Command::new(
+            PathBuf::from(env::var_os("SystemRoot").context("Missing SystemRoot")?)
+                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        );
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+            .env("FLEETOP_HELPER", helper)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                include_str!("helper.ps1"),
+            ]);
+        cmd
+    };
+    #[cfg(unix)]
+    let mut cmd = {
+        let mut cmd = first.client.command(source);
+        cmd.arg("--fleetop-install").arg(work);
+        cmd
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null());
+    Ok(cmd)
+}
 
-    fn launch(&self, bin: &Path, version: &str, rollback: bool) -> Result<()> {
-        let mut cmd = self.command(&self.resident(bin));
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        cmd.arg("--fleetop-resume")
-            .arg(if rollback { "rollback" } else { "updated" })
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut child = Owned(cmd.spawn()?);
-        let (tx, rx) = std::sync::mpsc::channel();
-        thread::spawn(move || {
-            let mut result = None;
-            let _ = wait(|| {
-                result = daemon::Client::connect()
-                    .ok()
-                    .flatten()
-                    .and_then(|mut client| client.info().ok());
-                result.is_some()
-            });
-            let _ = tx.send(result);
-        });
-        let mut ready = None;
-        wait(|| {
-            ready = rx.try_recv().ok().flatten();
-            ready.is_some() || !matches!(child.0.try_wait(), Ok(None))
-        })?;
-        let info = ready.context("Resident exited during startup")?;
-        let result = if info.version != version || child.0.try_wait()?.is_some() {
-            Err(anyhow::anyhow!("Resident rejected update"))
-        } else {
-            self.verify(bin, version, !rollback && daemon::tray::desktop_available())
-        };
-        if result.is_err() {
-            // A responsive but rejected release must drain SSH and its AppImage runtime first.
-            if let Ok(Some(mut client)) = daemon::Client::connect()
-                && client.info().is_ok_and(|current| current.pid == info.pid)
-                && client.finish(daemon::Request::Restart).is_ok()
-            {
-                wait(|| matches!(child.0.try_wait(), Ok(Some(_))))?;
-            }
-            return result;
-        }
-        // The resident is independent of this short-lived helper after acknowledgment.
-        std::mem::forget(child);
-        Ok(())
+fn launch(targets: &[Staged], version: &str, rollback: bool) -> Result<()> {
+    let first = &targets[0].client;
+    let mut cmd = first.command(&first.path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
     }
+    cmd.arg("--fleetop-resume")
+        .arg(if rollback { "rollback" } else { "updated" })
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = Owned(cmd.spawn()?);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut result = None;
+        let _ = wait(|| {
+            result = daemon::Client::connect()
+                .ok()
+                .flatten()
+                .and_then(|mut client| client.info().ok());
+            result.is_some()
+        });
+        let _ = tx.send(result);
+    });
+    let mut ready = None;
+    wait(|| {
+        ready = rx.try_recv().ok().flatten();
+        ready.is_some() || !matches!(child.0.try_wait(), Ok(None))
+    })?;
+    let info = ready.context("Resident exited during startup")?;
+    let result = if info.version != version || child.0.try_wait()?.is_some() {
+        Err(anyhow::anyhow!("Resident rejected update"))
+    } else {
+        targets.iter().try_for_each(|item| {
+            let client = &item.client;
+            let expected = if rollback { &client.version } else { version };
+            client.verify(
+                item.work.parent().context("Missing directory")?,
+                expected,
+                !rollback && daemon::tray::desktop_available(),
+            )
+        })
+    };
+    if result.is_err() {
+        // A responsive but rejected release must drain SSH and its AppImage runtime first.
+        if let Ok(Some(mut client)) = daemon::Client::connect()
+            && client.info().is_ok_and(|current| current.pid == info.pid)
+            && client.finish(daemon::Request::Restart).is_ok()
+        {
+            wait(|| matches!(child.0.try_wait(), Ok(Some(_))))?;
+        }
+        return result;
+    }
+    // The resident is independent of this short-lived helper after acknowledgment.
+    std::mem::forget(child);
+    Ok(())
 }
 
 pub(crate) fn run() -> Result<()> {
@@ -122,39 +135,76 @@ pub(crate) fn run() -> Result<()> {
     #[cfg(unix)]
     let work =
         PathBuf::from(env::args_os().nth(2).context("Missing staged update")?).canonicalize()?;
-    let bin = work.parent().context("Missing installation directory")?;
-    let name = work
-        .file_name()
-        .unwrap()
-        .to_str()
-        .context("Invalid update name")?;
-    ensure!(name.starts_with(".fleetop-"), "Invalid staging directory");
-    let (set, version): (Installation, String) =
+    let (targets, version): (Vec<Staged>, String) =
         serde_json::from_reader(fs::File::open(work.join("plan"))?)?;
-    #[cfg(unix)]
+    let first = targets.first().context("Empty installation")?;
     ensure!(
-        set.name().file_name() == Some(set.name().as_os_str()),
-        "Invalid destination"
+        first.work.canonicalize()? == work.canonicalize()?,
+        "Invalid staging directory"
     );
-    // Cover the entire gap between stopping the old resident and launching its replacement.
+    for item in &targets {
+        ensure!(
+            item.work.parent() == item.client.destination()?.parent()
+                && item
+                    .work
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.starts_with(".fleetop-")),
+            "Invalid destination"
+        );
+        if let Some(root) = daemon::home() {
+            ensure!(
+                item.work
+                    .canonicalize()?
+                    .starts_with(root.canonicalize()?.join("test-install")),
+                "Invalid test destination"
+            );
+        } else {
+            ensure!(
+                item.client.component.installed()?.as_ref() == Some(&item.client),
+                "Installation changed"
+            );
+        }
+    }
     let _fixture = daemon::fixture_guard()?;
     let _lock = daemon::startup_lock()?;
     let client = daemon::Client::connect()?.context("No active resident")?;
     client.finish(daemon::Request::Install(work.canonicalize()?))?;
-    let result = set.replace(&work, || set.launch(bin, &version, false));
-    if result.is_err() {
-        // Never discard a retained backup or launch a mixed installation if restoration failed.
-        set.check(bin, crate::VERSION)?;
-        set.launch(bin, crate::VERSION, true)?;
-    }
-    #[cfg(unix)]
-    fs::remove_dir_all(work)?;
-    #[cfg(windows)]
-    {
-        for file in set.names() {
-            let _ = fs::remove_file(work.join(file));
+    let result = replace(&targets, || {
+        // The new resident resolves the GUI when it registers the desktop shortcut.
+        for item in &targets {
+            let mut updated = item.client.clone();
+            updated.version.clone_from(&version);
+            updated.save()?;
         }
-        fs::remove_file(work.join("plan"))?;
+        launch(&targets, &version, false)
+    });
+    if result.is_err() {
+        // Retain backups and never start a mixed installation if restoration failed.
+        for item in &targets {
+            item.client
+                .check(item.work.parent().unwrap(), &item.client.version)?;
+            item.client.save()?;
+        }
+        launch(&targets, &first.client.version, true)?;
+    }
+    for item in &targets {
+        #[cfg(unix)]
+        fs::remove_dir_all(&item.work)?;
+        #[cfg(windows)]
+        {
+            let name = item
+                .client
+                .destination()?
+                .file_name()
+                .context("Missing filename")?;
+            let _ = fs::remove_file(item.work.join(name));
+            if item.work == first.work {
+                fs::remove_file(item.work.join("plan"))?;
+            } else {
+                fs::remove_dir(&item.work)?;
+            }
+        }
     }
     result
 }

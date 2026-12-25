@@ -8,10 +8,20 @@
 
 ## Installation
 
-Download the latest release for your platform from [GitHub Releases](https://github.com/WodenJay/Fleetop/releases/latest).
+### GUI
 
-Or install via Cargo:
+Download from [GitHub Releases](https://github.com/WodenJay/Fleetop/releases/latest).
 
-    cargo install fleetop --locked
+### CLI
 
-Requires OpenSSH in your PATH.
+**Windows**
+
+```powershell
+irm https://raw.githubusercontent.com/WodenJay/Fleetop/main/scripts/install.ps1 | iex
+```
+
+**macOS and Linux**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/WodenJay/Fleetop/main/scripts/install.sh | sh
+```

@@ -57,7 +57,7 @@ fn check_startup() {
 }
 
 fn main() {
-    fleetop_core::daemon::entry();
+    fleetop_core::daemon::entry(fleetop_core::daemon::Component::Gui);
     match std::env::args_os()
         .nth(1)
         .as_deref()

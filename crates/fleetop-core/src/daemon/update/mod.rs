@@ -5,6 +5,7 @@ mod release;
 mod tests;
 
 pub use release::{DISTRIBUTION, RELEASES};
+
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{
@@ -14,6 +15,21 @@ use std::{
     thread,
     time::Duration,
 };
+
+pub(super) fn align_installation() -> std::io::Result<()> {
+    let mut client = if let Some(client) = super::Client::connect()? {
+        client
+    } else if release::alignment_tag()
+        .map_err(std::io::Error::other)?
+        .is_some()
+    {
+        super::Client::start()?
+    } else {
+        return Ok(());
+    };
+    client.update(Action::Align)?;
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,6 +44,7 @@ pub enum UpdateMode {
 pub enum Action {
     Check,
     Stage,
+    Align,
     Status,
 }
 
@@ -73,7 +90,7 @@ trait Source: Send + Sync {
         &self,
         tag: &str,
         progress: &dyn Fn(u64, Option<u64>),
-    ) -> anyhow::Result<release::Verified>;
+    ) -> anyhow::Result<Vec<release::Verified>>;
 }
 
 struct Github;
@@ -91,14 +108,15 @@ impl Source for Github {
         &self,
         tag: &str,
         progress: &dyn Fn(u64, Option<u64>),
-    ) -> anyhow::Result<release::Verified> {
+    ) -> anyhow::Result<Vec<release::Verified>> {
         release::download(tag, progress)
     }
 }
 
 #[derive(Default)]
 struct State {
-    staged: Option<release::Verified>,
+    staged: Option<Vec<release::Verified>>,
+    pending_alignment: bool,
     helper: Option<std::path::PathBuf>,
     requested: bool,
     disabled: bool,
@@ -210,6 +228,13 @@ impl Updates {
         thread::spawn(move || {
             while let Some(updates) = weak.upgrade() {
                 thread::sleep(Duration::from_secs(1));
+                let pending = {
+                    let mut state = updates.state.lock().unwrap();
+                    !state.status.busy() && std::mem::take(&mut state.pending_alignment)
+                };
+                if pending {
+                    updates.request(Action::Align);
+                }
                 // Wait for the requesting CLI to print its result and release its executable, too.
                 if clients.load(Ordering::SeqCst) == 0
                     && let Err(error) = updates.install(&clients)
@@ -233,21 +258,27 @@ impl Updates {
                 return Ok(());
             };
             (
-                release::Verified {
-                    file: package.file.try_clone()?,
-                    name: package.name.clone(),
-                },
+                package
+                    .iter()
+                    .map(|p| {
+                        Ok(release::Verified {
+                            file: p.file.try_clone()?,
+                            name: p.name.clone(),
+                        })
+                    })
+                    .collect::<std::io::Result<Vec<_>>>()?,
                 state.status.version.clone().unwrap(),
             )
         };
         release::record_attempt(&tag)?;
-        let (work, mut command) = install::prepare(package, &tag)?;
+        let (work, mut command) =
+            install::prepare(super::installation::Installed::all()?, package, &tag)?;
         {
             let mut state = self.state.lock().unwrap();
             if clients.load(Ordering::SeqCst) != 0 || state.handoff(false).is_none() {
                 return Ok(());
             }
-            state.helper = Some(work.path().canonicalize()?);
+            state.helper = Some(work[0].path().canonicalize()?);
         }
         command.stderr(std::process::Stdio::null());
         #[cfg(windows)]
@@ -283,7 +314,33 @@ impl Updates {
     }
 
     pub(super) fn request(self: &Arc<Self>, action: Action) -> Status {
+        if action == Action::Align {
+            if DISTRIBUTION
+                && super::home().is_none()
+                && let Ok(Some(tag)) = release::alignment_tag()
+            {
+                self.align(tag);
+            }
+            return self.state.lock().unwrap().snapshot();
+        }
         self.begin(action, false)
+    }
+
+    fn align(self: &Arc<Self>, tag: String) {
+        let mut state = self.state.lock().unwrap();
+        if state.status.busy() || state.helper.is_some() {
+            state.pending_alignment = true;
+            return;
+        }
+        state.requested = true;
+        state.staged = None;
+        state.status = Status {
+            version: Some(tag.clone()),
+            ..Default::default()
+        };
+        state.downloading();
+        let updates = self.clone();
+        thread::spawn(move || updates.download(tag));
     }
 
     fn begin(self: &Arc<Self>, action: Action, scheduled: bool) -> Status {
@@ -355,8 +412,14 @@ impl Updates {
         let mut state = self.state.lock().unwrap();
         match result {
             Ok(package) => {
-                state.status.total = package.file.metadata().ok().map(|m| m.len());
-                state.status.package = Some(package.name.clone());
+                state.status.total = Some(state.status.received);
+                state.status.package = Some(
+                    package
+                        .iter()
+                        .map(|p| p.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
                 state.staged = Some(package);
                 state.status.phase = Phase::Staged;
             }
@@ -371,9 +434,9 @@ impl Updates {
 impl State {
     // The installer must recheck eligibility at the point of handoff, not when
     // a scheduled check or a potentially long download began.
-    fn handoff(&self, foreground: bool) -> Option<&release::Verified> {
+    fn handoff(&self, foreground: bool) -> Option<&[release::Verified]> {
         if self.requested || (!foreground && self.mode == UpdateMode::Automatic) {
-            self.staged.as_ref()
+            self.staged.as_deref()
         } else {
             None
         }

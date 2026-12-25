@@ -33,9 +33,14 @@ impl Source for Fixture {
         &self,
         tag: &str,
         progress: &dyn Fn(u64, Option<u64>),
-    ) -> anyhow::Result<release::Verified> {
+    ) -> anyhow::Result<Vec<release::Verified>> {
         self.downloads.fetch_add(1, Ordering::SeqCst);
-        release::fixture(tag, self.full_only, self.corrupted, progress)
+        Ok(vec![release::fixture(
+            tag,
+            self.full_only,
+            self.corrupted,
+            progress,
+        )?])
     }
 }
 
@@ -134,13 +139,31 @@ fn automatic_handoff_requires_background_and_rechecks_preference() {
         assert!(state.handoff(true).is_none());
         let package = state.handoff(false).unwrap();
         let mut bytes = Vec::new();
-        (&package.file).read_to_end(&mut bytes).unwrap();
+        (&package[0].file).read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"abc");
     }
     updates.configure(&serde_json::from_str(r#"{"updates":"manual"}"#).unwrap());
     assert!(updates.state.lock().unwrap().handoff(false).is_none());
     assert!(updates.request(Action::Stage).requested);
     assert!(updates.state.lock().unwrap().handoff(true).is_some());
+}
+
+#[test]
+fn adding_a_client_aligns_to_the_newer_version_even_in_manual_mode() {
+    for (running, companion) in [("1.2.0", "1.10.0"), ("1.10.0", "1.2.0")] {
+        let source = Arc::new(Fixture::default());
+        let updates = Updates::new(source.clone(), UpdateMode::Manual);
+        let tag = release::alignment(running, [running, companion])
+            .unwrap()
+            .unwrap();
+        updates.align(tag);
+        let status = finished(&updates);
+        assert_eq!(status.version.as_deref(), Some("v1.10.0"));
+        assert_eq!(status.phase, Phase::Staged);
+        assert!(status.requested);
+        assert_eq!(source.checks.load(Ordering::SeqCst), 0);
+    }
+    assert_eq!(release::alignment("1.0.0", ["1.0.0"]).unwrap(), None);
 }
 
 #[test]

@@ -3,11 +3,27 @@ use crate::support::Fleet;
 #[cfg(windows)]
 use std::io::Write;
 
+fn installed(bin: &Path, gui: bool) -> Installed {
+    let cli = format!("fleetop{}", std::env::consts::EXE_SUFFIX);
+    let desktop = if cfg!(windows) {
+        "fleetop-gui.exe"
+    } else if cfg!(target_os = "macos") {
+        "Fleetop.app/Contents/MacOS/fleetop-gui"
+    } else {
+        "Fleetop.AppImage"
+    };
+    Installed {
+        path: bin.join(if gui { desktop } else { &cli }),
+        component: if gui { Component::Gui } else { Component::Cli },
+        version: crate::VERSION.into(),
+    }
+}
+
 #[test]
 fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> {
     for full in [false, true] {
         let Some(path) = std::env::var_os(if full {
-            "FLEETOP_TEST_FULL"
+            "FLEETOP_TEST_GUI"
         } else {
             "FLEETOP_TEST_CLI"
         }) else {
@@ -18,18 +34,16 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
         let target = home.join("test-install");
         fs::create_dir(&target)?;
         let bin = target.as_path();
-        let set = Installation::package(full);
+        let set = installed(bin, full);
         set.stage(fs::File::open(&path)?, bin)?;
         #[cfg(windows)]
-        for name in set.names() {
-            fs::OpenOptions::new()
-                .append(true)
-                .open(bin.join(name))?
-                .write_all(b"previous")?;
-        }
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&set.path)?
+            .write_all(b"previous")?;
         set.check(bin, crate::VERSION)?;
         fleet.configure("Host train eval test", r#"{"alert_sound":"glass"}"#);
-        let mut cmd = set.command(&set.resident(bin));
+        let mut cmd = set.command(&set.path);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -67,15 +81,13 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             set.stage(verified.file, work.path())?;
             set.check(work.path(), crate::VERSION)?;
             #[cfg(unix)]
-            let original = std::os::unix::fs::MetadataExt::ino(&bin.join(set.name()).metadata()?);
+            let original = std::os::unix::fs::MetadataExt::ino(&set.destination()?.metadata()?);
             #[cfg(windows)]
-            for name in set.names() {
-                if reject {
-                    fs::OpenOptions::new()
-                        .append(true)
-                        .open(work.path().join(name))?
-                        .write_all(b"rejected")?;
-                }
+            if reject {
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(set.resident(work.path())?)?
+                    .write_all(b"rejected")?;
             }
             // Startup verification may outlast the freshness window. Hold the
             // first post-restart sample until the final resident is ready.
@@ -101,7 +113,13 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             } else {
                 crate::VERSION
             };
-            let mut command = set.helper(work.path(), &set.resident(bin), version)?;
+            let mut command = helper::command(
+                &[Staged {
+                    client: set.clone(),
+                    work: work.path().to_owned(),
+                }],
+                version,
+            )?;
             let mut helper = Owned(
                 command
                     .env("FLEETOP_HOME", home)
@@ -113,17 +131,15 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             assert!(!work.path().exists());
             #[cfg(unix)]
             assert_eq!(
-                std::os::unix::fs::MetadataExt::ino(&bin.join(set.name()).metadata()?) == original,
+                std::os::unix::fs::MetadataExt::ino(&set.destination()?.metadata()?) == original,
                 reject
             );
             #[cfg(windows)]
-            for name in set.names() {
-                let data = fs::read(bin.join(name))?;
+            {
+                let data = fs::read(&set.path)?;
                 assert!(!data.ends_with(b"previous") && !data.ends_with(b"rejected"));
             }
-            if !full {
-                assert_eq!(fs::read_dir(bin)?.count(), 1);
-            }
+            assert_eq!(fs::read_dir(bin)?.count(), 1);
             let next = connect()?.info()?;
             assert_ne!(pid, next.pid);
             pid = next.pid;
@@ -144,33 +160,58 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             assert!(!home.join(format!("{alias}.overlap")).exists());
         }
         assert!(old.0.wait()?.success());
-        #[cfg(windows)]
-        if full {
-            let work = tempfile::Builder::new()
-                .prefix(".fleetop-")
-                .tempdir_in(bin)?;
-            set.stage(fs::File::open(&path)?, work.path())?;
-            fs::OpenOptions::new()
-                .append(true)
-                .open(set.resident(work.path()))?
-                .write_all(b"changed")?;
-            fs::remove_file(work.path().join("fleetop-gui.exe"))?;
-            let size = set.resident(bin).metadata()?.len();
-            let mut command = set.helper(work.path(), &set.resident(bin), crate::VERSION)?;
-            let mut helper = Owned(
-                command
-                    .env("FLEETOP_HOME", home)
-                    .env("FLEETOP_TEST_FENCED", "1")
-                    .spawn()?,
-            );
-            assert!(!helper.0.wait()?.success());
-            assert!(!work.path().exists());
-            assert_eq!(set.resident(bin).metadata()?.len(), size);
-            assert_ne!(pid, connect()?.info()?.pid);
-            assert_eq!(messages(), expected);
-        }
         connect()?.shutdown()?;
     }
+    Ok(())
+}
+
+#[test]
+fn joint_update_relaunches_only_after_both_packages_are_ready() -> Result<()> {
+    let (Some(cli), Some(gui)) = (
+        std::env::var_os("FLEETOP_TEST_CLI"),
+        std::env::var_os("FLEETOP_TEST_GUI"),
+    ) else {
+        return Ok(());
+    };
+    let fleet = Fleet::new();
+    let home = fleet.0.path();
+    fleet.configure("", "{}");
+    let root = home.join("test-install");
+    let mut clients = Vec::new();
+    let mut packages = Vec::new();
+    for (dir, archive, desktop) in [("terminal", cli, false), ("my desktop", gui, true)] {
+        let bin = root.join(dir);
+        fs::create_dir_all(&bin)?;
+        let client = installed(&bin, desktop);
+        client.stage(fs::File::open(&archive)?, &bin)?;
+        packages.push(super::super::release::signed_fixture(
+            Path::new(&archive),
+            desktop,
+        )?);
+        clients.push(client);
+    }
+    let mut resident = Owned(
+        clients[0]
+            .command(&clients[0].path)
+            .env("FLEETOP_HOME", home)
+            .env("FLEETOP_TEST_FENCED", "1")
+            .arg("--fleetop-resident")
+            .spawn()?,
+    );
+    let connect = || daemon::Client::connect_isolated(home)?.context("resident not restored");
+    wait(|| connect().is_ok())?;
+    let (work, mut command) = prepare(clients, packages, &format!("v{}", crate::VERSION))?;
+    let mut helper = Owned(
+        command
+            .env("FLEETOP_HOME", home)
+            .env("FLEETOP_TEST_FENCED", "1")
+            .spawn()?,
+    );
+    assert!(helper.0.wait()?.success());
+    assert!(resident.0.wait()?.success());
+    assert!(work.iter().all(|dir| !dir.path().exists()));
+    assert_eq!(connect()?.info()?.version, crate::VERSION);
+    connect()?.shutdown()?;
     Ok(())
 }
 
@@ -201,28 +242,37 @@ fn version_only_gui_cannot_acknowledge_startup() -> Result<()> {
     let bin = fleet.0.path();
     version_stub(bin, "fleetop.exe")?;
     fs::copy(bin.join("fleetop.exe"), bin.join("fleetop-gui.exe"))?;
-    Installation::package(false).verify(bin, crate::VERSION, true)?;
-    let full = Installation::package(true);
+    installed(bin, false).verify(bin, crate::VERSION, true)?;
+    let full = installed(bin, true);
     full.verify(bin, crate::VERSION, false)?;
     assert!(full.verify(bin, crate::VERSION, true).is_err());
     Ok(())
 }
 
-#[cfg(windows)]
 #[test]
 fn missing_second_component_restores_the_first() -> Result<()> {
     let fleet = Fleet::new();
     let bin = fleet.0.path();
-    let work = tempfile::tempdir_in(bin)?;
-    fs::write(bin.join("fleetop.exe"), "old cli")?;
-    fs::write(bin.join("fleetop-gui.exe"), "old gui")?;
-    fs::write(work.path().join("fleetop.exe"), "new cli")?;
-    let set = Installation::Windows { full: true };
-    assert!(
-        set.replace(work.path(), || panic!("incomplete release launched"))
-            .is_err()
-    );
-    assert_eq!(fs::read(bin.join("fleetop.exe"))?, b"old cli");
-    assert_eq!(fs::read(bin.join("fleetop-gui.exe"))?, b"old gui");
+    let desktop = tempfile::tempdir_in(bin)?;
+    let cli = installed(bin, false);
+    let gui = installed(desktop.path(), true);
+    let first = tempfile::tempdir_in(bin)?;
+    let second = tempfile::tempdir_in(desktop.path())?;
+    fs::write(&cli.path, "old cli")?;
+    fs::write(gui.destination()?, "old gui")?;
+    fs::write(cli.resident(first.path())?, "new cli")?;
+    let targets = [
+        Staged {
+            client: cli.clone(),
+            work: first.path().into(),
+        },
+        Staged {
+            client: gui.clone(),
+            work: second.path().into(),
+        },
+    ];
+    assert!(replace(&targets, || panic!("incomplete release launched")).is_err());
+    assert_eq!(fs::read(cli.path)?, b"old cli");
+    assert_eq!(fs::read(gui.destination()?)?, b"old gui");
     Ok(())
 }

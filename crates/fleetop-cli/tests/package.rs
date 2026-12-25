@@ -29,53 +29,61 @@ fn install(bin: &std::path::Path) -> std::path::PathBuf {
 }
 
 #[test]
-fn bundled_desktop_and_terminal_share_monitoring() {
-    let Some(archive) = env::var_os("FLEETOP_TEST_FULL") else {
+fn independently_installed_desktop_and_terminal_share_monitoring() {
+    let Some(archive) = env::var_os("FLEETOP_TEST_GUI") else {
         return;
     };
     let mut fleet = Fleet::new();
     let stage = tempfile::tempdir_in(fleet.0.path()).unwrap();
+    let terminal = tempfile::tempdir_in(fleet.0.path()).unwrap();
+    fleet.1 = install(terminal.path());
     #[cfg(windows)]
-    let (mut unpack, bin) = (support::command("python"), stage.path().to_owned());
-    #[cfg(windows)]
-    unpack.args(["-m", "zipfile", "-e"]).arg(archive).arg(&bin);
+    let gui = {
+        let exe = stage.path().join("Fleetop portable.exe");
+        fs::copy(archive, &exe).unwrap();
+        exe
+    };
     #[cfg(target_os = "macos")]
-    let (mut unpack, bin) = (
-        support::command("ditto"),
-        stage.path().join("Fleetop.app/Contents/MacOS"),
-    );
-    #[cfg(target_os = "macos")]
-    unpack.args(["-x", "-k"]).arg(archive).arg(stage.path());
+    let gui = {
+        assert!(
+            support::command("ditto")
+                .args(["-x", "-k"])
+                .arg(archive)
+                .arg(stage.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        stage.path().join("Fleetop.app/Contents/MacOS/fleetop-gui")
+    };
     #[cfg(target_os = "linux")]
-    let (mut unpack, bin) = (
-        support::command(archive),
-        stage.path().join("squashfs-root/usr/bin"),
-    );
-    #[cfg(target_os = "linux")]
-    unpack.current_dir(stage.path()).arg("--appimage-extract");
-    assert!(unpack.output().unwrap().status.success());
-    let gui = bin.join(format!("fleetop-gui{}", env::consts::EXE_SUFFIX));
-    fleet.1 = bin.join(format!("fleetop{}", env::consts::EXE_SUFFIX));
+    let gui = {
+        let image = stage.path().join("Fleetop.AppImage");
+        fs::copy(archive, &image).unwrap();
+        image
+    };
+    let register = |path: &std::path::Path| {
+        let mut cmd = support::command(path);
+        #[cfg(target_os = "linux")]
+        cmd.arg("--appimage-extract-and-run");
+        assert!(
+            cmd.env("FLEETOP_HOME", fleet.0.path())
+                .arg("--register-install")
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
     fleet.configure("Host train", "{}");
     fleet.sample("train", 1024);
     let help = fleet.cli(&[]).output().unwrap();
     assert!(help.status.success() && String::from_utf8_lossy(&help.stdout).contains("Usage:"));
-    for (exe, name) in [(&gui, "fleetop-gui"), (&fleet.1, "fleetop")] {
-        let output = support::command(exe)
-            .env("FLEETOP_HOME", fleet.0.path())
-            .arg("--version")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout).trim(),
-            format!("{name} {}", env!("CARGO_PKG_VERSION"))
-        );
-    }
+    assert_eq!(fleet.json(&["status"], 0)["data"]["summary"]["online"], 1);
+    register(&gui);
     let open = || {
         let output = fleet
             .cli(&["gui", "--json"])
-            .env("FLEETOP_TEST_FULL", "1")
+            .env("FLEETOP_TEST_GUI", "1")
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -86,10 +94,35 @@ fn bundled_desktop_and_terminal_share_monitoring() {
     let pid = fleet.json(&["daemon", "status"], 0)["data"]["pid"]
         .as_u64()
         .unwrap();
-    assert_eq!(fleet.json(&["status"], 0)["data"]["summary"]["online"], 1);
+    let moved = stage.path().join("moved");
+    fs::create_dir(&moved).unwrap();
+    #[cfg(target_os = "macos")]
+    let moved = {
+        fs::rename(stage.path().join("Fleetop.app"), moved.join("Fleetop.app")).unwrap();
+        moved.join("Fleetop.app/Contents/MacOS/fleetop-gui")
+    };
+    #[cfg(not(target_os = "macos"))]
+    let moved = {
+        let path = moved.join(gui.file_name().unwrap());
+        fs::rename(&gui, &path).unwrap();
+        path
+    };
+    register(&moved);
     open();
     assert_eq!(fleet.json(&["daemon", "status"], 0)["data"]["pid"], pid);
     assert_eq!(fleet.sessions("train"), 1);
+    fs::remove_file(&moved).unwrap();
+    let missing = || {
+        let output = fleet
+            .cli(&["gui"])
+            .env("FLEETOP_TEST_GUI", "1")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains("not installed"));
+    };
+    missing();
+    fs::write(&moved, "unrelated file").unwrap();
+    missing();
 }
 
 #[test]
@@ -98,6 +131,13 @@ fn standalone_cli_monitors_without_a_display_or_desktop() {
     let bin = tempfile::tempdir_in(fleet.0.path()).unwrap();
     fleet.1 = install(bin.path());
     fleet.configure("Host train eval", "{}");
+    assert!(
+        fleet
+            .cli(&["--register-install"])
+            .status()
+            .unwrap()
+            .success()
+    );
     fleet.sample("train", 1024);
     fleet.frame("eval", "failure:Permission denied (publickey).");
     let help = fleet.cli(&[]).output().unwrap();

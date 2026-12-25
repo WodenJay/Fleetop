@@ -110,9 +110,44 @@ pub fn failure_message(error: anyhow::Error, fallback: &'static str) -> String {
         .into()
 }
 
+pub(super) fn alignment<'a>(
+    running: &str,
+    installed: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<String>> {
+    let running = Version::parse(running)?;
+    let mut newest = running.clone();
+    let mut mixed = false;
+    for version in installed {
+        let version = Version::parse(version)?;
+        ensure!(
+            version.pre.is_empty() && version.build.is_empty(),
+            "Not a stable release"
+        );
+        mixed |= version != running;
+        newest = newest.max(version);
+    }
+    Ok(mixed.then(|| format!("v{newest}")))
+}
+
+pub(super) fn alignment_tag() -> Result<Option<String>> {
+    let installed = super::super::installation::Installed::all()?;
+    alignment(
+        VERSION,
+        installed.iter().map(|client| client.version.as_str()),
+    )
+}
+
 pub fn check() -> Result<Option<Release>> {
     if super::super::home().is_some() {
         return Ok(None);
+    }
+    if DISTRIBUTION && let Some(tag_name) = alignment_tag()? {
+        return Ok(Some(Release {
+            tag_name,
+            body: None,
+            draft: false,
+            prerelease: false,
+        }));
     }
     let release = latest()?;
     // An unwritable cache must not disable checks.
@@ -139,7 +174,9 @@ pub(super) fn record_attempt(tag: &str) -> Result<()> {
 
 pub(super) fn filename(tag: &str, full: bool) -> String {
     let name = if full { "fleetop" } else { "fleetop-cli" };
-    let ext = if !full && cfg!(unix) {
+    let ext = if full && cfg!(windows) {
+        "exe"
+    } else if !full && cfg!(unix) {
         "tar.gz"
     } else if cfg!(target_os = "linux") {
         "AppImage"
@@ -172,16 +209,14 @@ pub struct Verified {
     pub file: fs::File,
 }
 
-pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verified> {
+pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Vec<Verified>> {
     if !DISTRIBUTION {
         return Err(anyhow::anyhow!("Cargo installation"))
             .context(Advice("Use Cargo to update this installation."));
     }
     ensure!(super::super::home().is_none(), "Isolated session");
-    let gui = super::super::gui_executable()?;
-    let full = gui.try_exists()?;
-    ensure!(!full || gui.is_file(), "Invalid GUI installation");
-    let name = filename(tag, full);
+    let installed = super::super::installation::Installed::all()?;
+    ensure!(!installed.is_empty(), "No registered installations");
     let client = client(600)?;
     let get = |file: &str| {
         client
@@ -193,18 +228,34 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Verifi
     let mut sig = Vec::new();
     get("SHA256SUMS")?.take(16384).read_to_end(&mut sums)?;
     get("SHA256SUMS.sig")?.take(65).read_to_end(&mut sig)?;
-    verify(
-        include_bytes!("public.key"),
-        &sums,
-        &sig,
-        name,
-        |name| {
-            let response = get(name)?;
-            let total = response.content_length();
-            Ok((response, total))
-        },
-        progress,
-    )
+    let mut previous = 0;
+    let count = installed.len();
+    installed
+        .into_iter()
+        .enumerate()
+        .map(|(i, client)| {
+            let name = filename(tag, client.component == super::super::Component::Gui);
+            let package = verify(
+                include_bytes!("public.key"),
+                &sums,
+                &sig,
+                name,
+                |name| {
+                    let response = get(name)?;
+                    let total = response.content_length();
+                    Ok((response, total))
+                },
+                |bytes, total| {
+                    progress(
+                        previous + bytes,
+                        total.filter(|_| i + 1 == count).map(|n| previous + n),
+                    )
+                },
+            )?;
+            previous += package.file.metadata()?.len();
+            Ok(package)
+        })
+        .collect()
 }
 
 fn verify<R: Read>(
@@ -383,6 +434,11 @@ mod tests {
                 std::env::consts::OS,
                 std::env::consts::ARCH
             )
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            filename("v1.2.3", true),
+            "fleetop-v1.2.3-windows-x86_64.exe"
         );
         assert_ne!(filename("v1.2.3", true), filename("v1.2.3", false));
     }

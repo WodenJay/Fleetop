@@ -8,6 +8,8 @@ mod local;
 mod local;
 
 mod alerts;
+mod installation;
+pub use installation::Component;
 mod autostart;
 pub mod shortcut;
 mod tray;
@@ -42,6 +44,17 @@ const ENTRY: &str = "--fleetop-resident";
 const LAUNCH_GENERATION: &str = "FLEETOP_LAUNCH_GENERATION";
 
 fn gui_executable() -> io::Result<PathBuf> {
+    if (update::DISTRIBUTION || home().is_some())
+        && let Some(gui) = Component::Gui.installed()?
+    {
+        return Ok(gui.path);
+    }
+    if update::DISTRIBUTION && home().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Fleetop desktop is not installed. Install the desktop client to open a window.",
+        ));
+    }
     let name = format!("fleetop-gui{}", env::consts::EXE_SUFFIX);
     Ok(env::current_exe()?.with_file_name(name))
 }
@@ -53,6 +66,19 @@ fn launch_command(exe: PathBuf) -> io::Result<process::Command> {
     if let Some(image) = appimage(&exe)? {
         let mut command = process::Command::new(image);
         command.arg("--appimage-extract-and-run");
+        return Ok(command);
+    }
+    #[cfg(target_os = "linux")]
+    if Component::Gui
+        .installed()?
+        .is_some_and(|gui| gui.path == exe)
+    {
+        let mut command = process::Command::new(exe);
+        command
+            .env_remove("APPDIR")
+            .env_remove("APPIMAGE")
+            .env_remove("ARGV0")
+            .arg("--appimage-extract-and-run");
         return Ok(command);
     }
     Ok(process::Command::new(exe))
@@ -677,7 +703,7 @@ impl Subscription<'_> {
     }
 }
 
-pub fn entry() {
+pub fn entry(component: Component) {
     if env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--fleetop-install")
@@ -696,6 +722,26 @@ pub fn entry() {
         // earlier lets its caller reconnect to this run's dying listener.
         let result = serve();
         process::exit(if result.is_ok() { 0 } else { 1 });
+    }
+    let arg = env::args_os().nth(1);
+    let register = arg.as_deref().is_some_and(|s| s == "--register-install");
+    if register
+        || (update::DISTRIBUTION
+            && home().is_none()
+            && !matches!(
+                arg.as_deref().and_then(|s| s.to_str()),
+                Some("--version" | "-V" | "--help" | "-h")
+            ))
+    {
+        if let Err(error) = component.register() {
+            eprintln!("Cannot register Fleetop: {error}");
+            if register {
+                process::exit(1);
+            }
+        }
+        if register {
+            process::exit(0);
+        }
     }
 }
 

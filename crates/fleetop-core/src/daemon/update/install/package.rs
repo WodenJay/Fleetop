@@ -1,50 +1,41 @@
 use super::*;
 
-impl Installation {
-    pub(super) fn package(full: bool) -> Self {
-        #[cfg(windows)]
-        return Self::Windows { full };
-        #[cfg(unix)]
-        if full {
-            Self::Desktop(
-                if cfg!(target_os = "macos") {
-                    "Fleetop.app"
-                } else {
-                    "Fleetop.AppImage"
-                }
-                .into(),
-            )
-        } else {
-            Self::Cli
+impl Installed {
+    pub(super) fn destination(&self) -> Result<&Path> {
+        #[cfg(target_os = "macos")]
+        if self.component == Component::Gui {
+            let bundle = self.path.ancestors().nth(3).context("Not an app bundle")?;
+            ensure!(
+                bundle.extension().is_some_and(|e| e == "app")
+                    && self.path == bundle.join("Contents/MacOS/fleetop-gui"),
+                "Not an app bundle"
+            );
+            return Ok(bundle);
         }
+        Ok(&self.path)
     }
 
-    #[cfg(windows)]
-    pub(super) fn stage(&self, file: fs::File, work: &Path) -> Result<()> {
-        let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))?;
-        for name in self.names() {
-            std::io::copy(
-                &mut zip.by_name(name)?,
-                &mut fs::File::create_new(work.join(name))?,
-            )?;
-        }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    pub(super) fn name(&self) -> &Path {
-        match self {
-            Self::Cli => Path::new("fleetop"),
-            Self::Desktop(name) => name,
-        }
-    }
-
-    #[cfg(unix)]
     pub(super) fn stage(&self, mut file: fs::File, work: &Path) -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        let path = work.join(self.name());
-        match self {
-            Self::Cli => {
+        let path = work.join(
+            self.destination()?
+                .file_name()
+                .context("Missing filename")?,
+        );
+        match self.component {
+            #[cfg(windows)]
+            Component::Cli => {
+                let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file))?;
+                std::io::copy(
+                    &mut zip.by_name("fleetop.exe")?,
+                    &mut fs::File::create_new(&path)?,
+                )?;
+            }
+            #[cfg(unix)]
+            Component::Cli => {
+                ensure!(
+                    path.file_name().is_some_and(|name| name == "fleetop"),
+                    "Invalid CLI path"
+                );
                 ensure!(
                     Command::new("/usr/bin/tar")
                         .args(["-xzf", "-", "fleetop"])
@@ -54,15 +45,13 @@ impl Installation {
                         .success(),
                     "Invalid CLI archive"
                 );
-                fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
             }
-            #[cfg(target_os = "linux")]
-            Self::Desktop(_) => {
+            #[cfg(not(target_os = "macos"))]
+            Component::Gui => {
                 std::io::copy(&mut file, &mut fs::File::create_new(&path)?)?;
-                fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
             }
             #[cfg(target_os = "macos")]
-            Self::Desktop(_) => {
+            Component::Gui => {
                 let zip = work.join("update.zip");
                 std::io::copy(&mut file, &mut fs::File::create_new(&zip)?)?;
                 ensure!(
@@ -80,20 +69,20 @@ impl Installation {
                 }
             }
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        }
         Ok(())
     }
 
-    pub(super) fn resident(&self, bin: &Path) -> PathBuf {
-        match self {
-            #[cfg(windows)]
-            Self::Windows { .. } => bin.join("fleetop.exe"),
-            #[cfg(unix)]
-            Self::Cli => bin.join("fleetop"),
-            #[cfg(target_os = "macos")]
-            Self::Desktop(name) => bin.join(name).join("Contents/MacOS/fleetop"),
-            #[cfg(target_os = "linux")]
-            Self::Desktop(name) => bin.join(name),
-        }
+    pub(super) fn resident(&self, bin: &Path) -> Result<PathBuf> {
+        let destination = self.destination()?;
+        Ok(bin.join(
+            self.path
+                .strip_prefix(destination.parent().context("Missing directory")?)?,
+        ))
     }
 
     pub(super) fn command(&self, path: &Path) -> Command {
@@ -104,7 +93,7 @@ impl Installation {
             cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         }
         #[cfg(target_os = "linux")]
-        if matches!(self, Self::Desktop(_)) {
+        if self.component == Component::Gui {
             cmd.env_remove("APPDIR")
                 .env_remove("APPIMAGE")
                 .env_remove("ARGV0")
@@ -145,24 +134,14 @@ impl Installation {
             );
             Ok(())
         };
-        let cli = self.resident(bin);
-        #[cfg(target_os = "linux")]
-        if matches!(self, Self::Desktop(_)) {
-            let temp = tempfile::tempdir_in(bin)?;
-            let link = temp.path().join("fleetop");
-            std::os::unix::fs::symlink(&cli, &link)?;
-            check(&link, "fleetop")?;
-            return check(&cli, "fleetop-gui");
-        }
-        check(&cli, "fleetop")?;
-        #[cfg(windows)]
-        if matches!(self, Self::Windows { full: true }) {
-            check(&bin.join("fleetop-gui.exe"), "fleetop-gui")?;
+        let exe = self.resident(bin)?;
+        if self.component == Component::Cli {
+            return check(&exe, "fleetop");
         }
         #[cfg(target_os = "macos")]
-        if let Self::Desktop(name) = self {
-            let app = bin.join(name);
-            for path in [&app, &cli] {
+        {
+            let app = bin.join(self.destination()?.file_name().context("Missing bundle")?);
+            for path in [&app, &exe] {
                 ensure!(
                     Command::new("/usr/bin/codesign")
                         .args(["--verify", "--strict"])
@@ -186,8 +165,7 @@ impl Installation {
                     "Invalid bundle identity"
                 );
             }
-            check(&cli.with_file_name("fleetop-gui"), "fleetop-gui")?;
         }
-        Ok(())
+        check(&exe, "fleetop-gui")
     }
 }

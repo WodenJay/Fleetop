@@ -40,6 +40,13 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
+      - name: Test the Windows CLI installer
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./scripts/test-install.ps1
+      - name: Test the Unix CLI installer
+        if: runner.os != 'Windows'
+        run: sh scripts/test-install.sh
       - name: Build the standalone terminal client
         shell: bash
         run: |
@@ -54,12 +61,8 @@ jobs:
           target=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')-$(uname -m)
           if [[ $target == macos-arm64 ]]; then target=macos-aarch64; fi
           archive=$(bash packaging/cli.sh "$tag" "$target" target/cli/bin)
-          mkdir -p target/full
-          cp target/{gui,cli}/bin/fleetop* target/full/
-          bash packaging/package.sh "$tag" "$target" target/full
-          ext=zip
-          if [[ $target == linux-* ]]; then ext=AppImage; fi
-          export FLEETOP_TEST_FULL="$GITHUB_WORKSPACE/dist/fleetop-$tag-$target.$ext"
+          gui=$(bash packaging/package.sh "$tag" "$target" target/gui/bin)
+          export FLEETOP_TEST_GUI="$GITHUB_WORKSPACE/$gui"
           export FLEETOP_TEST_CLI="$GITHUB_WORKSPACE/$archive"
           cargo test --locked -p fleetop-cli --test package
           cargo test --locked -p fleetop-core --lib daemon::update::install
