@@ -21,6 +21,7 @@ pub struct Fleetop {
     pub sessions: Sessions,
     pub search: Entity<InputState>,
     pub(crate) dialog: std::rc::Weak<crate::ui::DialogDraft<Entity<InputState>>>,
+    pub(crate) suspended_dialog: Option<crate::ui::DialogDraft>,
     pub filters: crate::ui::FilterPanel,
     pub updates: Entity<crate::ui::updates::Updates>,
     pub settings: Option<SettingsPanel>,
@@ -80,6 +81,7 @@ impl Fleetop {
             updates,
             settings: None,
             dialog: Default::default(),
+            suspended_dialog: None,
             search,
             filters: crate::ui::FilterPanel::new(
                 session.filters_open,
@@ -144,6 +146,9 @@ impl Fleetop {
 
     /// Recording releases the old combo so it can be pressed again.
     pub fn sync_hotkey(&mut self) {
+        if self.layout.incompatible.is_some() {
+            return;
+        }
         let recording = self.settings.as_ref().is_some_and(SettingsPanel::recording);
         self.hotkey
             .sync(self.layout.window_hotkey.as_deref(), recording);

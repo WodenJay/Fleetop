@@ -107,6 +107,8 @@ pub struct Layout {
     #[serde(skip)]
     pub stopping: bool,
     #[serde(skip)]
+    pub incompatible: Option<String>,
+    #[serde(skip)]
     pub error: Option<String>,
     #[serde(skip)]
     pub pending_note: Option<Draft>,
@@ -218,6 +220,9 @@ impl Layout {
     }
 
     fn persist(&mut self, shared: bool) {
+        if self.incompatible.is_some() {
+            return;
+        }
         if !self.remote {
             let Some(mut file) = self.file.take() else {
                 return;
@@ -295,6 +300,10 @@ impl Layout {
             original,
         } = &draft;
         if !self.note_changed(alias, text) {
+            return;
+        }
+        if self.incompatible.is_some() {
+            self.pending_note = Some(draft);
             return;
         }
         if self.stopping {
@@ -425,6 +434,27 @@ args 42 1 {args}
         assert!(!saved.matches(job));
         layout.set_ignored("lab", &rule, false);
         assert!(layout.ignored("lab").is_empty());
+    }
+
+    #[test]
+    fn incompatible_daemon_keeps_edits_local_until_desktop_reopens() {
+        let dir = crate::support::Home::new();
+        let path = dir.path().join("layout.json");
+        let mut layout = Layout::open(Some(path.clone()));
+        layout.incompatible = Some("2.0".into());
+        layout.commit_note(
+            Draft {
+                alias: "train".into(),
+                text: "mine".into(),
+                original: None,
+            },
+            2,
+        );
+        layout.protect_draft().unwrap();
+        layout.save();
+        assert!(!path.exists());
+        let restored = Layout::open(Some(path));
+        assert_eq!(restored.pending_note.unwrap().text, "mine");
     }
 
     #[test]

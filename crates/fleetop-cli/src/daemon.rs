@@ -105,11 +105,20 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         println!("{help}");
         return ExitCode::SUCCESS;
     }
-    let result = match command {
-        "daemon start" => Client::start().map(Some),
-        "daemon restart" => Client::restart().map(Some),
-        "daemon stop" => Client::stop().map(|()| None),
-        _ => Client::connect(),
+    let result = if command == "daemon start" {
+        Client::start().map(Some)
+    } else {
+        Client::connect()
+    };
+    // Never replay a restart that may already have stopped the old daemon.
+    let result = match result {
+        Err(ref e) if let Some(code) = options.mismatch(command, e) => return code,
+        Ok(client) if command == "daemon restart" => {
+            drop(client);
+            Client::restart().map(Some)
+        }
+        Ok(Some(client)) if command == "daemon stop" => client.shutdown().map(|()| None),
+        result => result,
     };
     let mut connection = None;
     let info = match result.and_then(|client| {

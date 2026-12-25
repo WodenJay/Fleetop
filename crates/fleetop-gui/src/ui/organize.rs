@@ -15,7 +15,7 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum DialogDraft<T = String> {
     Alert(AlertTarget, [T; 4]),
     Prompt(Prompt, T),

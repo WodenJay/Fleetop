@@ -111,6 +111,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         }
     }
     let value = values.get(1);
+    let json = options.json;
     let failure = |e: io::Error| {
         let invalid = e.kind() == io::ErrorKind::InvalidInput;
         let alias = if action == "add" && values.len() == 2 {
@@ -120,7 +121,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         };
         output::failure(
             command,
-            options.json,
+            json,
             if invalid { 2 } else { 1 },
             &[Error {
                 code: match (invalid, action) {
@@ -138,6 +139,12 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         ("add", _) => {
             let (aliases, settings) = match Client::inventory() {
                 Ok(current) => current,
+                Err(ref e)
+                    if errors.is_empty()
+                        && let Some(code) = options.mismatch(command, e) =>
+                {
+                    return code;
+                }
                 Err(e) => return failure(e),
             };
             if scope.groups.len() > 1 || (!scope.groups.is_empty() && value.is_some()) {
@@ -166,6 +173,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                 }
             }
         }
+        _ if let Some(code) = options.preflight(command, &errors) => return code,
         _ => (),
     }
     if !errors.is_empty() {
@@ -180,9 +188,14 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             } else {
                 AlertTarget::AllVisible
             };
-            let alert = match Client::start().and_then(|mut client| {
-                client.add_alert(target, fleetop_core::daemon::Condition::from_filter(filter))
-            }) {
+            let mut client = match Client::start() {
+                Ok(client) => client,
+                Err(ref e) if let Some(code) = options.mismatch(command, e) => return code,
+                Err(e) => return failure(e),
+            };
+            let alert = match client
+                .add_alert(target, fleetop_core::daemon::Condition::from_filter(filter))
+            {
                 Ok(Some(alert)) => alert,
                 Ok(None) => return failure(io::Error::other("Missing alert record.")),
                 Err(e) => return failure(e),

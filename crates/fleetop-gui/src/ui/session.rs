@@ -90,7 +90,9 @@ impl Fleetop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<bool> {
-        let dialog = if window.has_active_dialog(cx) {
+        let dialog = if self.layout.incompatible.is_some() {
+            self.suspended_dialog.clone()
+        } else if window.has_active_dialog(cx) {
             let Some(draft) = self.dialog_draft(cx) else {
                 return Ok(false);
             };
@@ -99,9 +101,11 @@ impl Fleetop {
             None
         };
         self.layout.protect_draft()?;
-        self.save_window_size(window);
-        if let Some(error) = &self.layout.error {
-            anyhow::bail!("{error}");
+        if self.layout.incompatible.is_none() {
+            self.save_window_size(window);
+            if let Some(error) = &self.layout.error {
+                anyhow::bail!("{error}");
+            }
         }
         Session {
             placement: Placement::capture(window, cx),

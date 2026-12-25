@@ -84,6 +84,12 @@ impl Fleetop {
             while let Ok(result) = rx.recv().await {
                 if this
                     .update(cx, |app, cx| {
+                        if let Err(error) = &result
+                            && let Some(version) = fleetop_core::daemon::incompatible(error)
+                        {
+                            app.require_update(version, cx);
+                            return;
+                        }
                         match result {
                             Ok(frame) => {
                                 if app.sessions.run_id != Some(frame.run_id) {

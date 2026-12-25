@@ -81,6 +81,9 @@ pub fn run(
         );
         return ExitCode::SUCCESS;
     }
+    if let Some(code) = options.preflight(command, &errors) {
+        return code;
+    }
     let result = if ignore {
         Client::ignore(alias.clone(), pid.unwrap())
     } else {

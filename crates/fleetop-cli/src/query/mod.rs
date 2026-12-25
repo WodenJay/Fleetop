@@ -160,6 +160,7 @@ pub fn run(
     };
     match result {
         Ok(code) => code,
+        Err(ref e) if let Some(code) = options.mismatch(command, e) => code,
         Err(e) => output::failure(
             command,
             options.json,

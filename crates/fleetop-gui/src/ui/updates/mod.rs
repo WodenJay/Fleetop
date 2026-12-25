@@ -1,7 +1,9 @@
+mod required;
+
 use super::dp;
 use crate::update;
 use fleetop_core::daemon::{
-    Client,
+    Client, Component,
     update::{Action, Phase, Status},
 };
 use gpui_kit::{
@@ -18,35 +20,80 @@ pub struct Updates {
     requests: async_channel::Sender<Action>,
     status: Status,
     rolled_back: bool,
+    recovery: Recovery,
 }
 
-fn request(action: Action) -> Status {
+enum Recovery {
+    Prompt,
+    Updating,
+    Failed(String),
+}
+
+impl Recovery {
+    fn observe(&mut self, action: Action, status: &Status) {
+        if action == Action::Stage || matches!(self, Self::Updating) {
+            *self = match recovery_error(status) {
+                Some(error) => Self::Failed(error.to_owned()),
+                None => Self::Updating,
+            };
+        }
+    }
+}
+
+fn recovery_error(status: &Status) -> Option<&str> {
+    if status.busy() || status.restart_desktop {
+        return None;
+    }
+    Some(
+        status
+            .error
+            .as_deref()
+            .unwrap_or("No compatible desktop update is available yet. Try again later."),
+    )
+}
+
+fn request(action: Action, held: Option<Client>) -> (Status, Option<Client>) {
     #[cfg(debug_assertions)]
     if crate::UI_SMOKE
         .get()
         .is_some_and(|root| root.join("update.ready").is_file())
     {
-        return Status {
-            phase: Phase::Staged,
-            requested: true,
-            restart_desktop: true,
-            ..Default::default()
-        };
+        return (
+            Status {
+                phase: Phase::Staged,
+                requested: true,
+                restart_desktop: true,
+                ..Default::default()
+            },
+            None,
+        );
     }
-    Client::connect()
-        .and_then(|client| client.ok_or(std::io::ErrorKind::NotConnected.into()))
-        .and_then(|mut client| client.update(action))
-        .unwrap_or_else(|_| Status {
+    // An incompatible desktop has no dashboard connection to delay installation.
+    // Keep Stage open until the session is durable and Reopen has been acknowledged.
+    let staging = held.is_some() || action == Action::Stage;
+    let mut client = held.or_else(|| Client::connect_for_update().ok().flatten());
+    let status = client
+        .as_mut()
+        .and_then(|client| client.update(Component::Gui, action).ok())
+        .unwrap_or_else(|| Status {
             phase: Phase::Failed,
             error: Some("Could not reach Fleetop. Try again.".into()),
             ..Default::default()
-        })
+        });
+    if !staging || !(status.busy() || status.restart_desktop) {
+        client = None;
+    }
+    (status, client)
 }
 
 impl crate::app::Fleetop {
     pub(crate) fn update_changed(&mut self, updates: Entity<Updates>, cx: &mut Context<Self>) {
         cx.notify();
-        if !updates.read(cx).status.restart_desktop || self.peek.showing() {
+        let state = updates.read(cx);
+        if !state.status.restart_desktop
+            || self.peek.showing()
+            || (self.layout.incompatible.is_some() && matches!(state.recovery, Recovery::Failed(_)))
+        {
             return;
         }
         if !self.main.open(cx) {
@@ -63,12 +110,12 @@ impl crate::app::Fleetop {
                     let message = match app.save_for_update(window, cx) {
                         Ok(true) => {
                             // Only a desktop with a durable session should come back.
-                            if request(Action::Reopen).restart_desktop {
+                            if request(Action::Reopen, None).0.restart_desktop {
                                 cx.quit();
-                            } else {
-                                super::session::Session::clear();
+                                return;
                             }
-                            return;
+                            super::session::Session::clear();
+                            "Could not schedule the restart. Check that Fleetop is running and retry."
                         }
                         Ok(false) => "Update paused. Finish or cancel the open dialog to continue.",
                         Err(error) => {
@@ -76,7 +123,12 @@ impl crate::app::Fleetop {
                             "Update paused. Fleetop could not save your work. Check disk space and write access."
                         }
                     };
-                    updates.update(cx, |state, _| state.status.error = Some(message.into()));
+                    updates.update(cx, |state, _| {
+                        state.status.error = Some(message.into());
+                        if app.layout.incompatible.is_some() {
+                            state.recovery = Recovery::Failed(message.into());
+                        }
+                    });
                     cx.notify();
                 });
             });
@@ -92,8 +144,12 @@ impl Updates {
                 return;
             }
             let mut action = Action::Status;
+            let mut held = None;
             loop {
-                let status = cx.background_spawn(async move { request(action) }).await;
+                let (status, client) = cx
+                    .background_spawn(async move { request(action, held) })
+                    .await;
+                held = client;
                 let delay = if status.busy() {
                     Duration::from_millis(250)
                 } else if status.restart_desktop {
@@ -103,7 +159,11 @@ impl Updates {
                 };
                 if this
                     .update(cx, |state, cx| {
-                        if state.status != status || status.restart_desktop {
+                        state.recovery.observe(action, &status);
+                        if state.status != status
+                            || status.restart_desktop
+                            || action == Action::Stage
+                        {
                             state.status = status;
                             cx.notify();
                         }
@@ -128,6 +188,7 @@ impl Updates {
             requests,
             status: Status::default(),
             rolled_back,
+            recovery: Recovery::Prompt,
         }
     }
 
@@ -139,6 +200,14 @@ impl Updates {
 
     pub fn available(&self) -> bool {
         self.status.version.is_some()
+    }
+}
+
+fn download_progress(status: &Status) -> String {
+    let bytes = status.received;
+    match status.total {
+        Some(size) if size > 0 => format!("Downloading… {}%", bytes.saturating_mul(100) / size),
+        _ => format!("Downloading… {} KiB", bytes / 1024),
     }
 }
 
@@ -167,14 +236,7 @@ impl Render for Updates {
         match self.status.phase {
             Phase::Checking => lines.push("Checking for updates…".into()),
             Phase::Downloading => {
-                let bytes = self.status.received;
-                lines.push(
-                    match self.status.total {
-                        Some(size) if size > 0 => format!("Downloading… {}%", bytes * 100 / size),
-                        _ => format!("Downloading… {} KiB", bytes / 1024),
-                    }
-                    .into(),
-                );
+                lines.push(download_progress(&self.status).into());
             }
             Phase::Staged if self.status.restart_desktop => {
                 if self.status.error.is_none() {
@@ -260,5 +322,47 @@ impl Render for Updates {
                         .child(notes),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, Phase, Recovery, Status, recovery_error};
+
+    #[test]
+    fn only_an_explicit_update_takes_over_the_prompt_and_retry_clears_failure() {
+        let mut recovery = Recovery::Prompt;
+        let busy = Status {
+            phase: Phase::Checking,
+            ..Default::default()
+        };
+        recovery.observe(Action::Status, &busy);
+        assert!(matches!(recovery, Recovery::Prompt));
+        recovery.observe(Action::Stage, &busy);
+        assert!(matches!(recovery, Recovery::Updating));
+        recovery.observe(
+            Action::Status,
+            &Status {
+                phase: Phase::Failed,
+                error: Some("No space".into()),
+                ..Default::default()
+            },
+        );
+        recovery.observe(Action::Status, &Status::default());
+        assert!(matches!(&recovery, Recovery::Failed(message) if message == "No space"));
+        recovery.observe(Action::Stage, &busy);
+        assert!(matches!(recovery, Recovery::Updating));
+    }
+
+    #[test]
+    fn staging_without_a_compatible_release_offers_retry() {
+        let status = Status {
+            phase: Phase::Current,
+            ..Default::default()
+        };
+        assert_eq!(
+            recovery_error(&status),
+            Some("No compatible desktop update is available yet. Try again later.")
+        );
     }
 }

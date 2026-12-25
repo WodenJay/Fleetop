@@ -18,7 +18,7 @@ pub(super) type Stream = File;
 
 pub(super) fn launch(generation: u128) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    let exe: Vec<_> = std::env::current_exe()?
+    let exe: Vec<_> = super::installation::Installed::resident_executable()?
         .as_os_str()
         .encode_wide()
         .chain([0])

@@ -83,6 +83,9 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         errors.push(Error::input("Missing SSH alias."));
         return output::failure(command, options.json, 2, &errors);
     };
+    if let Some(code) = options.preflight(command, &errors) {
+        return code;
+    }
     let failure = |e: io::Error| {
         let invalid = e.kind() == io::ErrorKind::InvalidInput;
         output::failure(

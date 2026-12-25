@@ -60,7 +60,7 @@ impl Component {
         Ok(Some(installed))
     }
 
-    pub(super) fn register(self, align: bool) -> io::Result<()> {
+    pub(super) fn register(self) -> io::Result<()> {
         let path = env::current_exe()?;
         #[cfg(target_os = "linux")]
         let path = super::appimage(&path)?.unwrap_or(path);
@@ -72,19 +72,50 @@ impl Component {
         if self.installed()?.as_ref() != Some(&current) {
             current.save()?;
         }
-        if align && super::update::DISTRIBUTION && home().is_none() {
-            super::update::align_installation()?;
+        // External installers replace only their own executable. Move an
+        // already-running resident forward, but never start idle monitoring.
+        if super::update::DISTRIBUTION
+            && home().is_none()
+            && let Some(mut client) = super::Client::connect_for_update()?
+            && semver::Version::parse(&client.info()?.version)
+                .is_ok_and(|running| running < semver::Version::parse(crate::VERSION).unwrap())
+        {
+            client.finish(super::Request::Restart)?;
+            super::Client::start_for_update()?;
         }
         Ok(())
     }
 }
 
 impl Installed {
-    pub(super) fn all() -> io::Result<Vec<Self>> {
-        [Component::Cli, Component::Gui]
+    fn newest(clients: impl IntoIterator<Item = Self>) -> Option<Self> {
+        clients
             .into_iter()
-            .filter_map(|component| component.installed().transpose())
-            .collect()
+            .max_by_key(|client| semver::Version::parse(&client.version).ok())
+    }
+
+    pub(super) fn newest_registered() -> io::Result<Option<Self>> {
+        Ok(Self::newest(
+            [Component::Cli.installed()?, Component::Gui.installed()?]
+                .into_iter()
+                .flatten(),
+        ))
+    }
+
+    pub(super) fn resident_executable() -> io::Result<PathBuf> {
+        Self::newer_resident()?.map_or_else(env::current_exe, Ok)
+    }
+
+    pub(super) fn newer_resident() -> io::Result<Option<PathBuf>> {
+        if super::update::DISTRIBUTION
+            && home().is_none()
+            && let Some(newest) = Self::newest_registered()?
+            && semver::Version::parse(&newest.version).ok()
+                > semver::Version::parse(crate::VERSION).ok()
+        {
+            return Ok(Some(newest.path));
+        }
+        Ok(None)
     }
 
     pub(super) fn save(&self) -> io::Result<()> {
@@ -103,5 +134,29 @@ impl Installed {
         )?;
         file.persist(record)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn either_client_can_host_the_newest_resident() {
+        for (cli, gui, expected) in [
+            ("1.2.0", "1.10.0", Component::Gui),
+            ("2.0.0", "1.10.0", Component::Cli),
+        ] {
+            let client = |component, version: &str| Installed {
+                component,
+                path: PathBuf::new(),
+                version: version.into(),
+            };
+            let installations = [client(Component::Cli, cli), client(Component::Gui, gui)];
+            assert_eq!(
+                Installed::newest(installations).unwrap().component,
+                expected
+            );
+        }
     }
 }

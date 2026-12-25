@@ -114,10 +114,10 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
                 crate::VERSION
             };
             let mut command = helper::command(
-                &[Staged {
+                &Staged {
                     client: set.clone(),
                     work: work.path().to_owned(),
-                }],
+                },
                 version,
                 desktop && reject,
             )?;
@@ -149,7 +149,7 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
                 set.verify(bin, crate::VERSION, true)?;
             }
             if reject {
-                let status = connect()?.update(super::super::Action::Status)?;
+                let status = connect()?.update(set.component, super::super::Action::Status)?;
                 assert!(status.error.unwrap().contains("restored"));
             }
             fleet.sample(alias, 1024);
@@ -168,7 +168,7 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
 }
 
 #[test]
-fn joint_update_relaunches_only_after_both_packages_are_ready() -> Result<()> {
+fn updating_the_desktop_leaves_a_running_cli_watch_installed_and_connected() -> Result<()> {
     let (Some(cli), Some(gui)) = (
         std::env::var_os("FLEETOP_TEST_CLI"),
         std::env::var_os("FLEETOP_TEST_GUI"),
@@ -180,16 +180,18 @@ fn joint_update_relaunches_only_after_both_packages_are_ready() -> Result<()> {
     fleet.configure("", "{}");
     let root = home.join("test-install");
     let mut clients = Vec::new();
-    let mut packages = Vec::new();
+    let mut package = None;
     for (dir, archive, desktop) in [("terminal", cli, false), ("my desktop", gui, true)] {
         let bin = root.join(dir);
         fs::create_dir_all(&bin)?;
         let client = installed(&bin, desktop);
         client.stage(fs::File::open(&archive)?, &bin)?;
-        packages.push(super::super::release::signed_fixture(
-            Path::new(&archive),
-            client.component,
-        )?);
+        if desktop {
+            package = Some(super::super::release::signed_fixture(
+                Path::new(&archive),
+                client.component,
+            )?);
+        }
         clients.push(client);
     }
     let mut resident = Owned(
@@ -231,8 +233,13 @@ fn joint_update_relaunches_only_after_both_packages_are_ready() -> Result<()> {
             .spawn()?,
     );
     wait(|| size() > 0).context("watch did not start")?;
-    let (work, mut command) =
-        prepare(clients, packages, &format!("v{}", crate::VERSION), true)?.unwrap();
+    let cli_modified = clients[0].path.metadata()?.modified()?;
+    let (work, mut command) = prepare(
+        clients.pop().unwrap(),
+        package.unwrap(),
+        &format!("v{}", crate::VERSION),
+        true,
+    )?;
     let mut helper = Owned(
         command
             .env("FLEETOP_HOME", home)
@@ -250,7 +257,8 @@ fn joint_update_relaunches_only_after_both_packages_are_ready() -> Result<()> {
         home.join("update-history").is_file(),
         "installer did not await the restored window"
     );
-    assert!(work.iter().all(|dir| !dir.path().exists()));
+    assert!(!work.path().exists());
+    assert_eq!(clients[0].path.metadata()?.modified()?, cli_modified);
     assert_eq!(connect()?.info()?.version, crate::VERSION);
     connect()?.shutdown()?;
     Ok(())
@@ -290,16 +298,6 @@ fn version_only_gui_cannot_acknowledge_startup() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn adding_a_desktop_after_staging_requires_a_fresh_download() -> Result<()> {
-    let fleet = Fleet::new();
-    let cli = installed(fleet.0.path(), false);
-    let gui = installed(fleet.0.path(), true);
-    let package = super::super::release::fixture("v99.0.0", false, false, &|_, _| {})?;
-    assert!(prepare(vec![cli, gui], vec![package], "v99.0.0", false)?.is_none());
-    Ok(())
-}
-
 #[cfg(windows)]
 #[test]
 fn replacing_the_cli_keeps_a_running_watch_alive() -> Result<()> {
@@ -320,38 +318,26 @@ fn replacing_the_cli_keeps_a_running_watch_alive() -> Result<()> {
         client: cli.clone(),
         work: work.path().to_owned(),
     };
-    replace(&[target], || Ok(()))?;
+    replace(&target, || Ok(()))?;
     assert_eq!(fs::read(cli.path)?, b"new cli");
     assert!(watch.0.try_wait()?.is_none());
     Ok(())
 }
 
 #[test]
-fn missing_second_component_restores_the_first() -> Result<()> {
+fn failed_startup_restores_the_targeted_client() -> Result<()> {
     let fleet = Fleet::new();
-    // On case-insensitive volumes, the CLI name collides with the Fleetop data directory.
     let terminal = tempfile::tempdir_in(fleet.0.path())?;
     let bin = terminal.path();
-    let desktop = tempfile::tempdir_in(bin)?;
     let cli = installed(bin, false);
-    let gui = installed(desktop.path(), true);
-    let first = tempfile::tempdir_in(bin)?;
-    let second = tempfile::tempdir_in(desktop.path())?;
+    let work = tempfile::tempdir_in(bin)?;
     fs::write(&cli.path, "old cli")?;
-    fs::write(gui.destination()?, "old gui")?;
-    fs::write(cli.resident(first.path())?, "new cli")?;
-    let targets = [
-        Staged {
-            client: cli.clone(),
-            work: first.path().into(),
-        },
-        Staged {
-            client: gui.clone(),
-            work: second.path().into(),
-        },
-    ];
-    assert!(replace(&targets, || panic!("incomplete release launched")).is_err());
+    fs::write(cli.resident(work.path())?, "new cli")?;
+    let staged = Staged {
+        client: cli.clone(),
+        work: work.path().into(),
+    };
+    assert!(replace(&staged, || anyhow::bail!("startup failed")).is_err());
     assert_eq!(fs::read(cli.path)?, b"old cli");
-    assert_eq!(fs::read(gui.destination()?)?, b"old gui");
     Ok(())
 }

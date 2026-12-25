@@ -9,6 +9,7 @@ mod reconnect;
 mod rules;
 mod update;
 
+use fleetop_core::daemon::{Client, incompatible};
 use output::Error;
 use std::process::ExitCode;
 
@@ -18,7 +19,7 @@ Usage: fleetop [OPTIONS] [COMMAND]
 
 Commands:
   gui        Open or activate the Fleetop desktop
-  update     Check for or stage a verified Fleetop update
+  update     Check, install or configure CLI and shared daemon updates
   daemon     Start, restart or check background monitoring
   status     Show live server and accelerator usage
   inspect    Show one server's system, accelerators, jobs and recent trends
@@ -65,9 +66,32 @@ struct Options {
     wide: bool,
     no_color: bool,
     help: bool,
+    activity: Option<Client>,
 }
 
 impl Options {
+    // Keep short commands visible to the installer through their last write,
+    // without starting monitoring for offline commands.
+    fn preflight(&mut self, command: &str, errors: &[Error]) -> Option<ExitCode> {
+        if !errors.is_empty() {
+            return None;
+        }
+        let result = if command == "ignore" {
+            Client::start().map(Some)
+        } else {
+            Client::connect()
+        };
+        match result {
+            Ok(client) => self.activity = client,
+            Err(e) => return self.mismatch(command, &e),
+        }
+        None
+    }
+
+    fn mismatch(&self, command: &str, error: &std::io::Error) -> Option<ExitCode> {
+        incompatible(error).map(|version| update::mismatch(command, self.json, version))
+    }
+
     fn validate_scope(
         &self,
         command: &str,
@@ -76,7 +100,7 @@ impl Options {
         errors: &mut Vec<Error>,
     ) -> Option<ExitCode> {
         if !self.help && (!aliases.is_empty() || !groups.is_empty()) {
-            match fleetop_core::daemon::Client::inventory() {
+            match Client::inventory() {
                 Ok((inventory, settings)) => {
                     hosts::validate_groups(groups, &settings, errors);
                     for alias in aliases {
@@ -95,6 +119,11 @@ impl Options {
                     }
                 }
                 Err(e) => {
+                    if errors.is_empty()
+                        && let Some(code) = self.mismatch(command, &e)
+                    {
+                        return Some(code);
+                    }
                     let code = if errors.is_empty() { 1 } else { 2 };
                     errors.push(Error {
                         code: "settings_read",
@@ -139,20 +168,6 @@ fn main() -> ExitCode {
         }
     }
     let command = command.as_deref().unwrap_or("");
-    // Keep short commands visible to the installer through their last write,
-    // including offline queries. Never start a daemon just to report activity.
-    let owns_connection = matches!(
-        command,
-        "status" | "inspect" | "devices" | "free" | "ps" | "daemon"
-    ) && !options.help
-        && !args
-            .iter()
-            .any(|arg| matches!(arg.as_str(), "-h" | "--help"));
-    let _activity = if owns_connection || std::env::var_os("FLEETOP_UPDATE_PROBE").is_some() {
-        None
-    } else {
-        fleetop_core::daemon::Client::connect().ok().flatten()
-    };
     if version
         && (options.help || options.json || options.wide || options.no_color || !command.is_empty())
     {
@@ -188,6 +203,8 @@ fn main() -> ExitCode {
             println!(
                 "Open or activate the Fleetop desktop.\n\nUsage: fleetop gui [OPTIONS]\n\nRun the desktop app once after downloading or moving it.\n\nOptions:\n  --json      Print results as JSON\n  -h, --help  Show this guide\n\nExamples:\n  fleetop gui"
             );
+        } else if let Some(code) = options.preflight(command, &errors) {
+            return code;
         } else if let Err(error) = fleetop_core::daemon::open_gui() {
             return output::failure(
                 command,

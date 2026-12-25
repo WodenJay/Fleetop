@@ -33,13 +33,17 @@ pub(super) fn wait(mut ready: impl FnMut() -> bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn command(targets: &[Staged], version: &str, reopen: bool) -> Result<Command> {
-    let first = targets.first().context("No packages to install")?;
-    let work = &first.work;
-    let source = &first.client.path;
+pub(super) fn command(target: &Staged, version: &str, reopen: bool) -> Result<Command> {
+    let work = &target.work;
+    // The running resident owns the plan format. The client being repaired
+    // may not even understand this generation of the installer.
+    #[cfg(not(test))]
+    let source = env::current_exe()?;
+    #[cfg(test)]
+    let source = &target.client.path;
     serde_json::to_writer(
         fs::File::create_new(work.join("plan"))?,
-        &(targets, version, reopen),
+        &(target, version, reopen),
     )?;
     #[cfg(windows)]
     let mut cmd = {
@@ -62,7 +66,10 @@ pub(super) fn command(targets: &[Staged], version: &str, reopen: bool) -> Result
     };
     #[cfg(unix)]
     let mut cmd = {
-        let mut cmd = first.client.command(source);
+        #[cfg(test)]
+        let mut cmd = target.client.command(source);
+        #[cfg(not(test))]
+        let mut cmd = daemon::launch_command(source)?;
         cmd.arg("--fleetop-install").arg(work);
         cmd
     };
@@ -70,12 +77,12 @@ pub(super) fn command(targets: &[Staged], version: &str, reopen: bool) -> Result
     Ok(cmd)
 }
 
-// Keep both backups until the actual restored window acknowledges startup.
-fn reopen_desktop(targets: &[Staged]) -> Result<()> {
-    let desktop = targets
-        .iter()
-        .find(|target| target.client.component == Component::Gui)
-        .context("Missing desktop installation")?;
+// Keep the backup until the restored window acknowledges startup.
+fn reopen_desktop(desktop: &Staged) -> Result<()> {
+    ensure!(
+        desktop.client.component == Component::Gui,
+        "Missing desktop installation"
+    );
     let client = &desktop.client;
     let ready = desktop.work.join("ready");
     let mut cmd = client.command(&client.path);
@@ -106,9 +113,16 @@ fn reopen_desktop(targets: &[Staged]) -> Result<()> {
     Ok(())
 }
 
-fn launch(targets: &[Staged], version: &str, rollback: bool, reopen: bool) -> Result<()> {
-    let first = &targets[0].client;
-    let mut cmd = first.command(&first.path);
+fn launch(target: &Staged, version: &str, rollback: bool, reopen: bool) -> Result<()> {
+    // A failed update of an older client must not roll back a newer resident.
+    let previous = if rollback {
+        Installed::newest_registered()?
+    } else {
+        None
+    };
+    let resident = previous.as_ref().unwrap_or(&target.client);
+    let expected = if rollback { &resident.version } else { version };
+    let mut cmd = resident.command(&resident.path);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -116,6 +130,7 @@ fn launch(targets: &[Staged], version: &str, rollback: bool, reopen: bool) -> Re
     }
     cmd.arg("--fleetop-resume")
         .arg(if rollback { "rollback" } else { "updated" })
+        .arg(target.client.component.preference())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -124,7 +139,7 @@ fn launch(targets: &[Staged], version: &str, rollback: bool, reopen: bool) -> Re
     thread::spawn(move || {
         let mut result = None;
         let _ = wait(|| {
-            result = daemon::Client::connect()
+            result = daemon::Client::connect_for_update()
                 .ok()
                 .flatten()
                 .and_then(|mut client| client.info().ok());
@@ -138,29 +153,25 @@ fn launch(targets: &[Staged], version: &str, rollback: bool, reopen: bool) -> Re
         ready.is_some() || !matches!(child.0.try_wait(), Ok(None))
     })?;
     let info = ready.context("Resident exited during startup")?;
-    let result = if info.version != version || child.0.try_wait()?.is_some() {
+    let result = if info.version != expected || child.0.try_wait()?.is_some() {
         Err(anyhow::anyhow!("Resident rejected update"))
     } else {
-        targets.iter().try_for_each(|item| {
-            let client = &item.client;
-            let expected = if rollback { &client.version } else { version };
-            client.verify(
-                item.work.parent().context("Missing directory")?,
-                expected,
-                !rollback && daemon::tray::desktop_available(),
-            )
-        })
+        target.client.verify(
+            target.work.parent().context("Missing directory")?,
+            version,
+            !rollback && daemon::tray::desktop_available(),
+        )
     }
     .and_then(|()| {
         if reopen {
-            reopen_desktop(targets)
+            reopen_desktop(target)
         } else {
             Ok(())
         }
     });
     if result.is_err() {
         // A responsive but rejected release must drain SSH and its AppImage runtime first.
-        if let Ok(Some(mut client)) = daemon::Client::connect()
+        if let Ok(Some(mut client)) = daemon::Client::connect_for_update()
             && client.info().is_ok_and(|current| current.pid == info.pid)
             && client.finish(daemon::Request::Restart).is_ok()
         {
@@ -179,78 +190,60 @@ pub(crate) fn run() -> Result<()> {
     #[cfg(unix)]
     let work =
         PathBuf::from(env::args_os().nth(2).context("Missing staged update")?).canonicalize()?;
-    let (targets, version, reopen): (Vec<Staged>, String, bool) =
+    let (target, version, reopen): (Staged, String, bool) =
         serde_json::from_reader(fs::File::open(work.join("plan"))?)?;
-    let first = targets.first().context("Empty installation")?;
+    let client = &target.client;
     ensure!(
-        first.work.canonicalize()? == work.canonicalize()?,
-        "Invalid staging directory"
+        target.work.canonicalize()? == work.canonicalize()?
+            && target.work.parent() == client.destination()?.parent()
+            && target
+                .work
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.starts_with(".fleetop-")),
+        "Invalid destination"
     );
-    for item in &targets {
-        ensure!(
-            item.work.parent() == item.client.destination()?.parent()
-                && item
-                    .work
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| s.starts_with(".fleetop-")),
-            "Invalid destination"
-        );
-        if let Some(root) = daemon::home() {
-            ensure!(
-                item.work
-                    .canonicalize()?
-                    .starts_with(root.canonicalize()?.join("test-install")),
-                "Invalid test destination"
-            );
-        } else {
-            ensure!(
-                item.client.component.installed()?.as_ref() == Some(&item.client),
-                "Installation changed"
-            );
-        }
-    }
     let _fixture = daemon::fixture_guard()?;
     let lock = daemon::startup_lock()?;
-    let client = daemon::Client::connect()?.context("No active resident")?;
-    client.finish(daemon::Request::Install(work.canonicalize()?))?;
-    let result = replace(&targets, || {
-        // The new resident resolves the GUI when it registers the desktop shortcut.
-        for item in &targets {
-            let mut updated = item.client.clone();
-            updated.version.clone_from(&version);
-            updated.save()?;
-        }
-        launch(&targets, &version, false, reopen)
+    if let Some(root) = daemon::home() {
+        ensure!(
+            target
+                .work
+                .canonicalize()?
+                .starts_with(root.canonicalize()?.join("test-install")),
+            "Invalid test destination"
+        );
+    } else {
+        ensure!(
+            client.component.installed()?.as_ref() == Some(client),
+            "Installation changed"
+        );
+    }
+    let resident = daemon::Client::connect_for_update()?.context("No active resident")?;
+    resident.finish(daemon::Request::Install(work.canonicalize()?))?;
+    let result = replace(&target, || {
+        let mut updated = client.clone();
+        updated.version.clone_from(&version);
+        updated.save()?;
+        launch(&target, &version, false, reopen)
     });
     if result.is_err() {
-        // Retain backups and never start a mixed installation if restoration failed.
-        for item in &targets {
-            item.client
-                .check(item.work.parent().unwrap(), &item.client.version)?;
-            item.client.save()?;
-        }
-        launch(&targets, &first.client.version, true, false)?;
+        client.check(target.work.parent().unwrap(), &client.version)?;
+        client.save()?;
+        launch(&target, &client.version, true, false)?;
     }
     drop(lock);
     let desktop = (reopen && result.is_err()).then(daemon::tray::show);
-    for item in &targets {
-        #[cfg(unix)]
-        fs::remove_dir_all(&item.work)?;
-        #[cfg(windows)]
-        {
-            let name = item
-                .client
-                .destination()?
-                .file_name()
-                .context("Missing filename")?;
-            let _ = fs::remove_file(item.work.join(name));
-            if item.work == first.work {
-                fs::remove_file(item.work.join("plan"))?;
-            } else {
-                fs::remove_dir(&item.work)?;
-            }
-        }
+    #[cfg(unix)]
+    fs::remove_dir_all(&target.work)?;
+    #[cfg(windows)]
+    {
+        let name = client
+            .destination()?
+            .file_name()
+            .context("Missing filename")?;
+        let _ = fs::remove_file(target.work.join(name));
+        fs::remove_file(target.work.join("plan"))?;
     }
     desktop.transpose()?;
     result

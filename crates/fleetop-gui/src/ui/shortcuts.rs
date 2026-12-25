@@ -118,7 +118,7 @@ impl Fleetop {
                 return;
             }
             let Some(app) = view.upgrade() else { return };
-            if !app.read(cx).main.is(window) {
+            if app.read(cx).layout.incompatible.is_some() || !app.read(cx).main.is(window) {
                 return;
             }
             app.update(cx, |app, cx| {

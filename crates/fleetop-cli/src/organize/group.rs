@@ -90,6 +90,9 @@ Examples:
     if !errors.is_empty() && (action == "list" || words.len() < 2) {
         return output::failure(command, options.json, 2, &errors);
     }
+    if let Some(code) = options.preflight(command, &errors) {
+        return code;
+    }
     if action == "list" {
         let (aliases, mut org) = match Client::inventory() {
             Ok(value) => value,

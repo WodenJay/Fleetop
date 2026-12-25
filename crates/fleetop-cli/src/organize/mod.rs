@@ -28,10 +28,14 @@ fn unknown_aliases<'a>(
 
 fn validate_batch(
     command: &str,
-    json: bool,
+    options: &mut Options,
     aliases: &[String],
     mut errors: Vec<Error>,
 ) -> Result<(), ExitCode> {
+    if let Some(code) = options.preflight(command, &errors) {
+        return Err(code);
+    }
+    let json = options.json;
     match Client::inventory() {
         Ok((inventory, _)) => errors.extend(unknown_aliases(aliases, &inventory)),
         Err(e) => {
@@ -132,7 +136,7 @@ pub fn run(
     } else if aliases.is_empty() {
         errors.push(Error::input("Specify at least one SSH alias."));
     }
-    if let Err(code) = validate_batch(command, options.json, &aliases, errors) {
+    if let Err(code) = validate_batch(command, &mut options, &aliases, errors) {
         return code;
     }
     let mut rows = vec![];

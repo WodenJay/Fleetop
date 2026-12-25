@@ -25,16 +25,17 @@ pub struct Release {
 }
 
 impl Release {
-    fn newer(&self) -> bool {
+    fn newer(&self, installed: &str) -> bool {
+        let Ok(current) = Version::parse(installed) else {
+            return false;
+        };
         !self.draft
             && !self.prerelease
             && self
                 .tag_name
                 .strip_prefix('v')
                 .and_then(|tag| Version::parse(tag).ok())
-                .is_some_and(|v| {
-                    v.pre.is_empty() && v.build.is_empty() && v > Version::parse(VERSION).unwrap()
-                })
+                .is_some_and(|v| v.pre.is_empty() && v.build.is_empty() && v > current)
     }
 }
 
@@ -77,14 +78,15 @@ fn due_at(path: &Path, now: u64) -> bool {
 }
 
 /// Whether the last successful check was a day ago.
-pub fn due() -> bool {
-    super::super::home().is_none() && cache("last-check").is_none_or(|path| due_at(&path, now()))
+pub fn due(component: Component) -> bool {
+    cache(&format!("last-check-{component:?}")).is_none_or(|path| due_at(&path, now()))
 }
 
 /// Whether installing `tag` was already tried. Still running an older version then
 /// means that it failed.
-pub fn attempted(tag: &str) -> bool {
-    cache("attempted-update").is_some_and(|path| fs::read_to_string(path).is_ok_and(|t| t == tag))
+pub fn attempted(component: Component, tag: &str) -> bool {
+    cache(&format!("attempted-update-{component:?}"))
+        .is_some_and(|path| fs::read_to_string(path).is_ok_and(|t| t == tag))
 }
 
 // Only explicitly marked advice may reach the UI through an error chain.
@@ -111,64 +113,40 @@ pub fn failure_message(error: anyhow::Error, fallback: &'static str) -> String {
         .into()
 }
 
-pub(super) fn alignment<'a>(
-    running: &str,
-    installed: impl IntoIterator<Item = &'a str>,
-) -> Result<Option<String>> {
-    let running = Version::parse(running)?;
-    let mut newest = running.clone();
-    let mut mixed = false;
-    for version in installed {
-        let version = Version::parse(version)?;
-        ensure!(
-            version.pre.is_empty() && version.build.is_empty(),
-            "Not a stable release"
-        );
-        mixed |= version != running;
-        newest = newest.max(version);
-    }
-    Ok(mixed.then(|| format!("v{newest}")))
-}
-
-pub(super) fn alignment_tag() -> Result<Option<String>> {
-    let installed = super::super::installation::Installed::all()?;
-    alignment(
-        VERSION,
-        installed.iter().map(|client| client.version.as_str()),
-    )
-}
-
-pub fn check() -> Result<Option<Release>> {
+pub fn check(component: Component) -> Result<Option<Release>> {
     if super::super::home().is_some() {
         return Ok(None);
     }
-    if DISTRIBUTION && let Some(tag_name) = alignment_tag()? {
-        return Ok(Some(Release {
-            tag_name,
-            body: None,
-            draft: false,
-            prerelease: false,
-        }));
-    }
-    let release = latest()?;
-    // An unwritable cache must not disable checks.
-    if let Some(path) = cache("last-check") {
+    let version = if DISTRIBUTION {
+        let Some(client) = component.installed()? else {
+            return Ok(None);
+        };
+        client.version
+    } else {
+        VERSION.to_owned()
+    };
+    let release = latest(&version)?;
+    // Another client's install can restart the resident before this download
+    // reaches handoff. Do not postpone an outstanding update for a whole day.
+    if release.is_none()
+        && let Some(path) = cache(&format!("last-check-{component:?}"))
+    {
         let _ = remember(&path, &now().to_string());
     }
     Ok(release)
 }
 
-fn latest() -> Result<Option<Release>> {
+fn latest(installed: &str) -> Result<Option<Release>> {
     let response = client(20)?.get(API).send()?;
     if response.status() == StatusCode::NOT_FOUND {
         return Ok(None);
     }
     let release: Release = serde_json::from_reader(response.error_for_status()?.take(2_000_000))?;
-    Ok(release.newer().then_some(release))
+    Ok(release.newer(installed).then_some(release))
 }
 
-pub(super) fn record_attempt(tag: &str) -> Result<()> {
-    let path = cache("attempted-update").context("No update cache")?;
+pub(super) fn record_attempt(component: Component, tag: &str) -> Result<()> {
+    let path = cache(&format!("attempted-update-{component:?}")).context("No update cache")?;
     remember(&path, tag)?;
     Ok(())
 }
@@ -207,14 +185,19 @@ pub struct Verified {
     pub file: fs::File,
 }
 
-pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Vec<Verified>> {
+pub fn download(
+    component: Component,
+    tag: &str,
+    progress: impl Fn(u64, Option<u64>),
+) -> Result<Verified> {
     if !DISTRIBUTION {
         return Err(anyhow::anyhow!("Cargo installation"))
             .context(Advice("Use Cargo to update this installation."));
     }
     ensure!(super::super::home().is_none(), "Isolated session");
-    let installed = super::super::installation::Installed::all()?;
-    ensure!(!installed.is_empty(), "No registered installations");
+    component
+        .installed()?
+        .context("No registered installation")?;
     let client = client(600)?;
     let get = |file: &str| {
         client
@@ -226,34 +209,18 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Vec<Ve
     let mut sig = Vec::new();
     get("SHA256SUMS")?.take(16384).read_to_end(&mut sums)?;
     get("SHA256SUMS.sig")?.take(65).read_to_end(&mut sig)?;
-    let mut previous = 0;
-    let count = installed.len();
-    installed
-        .into_iter()
-        .enumerate()
-        .map(|(i, client)| {
-            let name = filename(tag, client.component);
-            let package = verify(
-                include_bytes!("public.key"),
-                &sums,
-                &sig,
-                name,
-                |name| {
-                    let response = get(name)?;
-                    let total = response.content_length();
-                    Ok((response, total))
-                },
-                |bytes, total| {
-                    progress(
-                        previous + bytes,
-                        total.filter(|_| i + 1 == count).map(|n| previous + n),
-                    )
-                },
-            )?;
-            previous += package.file.metadata()?.len();
-            Ok(package)
-        })
-        .collect()
+    verify(
+        include_bytes!("public.key"),
+        &sums,
+        &sig,
+        filename(tag, component),
+        |name| {
+            let response = get(name)?;
+            let total = response.content_length();
+            Ok((response, total))
+        },
+        progress,
+    )
 }
 
 fn verify<R: Read>(
@@ -327,6 +294,7 @@ pub(super) fn signed_fixture(path: &Path, component: Component) -> Result<Verifi
 
 #[cfg(test)]
 pub(super) fn fixture(
+    component: Component,
     tag: &str,
     full_only: bool,
     corrupted: bool,
@@ -334,15 +302,8 @@ pub(super) fn fixture(
 ) -> Result<Verified> {
     use signature::{Ed25519KeyPair, KeyPair};
     let pair = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
-    let name = filename(tag, Component::Cli);
-    let advertised = filename(
-        tag,
-        if full_only {
-            Component::Gui
-        } else {
-            Component::Cli
-        },
-    );
+    let name = filename(tag, component);
+    let advertised = filename(tag, if full_only { Component::Gui } else { component });
     let sums =
         format!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {advertised}\n");
     let sums = sums.as_bytes();
@@ -409,6 +370,16 @@ mod tests {
         assert!(due_at(&path, 1));
     }
     #[test]
+    fn older_client_can_catch_up_to_the_running_release() {
+        let release = Release {
+            tag_name: format!("v{VERSION}"),
+            body: None,
+            draft: false,
+            prerelease: false,
+        };
+        assert!(release.newer("0.9.0"));
+    }
+    #[test]
     fn only_newer_stable_tags() {
         let mut r = Release {
             tag_name: format!("v{VERSION}"),
@@ -416,18 +387,18 @@ mod tests {
             draft: false,
             prerelease: false,
         };
-        assert!(!r.newer());
+        assert!(!r.newer(VERSION));
         for tag in ["v0.0.1", "v99.0.0-beta", "v99.0.0+build", "latest"] {
             r.tag_name = tag.into();
-            assert!(!r.newer());
+            assert!(!r.newer(VERSION));
         }
         r.tag_name = "v99.0.0".into();
-        assert!(r.newer());
+        assert!(r.newer(VERSION));
         r.draft = true;
-        assert!(!r.newer());
+        assert!(!r.newer(VERSION));
         r.draft = false;
         r.prerelease = true;
-        assert!(!r.newer());
+        assert!(!r.newer(VERSION));
     }
     #[test]
     fn standalone_package_matches_cli_distribution() {

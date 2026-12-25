@@ -90,6 +90,9 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }
+    if let Some(code) = options.preflight("hosts", &errors) {
+        return code;
+    }
     let (aliases, settings) = match Client::inventory() {
         Ok(current) => current,
         Err(message) => {

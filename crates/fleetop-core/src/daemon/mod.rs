@@ -9,6 +9,10 @@ mod local;
 
 mod alerts;
 mod installation;
+mod protocol;
+pub use protocol::incompatible;
+#[cfg(test)]
+mod compatibility_tests;
 pub use installation::Component;
 mod autostart;
 pub mod shortcut;
@@ -140,7 +144,7 @@ enum AlertEdit {
 #[derive(Serialize, Deserialize)]
 enum Request {
     Info,
-    Update(update::Action),
+    Update(Component, update::Action),
     Install(PathBuf),
     Autostart(Option<bool>),
     ShowGui,
@@ -235,11 +239,19 @@ pub struct Client {
 
 impl Client {
     pub fn connect() -> io::Result<Option<Self>> {
+        Self::connect_for_update()?.map(Self::negotiate).transpose()
+    }
+
+    /// Updates and installer probes use the stable control messages even when
+    /// monitoring requests and settings are no longer compatible.
+    pub fn connect_for_update() -> io::Result<Option<Self>> {
         Self::attach(&endpoint(home().as_deref())?, None)
     }
 
     pub fn connect_isolated(home: &Path) -> io::Result<Option<Self>> {
-        Self::attach(&endpoint(Some(home))?, Some(home))
+        Self::attach(&endpoint(Some(home))?, Some(home))?
+            .map(Self::negotiate)
+            .transpose()
     }
 
     fn attach(endpoint: &Endpoint, isolated: Option<&Path>) -> io::Result<Option<Self>> {
@@ -288,6 +300,10 @@ impl Client {
     }
 
     pub fn start() -> io::Result<Self> {
+        Self::start_for_update()?.negotiate()
+    }
+
+    pub fn start_for_update() -> io::Result<Self> {
         let generation = match env::var(LAUNCH_GENERATION) {
             Ok(value) => value.parse().map_err(io::Error::other)?,
             Err(_) => stop_token(None)?,
@@ -311,7 +327,7 @@ impl Client {
         #[cfg(unix)]
         {
             use std::{os::unix::process::CommandExt, process::Stdio};
-            let mut command = launch_command(env::current_exe()?)?;
+            let mut command = launch_command(installation::Installed::resident_executable()?)?;
             command
                 .arg(ENTRY)
                 .arg(generation.to_string())
@@ -344,8 +360,12 @@ impl Client {
         }
     }
 
-    pub fn update(&mut self, action: update::Action) -> io::Result<update::Status> {
-        send(&mut self.conn, Request::Update(action))?;
+    pub fn update(
+        &mut self,
+        component: Component,
+        action: update::Action,
+    ) -> io::Result<update::Status> {
+        send(&mut self.conn, Request::Update(component, action))?;
         receive(&mut self.conn)
     }
 
@@ -538,9 +558,9 @@ impl Client {
     fn recover(generation: u128) -> io::Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let mut client = Self::start_generation(generation)?;
-            match client.info() {
-                Ok(_) => return Ok(client),
+            match Self::start_generation(generation)?.negotiate() {
+                Ok(client) => return Ok(client),
+                Err(error) if incompatible(&error).is_some() => return Err(error),
                 Err(error) if Instant::now() >= deadline => return Err(error),
                 Err(_) => thread::sleep(Duration::from_millis(20)),
             }
@@ -587,6 +607,7 @@ impl Client {
                 };
                 match recover() {
                     Ok(frame) => frame,
+                    Err(e) if incompatible(&e).is_some() => return Err(e),
                     Err(e) => {
                         self.check_stop()?;
                         return Err(io::Error::other(format!(
@@ -726,6 +747,17 @@ pub fn entry(component: Component) {
         env::args_os().nth(1).as_deref().and_then(|a| a.to_str()),
         Some(ENTRY | "--autostart" | "--fleetop-resume")
     ) {
+        if env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--autostart")
+            && installation::Installed::newer_resident().is_ok_and(|path| path.is_some())
+        {
+            process::exit(if Client::start_for_update().is_ok() {
+                0
+            } else {
+                1
+            });
+        }
         // Keep the restart request open until process exit. Releasing it
         // earlier lets its caller reconnect to this run's dying listener.
         let result = serve();
@@ -746,7 +778,7 @@ pub fn entry(component: Component) {
     {
         // CLI installation is explicit. Ordinary queries, including update --check,
         // must never start monitoring or stage an upgrade as a side effect.
-        if let Err(error) = component.register(register || component == Component::Gui) {
+        if let Err(error) = component.register() {
             eprintln!("Cannot register Fleetop: {error}");
             if register {
                 process::exit(1);
@@ -855,6 +887,11 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                 };
                 let mut recording = false;
                 while let Ok(request) = receive(&mut conn) {
+                    activity.streaming(match &request {
+                        Request::Dashboard(_) => Some(Component::Gui),
+                        Request::Status { options, .. } if options.watch => Some(Component::Cli),
+                        _ => None,
+                    });
                     let result = match request {
                         Request::Shortcuts => {
                             shortcut::subscribe(conn);
@@ -877,8 +914,27 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                             &mut conn,
                             autostart::preference(change).map_err(|e| e.to_string()),
                         ),
-                        Request::Update(action) => send(&mut conn, live.updates().request(action)),
-                        Request::Info => send(&mut conn, live.info(updates.clients())),
+                        Request::Update(component, action) => {
+                            if let update::Action::SetMode(mode) = action {
+                                let fields =
+                                    [(component.preference().to_owned(), serde_json::json!(mode))]
+                                        .into_iter()
+                                        .collect();
+                                let Some(result) = change(live::Change::Preferences(fields)) else {
+                                    break;
+                                };
+                                if let Err(error) = result {
+                                    if send(&mut conn, update::Status::failed(error)).is_err() {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                            }
+                            send(&mut conn, updates.request(component, action))
+                        }
+                        Request::Info => {
+                            send(&mut conn, protocol::hello(live.info(updates.clients())))
+                        }
                         Request::Alerts => send(&mut conn, live.alerts()),
                         Request::EditAlert(edit) => send(
                             &mut conn,
@@ -898,7 +954,6 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                             mut options,
                             wait,
                         } => {
-                            activity.set_watch(options.watch);
                             let started = Instant::now();
                             if after.is_none() {
                                 requested = options.fresh.then(time::OffsetDateTime::now_utc);
@@ -923,7 +978,6 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                         }
                         Request::Dashboard(after) => send(&mut conn, live.dashboard(after)),
                         Request::Release => {
-                            activity.set_watch(false);
                             lease(&[]);
                             Ok(())
                         }

@@ -1,3 +1,4 @@
+mod clients;
 mod install;
 pub(super) use install::run as install;
 mod release;
@@ -6,6 +7,8 @@ mod tests;
 
 pub use release::{DISTRIBUTION, RELEASES};
 
+use super::Component;
+use clients::{Activity, Clients};
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{Arc, Mutex},
@@ -13,19 +16,40 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn align_installation() -> std::io::Result<()> {
-    let mut client = if let Some(client) = super::Client::connect()? {
-        client
-    } else if release::alignment_tag()
-        .map_err(std::io::Error::other)?
-        .is_some()
-    {
-        super::Client::start()?
-    } else {
-        return Ok(());
-    };
-    client.update(Action::Align)?;
-    Ok(())
+/// Registration is updated before startup probes. Only return the installed
+/// executable once the installer has released its rollback lock.
+pub fn wait_for_cli(tag: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::{env, io};
+    let path = env::current_exe()?;
+    let version = tag.strip_prefix('v').ok_or(io::ErrorKind::InvalidInput)?;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        {
+            let _lock = super::startup_lock()?;
+            if let Some(cli) = Component::Cli.installed()?
+                && cli.version == version
+                && cli.path == path
+            {
+                return Ok(path);
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "CLI update did not finish. Run fleetop update to retry.",
+            ));
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+impl Component {
+    pub(super) fn preference(self) -> &'static str {
+        match self {
+            Self::Gui => "updates",
+            Self::Cli => "cli_updates",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +66,7 @@ pub enum Action {
     Check,
     Stage,
     Reopen,
-    Align,
+    SetMode(UpdateMode),
     Status,
 }
 
@@ -61,6 +85,8 @@ pub enum Phase {
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Debug)]
 pub struct Status {
+    #[serde(default)]
+    pub mode: UpdateMode,
     pub phase: Phase,
     pub version: Option<String>,
     pub notes: Option<String>,
@@ -75,198 +101,217 @@ pub struct Status {
 }
 
 impl Status {
+    pub(super) fn failed(error: String) -> Self {
+        Self {
+            phase: Phase::Failed,
+            error: Some(error),
+            ..Self::default()
+        }
+    }
+
     pub fn busy(&self) -> bool {
         matches!(self.phase, Phase::Checking | Phase::Downloading)
     }
 }
 
 trait Source: Send + Sync {
-    fn attempted(&self, _: &str) -> bool {
+    fn attempted(&self, _: Component, _: &str) -> bool {
         false
     }
     fn automatic(&self) -> bool;
-    fn latest(&self) -> anyhow::Result<Option<release::Release>>;
+    fn latest(&self, component: Component) -> anyhow::Result<Option<release::Release>>;
     fn download(
         &self,
+        component: Component,
         tag: &str,
         progress: &dyn Fn(u64, Option<u64>),
-    ) -> anyhow::Result<Vec<release::Verified>>;
+    ) -> anyhow::Result<release::Verified>;
 }
 
 struct Github;
 impl Source for Github {
-    fn attempted(&self, tag: &str) -> bool {
-        DISTRIBUTION && release::attempted(tag)
+    fn attempted(&self, component: Component, tag: &str) -> bool {
+        DISTRIBUTION && release::attempted(component, tag)
     }
     fn automatic(&self) -> bool {
         DISTRIBUTION
     }
-    fn latest(&self) -> anyhow::Result<Option<release::Release>> {
-        release::check()
+    fn latest(&self, component: Component) -> anyhow::Result<Option<release::Release>> {
+        release::check(component)
     }
     fn download(
         &self,
+        component: Component,
         tag: &str,
         progress: &dyn Fn(u64, Option<u64>),
-    ) -> anyhow::Result<Vec<release::Verified>> {
-        release::download(tag, progress)
+    ) -> anyhow::Result<release::Verified> {
+        release::download(component, tag, progress)
     }
 }
 
-#[derive(Default)]
-struct Clients {
-    count: usize,
-    watches: usize,
-    reserved: bool,
-    quiet_since: Option<Instant>,
+pub(super) struct Updates {
+    clients: Arc<Mutex<Clients>>,
+    cli: Arc<Target>,
+    gui: Arc<Target>,
 }
 
-impl Clients {
-    fn connect(&mut self) -> bool {
-        if self.reserved {
-            return false;
+impl Updates {
+    fn new(source: Arc<dyn Source>) -> Arc<Self> {
+        let clients = Arc::new(Mutex::new(Clients::default()));
+        Arc::new(Self {
+            cli: Target::new(Component::Cli, source.clone(), clients.clone()),
+            gui: Target::new(Component::Gui, source, clients.clone()),
+            clients,
+        })
+    }
+
+    pub(super) fn start(preferences: &serde_json::Map<String, serde_json::Value>) -> Arc<Self> {
+        let updates = Self::new(Arc::new(Github));
+        updates.configure(preferences);
+        let rollback = std::env::args().nth(2).as_deref() == Some("rollback");
+        for target in [&updates.gui, &updates.cli] {
+            let mut state = target.state.lock().unwrap();
+            if rollback && std::env::args().nth(3).as_deref() == Some(target.component.preference())
+            {
+                state.status =
+                    Status::failed("Update failed. Fleetop restored the previous version.".into());
+            }
+            if super::home().is_some() {
+                state.disabled = true;
+                if state.status.error.is_none() {
+                    state.status =
+                        Status::failed("Updates are disabled in an isolated session.".into());
+                }
+            }
         }
-        self.count += 1;
-        true
+        updates
     }
 
-    fn disconnect(&mut self, now: Instant) {
-        self.count -= 1;
-        self.quiet_since = Some(now);
-    }
-
-    fn staged(&mut self, now: Instant) {
-        self.quiet_since = Some(now);
-    }
-
-    // At final authorization the installer itself owns one connection.
-    fn ready(&self, requested: bool, installer: usize, now: Instant) -> bool {
-        if requested {
-            return self.count == installer + self.watches;
+    pub(super) fn configure(&self, preferences: &serde_json::Map<String, serde_json::Value>) {
+        for target in [&self.cli, &self.gui] {
+            let mode = preferences
+                .get(target.component.preference())
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            target.configure(mode);
         }
-        self.count == installer
-            && self
-                .quiet_since
-                .is_some_and(|since| now.duration_since(since) >= Duration::from_secs(300))
     }
-}
 
-pub(super) struct Activity {
-    updates: Arc<Updates>,
-    watching: bool,
-}
+    pub(super) fn connect(&self) -> Option<Activity> {
+        Activity::connect(&self.clients)
+    }
 
-impl Activity {
-    pub(super) fn set_watch(&mut self, watching: bool) {
-        if self.watching == watching {
+    pub(super) fn clients(&self) -> usize {
+        self.clients.lock().unwrap().count
+    }
+
+    pub(super) fn release(&self) {
+        self.clients.lock().unwrap().reserved = false;
+    }
+
+    pub(super) fn request(&self, component: Component, action: Action) -> Status {
+        // Lock in a fixed order. Restarting the resident must never discard
+        // another manual request after acknowledging its verified package.
+        let mut cli = self.cli.state.lock().unwrap();
+        let mut gui = self.gui.state.lock().unwrap();
+        let (target, state, other) = match component {
+            Component::Cli => (&self.cli, &mut cli, &gui),
+            Component::Gui => (&self.gui, &mut gui, &cli),
+        };
+        match action {
+            Action::Stage if other.requested => {
+                Status::failed("Another update is in progress. Try again when it finishes.".into())
+            }
+            Action::SetMode(_) => Status {
+                mode: state.mode,
+                ..Default::default()
+            },
+            _ => target.begin(state, action, false),
+        }
+    }
+
+    pub(super) fn authorize(&self, work: &std::path::Path) -> bool {
+        if let Some(home) = super::home() {
+            let mut clients = self.clients.lock().unwrap();
+            clients.reserved = clients.ready(Component::Gui, true, 1, Instant::now())
+                && home
+                    .canonicalize()
+                    .is_ok_and(|home| work.starts_with(home.join("test-install")));
+            return clients.reserved;
+        }
+        self.cli.authorize(work) || self.gui.authorize(work)
+    }
+
+    pub(super) fn watch(self: &Arc<Self>) {
+        if super::home().is_some() {
             return;
         }
-        let mut state = self.updates.state.lock().unwrap();
-        if watching {
-            state.clients.watches += 1;
-        } else {
-            state.clients.watches -= 1;
-        }
-        self.watching = watching;
-    }
-}
-
-impl Drop for Activity {
-    fn drop(&mut self) {
-        let mut state = self.updates.state.lock().unwrap();
-        if self.watching {
-            state.clients.watches -= 1;
-        }
-        state.clients.disconnect(Instant::now());
+        let weak = Arc::downgrade(self);
+        thread::spawn(move || {
+            let mut next = Instant::now() + Duration::from_secs(30);
+            while let Some(updates) = weak.upgrade() {
+                thread::sleep(Duration::from_secs(1));
+                let scheduled = Instant::now() >= next;
+                if scheduled {
+                    next = Instant::now() + Duration::from_secs(3600);
+                }
+                for target in [&updates.cli, &updates.gui] {
+                    if scheduled {
+                        if release::due(target.component) {
+                            target.scheduled();
+                        } else if target.state.lock().unwrap().status.phase == Phase::Failed {
+                            target.retry_download();
+                        }
+                    }
+                    if DISTRIBUTION && let Err(error) = target.install() {
+                        let mut state = target.state.lock().unwrap();
+                        state.staged = None;
+                        state.helper = None;
+                        state.fail(
+                            error,
+                            "Could not install the update. Try again or download manually.",
+                        );
+                    }
+                }
+            }
+        });
     }
 }
 
 #[derive(Default)]
 struct State {
-    clients: Clients,
-    staged: Option<Vec<release::Verified>>,
-    pending_alignment: bool,
+    staged: Option<release::Verified>,
     helper: Option<std::path::PathBuf>,
-    requested: Option<Action>,
+    requested: bool,
     reopen: bool,
     disabled: bool,
     mode: UpdateMode,
     status: Status,
 }
 
-pub(super) struct Updates {
+struct Target {
+    component: Component,
+    clients: Arc<Mutex<Clients>>,
     state: Mutex<State>,
     source: Arc<dyn Source>,
 }
 
-impl Updates {
-    fn new(source: Arc<dyn Source>, mode: UpdateMode) -> Arc<Self> {
+impl Target {
+    fn new(
+        component: Component,
+        source: Arc<dyn Source>,
+        clients: Arc<Mutex<Clients>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            component,
+            clients,
             source,
-            state: Mutex::new(State {
-                mode,
-                ..State::default()
-            }),
+            state: Mutex::default(),
         })
     }
 
-    pub(super) fn start(preferences: &serde_json::Map<String, serde_json::Value>) -> Arc<Self> {
-        let updates = Self::new(Arc::new(Github), UpdateMode::default());
-        updates.configure(preferences);
-        if std::env::args_os()
-            .nth(2)
-            .is_some_and(|arg| arg == "rollback")
-        {
-            updates.state.lock().unwrap().status = Status {
-                phase: Phase::Failed,
-                error: Some(format!(
-                    "Update failed. Fleetop restored version {}.",
-                    crate::VERSION
-                )),
-                ..Default::default()
-            };
-        }
-        if super::home().is_some() {
-            let mut state = updates.state.lock().unwrap();
-            state.disabled = true;
-            if state.status.error.is_none() {
-                state.status = Status {
-                    phase: Phase::Failed,
-                    error: Some("Updates are disabled in an isolated session.".into()),
-                    ..Default::default()
-                };
-            }
-        } else {
-            let weak = Arc::downgrade(&updates);
-            thread::spawn(move || {
-                // Give a client starting the resident for --check the first request.
-                thread::sleep(Duration::from_secs(30));
-                loop {
-                    let Some(updates) = weak.upgrade() else {
-                        return;
-                    };
-                    if release::due() {
-                        updates.scheduled();
-                    } else if updates.state.lock().unwrap().status.phase == Phase::Failed {
-                        updates.retry_download();
-                    }
-                    drop(updates);
-                    thread::sleep(Duration::from_secs(3600));
-                }
-            });
-        }
-        updates
-    }
-
-    pub(super) fn configure(
-        self: &Arc<Self>,
-        preferences: &serde_json::Map<String, serde_json::Value>,
-    ) {
+    fn configure(self: &Arc<Self>, mode: UpdateMode) {
         let mut state = self.state.lock().unwrap();
-        let mode = preferences
-            .get("updates")
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default();
         if mode != state.mode {
             state.mode = mode;
             drop(state);
@@ -282,7 +327,7 @@ impl Updates {
             && state.staged.is_none()
             && let Some(tag) = state.status.version.clone()
             && self.source.automatic()
-            && !self.source.attempted(&tag)
+            && !self.source.attempted(self.component, &tag)
         {
             state.downloading();
             let updates = self.clone();
@@ -290,97 +335,52 @@ impl Updates {
         }
     }
 
-    pub(super) fn connect(self: &Arc<Self>) -> Option<Activity> {
-        self.state
-            .lock()
-            .unwrap()
-            .clients
-            .connect()
-            .then(|| Activity {
-                updates: self.clone(),
-                watching: false,
-            })
-    }
-
-    pub(super) fn clients(&self) -> usize {
-        self.state.lock().unwrap().clients.count
-    }
-
-    pub(super) fn watch(self: &Arc<Self>) {
-        if !DISTRIBUTION || super::home().is_some() {
-            return;
-        }
-        let weak = Arc::downgrade(self);
-        thread::spawn(move || {
-            while let Some(updates) = weak.upgrade() {
-                thread::sleep(Duration::from_secs(1));
-                let pending = {
-                    let mut state = updates.state.lock().unwrap();
-                    !state.status.busy() && std::mem::take(&mut state.pending_alignment)
-                };
-                if pending {
-                    updates.request(Action::Align);
-                }
-                // Wait for the requesting CLI to print its result and release its executable, too.
-                if let Err(error) = updates.install() {
-                    let mut state = updates.state.lock().unwrap();
-                    state.staged = None;
-                    state.helper = None;
-                    state.fail(
-                        error,
-                        "Could not install the update. Try again or download manually.",
-                    );
-                }
-            }
-        });
+    fn ready(&self, state: &State, installer: usize) -> bool {
+        self.clients.lock().unwrap().ready(
+            self.component,
+            state.requested,
+            installer,
+            Instant::now(),
+        )
     }
 
     fn install(&self) -> anyhow::Result<()> {
         let (package, tag, reopen) = {
             let state = self.state.lock().unwrap();
-            let Some(package) = state.installable(0) else {
+            if !self.ready(&state, 0) {
+                return Ok(());
+            }
+            let Some(package) = state.handoff(false) else {
                 return Ok(());
             };
             (
-                package
-                    .iter()
-                    .map(|p| {
-                        Ok(release::Verified {
-                            file: p.file.try_clone()?,
-                            name: p.name.clone(),
-                        })
-                    })
-                    .collect::<std::io::Result<Vec<_>>>()?,
+                release::Verified {
+                    file: package.file.try_clone()?,
+                    name: package.name.clone(),
+                },
                 state.status.version.clone().unwrap(),
                 state.reopen,
             )
         };
-        let prepared = install::prepare(
-            super::installation::Installed::all()?,
+        let (work, mut command) = install::prepare(
+            self.component
+                .installed()?
+                .ok_or_else(|| anyhow::anyhow!("Client no longer installed"))?,
             package,
             &tag,
             reopen,
         )?;
-        let (work, mut command) = {
+        {
             let mut state = self.state.lock().unwrap();
-            if state.installable(0).is_none()
+            if !self.ready(&state, 0)
+                || state.handoff(false).is_none()
                 || state.status.version.as_ref() != Some(&tag)
                 || state.reopen != reopen
             {
                 return Ok(());
             }
-            let Some((work, command)) = prepared else {
-                // A client was added or removed after verification. Fetch the new
-                // set without consuming the rollback marker for this version.
-                state.staged = None;
-                state.downloading();
-                drop(state);
-                self.download(tag);
-                return Ok(());
-            };
-            state.helper = Some(work[0].path().canonicalize()?);
-            (work, command)
-        };
+            state.helper = Some(work.path().canonicalize()?);
+        }
         command.stderr(std::process::Stdio::null());
         #[cfg(windows)]
         let mut helper = crate::process::spawn(&mut command)?;
@@ -396,19 +396,15 @@ impl Updates {
         Ok(())
     }
 
-    pub(super) fn authorize(&self, work: &std::path::Path) -> bool {
+    fn authorize(&self, work: &std::path::Path) -> bool {
         let mut state = self.state.lock().unwrap();
-        if let Some(home) = super::home() {
-            state.clients.reserved = state.clients.ready(true, 1, Instant::now())
-                && home
-                    .canonicalize()
-                    .is_ok_and(|home| work.starts_with(home.join("test-install")));
-            return state.clients.reserved;
-        }
         if state.helper.as_deref() != Some(work) {
             return false;
         }
-        if state.installable(1).is_none() {
+        let mut clients = self.clients.lock().unwrap();
+        if !clients.ready(self.component, state.requested, 1, Instant::now())
+            || state.handoff(false).is_none()
+        {
             state.helper = None;
             return false;
         }
@@ -416,60 +412,27 @@ impl Updates {
             .status
             .version
             .as_deref()
-            .is_some_and(|tag| release::record_attempt(tag).is_ok())
+            .is_some_and(|tag| release::record_attempt(self.component, tag).is_ok())
         {
             return false;
         }
         state.helper = None;
-        state.clients.reserved = true;
+        clients.reserved = true;
         true
     }
 
-    pub(super) fn release(&self) {
-        self.state.lock().unwrap().clients.reserved = false;
-    }
-
     fn scheduled(self: &Arc<Self>) {
-        self.begin(Action::Check, true);
+        self.begin(&mut self.state.lock().unwrap(), Action::Check, true);
     }
 
-    pub(super) fn request(self: &Arc<Self>, action: Action) -> Status {
-        if action == Action::Align {
-            if DISTRIBUTION
-                && super::home().is_none()
-                && let Ok(Some(tag)) = release::alignment_tag()
-            {
-                self.align(tag);
-            }
-            return self.state.lock().unwrap().snapshot();
-        }
-        self.begin(action, false)
+    #[cfg(test)]
+    fn request(self: &Arc<Self>, action: Action) -> Status {
+        self.begin(&mut self.state.lock().unwrap(), action, false)
     }
 
-    fn align(self: &Arc<Self>, tag: String) {
-        let mut state = self.state.lock().unwrap();
-        if state.status.busy() || state.helper.is_some() {
-            state.pending_alignment = true;
-            return;
-        }
-        state.requested.get_or_insert(Action::Align);
-        if state.staged.is_some() && state.status.version.as_ref() == Some(&tag) {
-            return;
-        }
-        state.staged = None;
-        state.status = Status {
-            version: Some(tag.clone()),
-            ..Default::default()
-        };
-        state.downloading();
-        let updates = self.clone();
-        thread::spawn(move || updates.download(tag));
-    }
-
-    fn begin(self: &Arc<Self>, action: Action, scheduled: bool) -> Status {
-        let mut state = self.state.lock().unwrap();
+    fn begin(self: &Arc<Self>, state: &mut State, action: Action, scheduled: bool) -> Status {
         if action == Action::Reopen {
-            let status = state.snapshot();
+            let status = state.snapshot(self.component);
             if status.restart_desktop && !state.reopen {
                 state.reopen = true;
                 // A desktop may have opened after the helper's plan was written.
@@ -478,13 +441,13 @@ impl Updates {
             return status;
         }
         if action == Action::Status || state.disabled {
-            return state.snapshot();
+            return state.snapshot(self.component);
         }
         if action == Action::Stage {
-            state.requested = Some(action);
+            state.requested = true;
         }
         if state.status.busy() || state.staged.is_some() {
-            return state.snapshot();
+            return state.snapshot(self.component);
         }
         let updates = self.clone();
         if action == Action::Stage
@@ -499,27 +462,26 @@ impl Updates {
             };
             thread::spawn(move || updates.check(scheduled));
         }
-        state.snapshot()
+        state.snapshot(self.component)
     }
 
     fn check(&self, scheduled: bool) {
-        let result = self.source.latest();
+        let result = self.source.latest(self.component);
         let mut state = self.state.lock().unwrap();
         match result {
             Ok(Some(release)) => {
                 state.status.version = Some(release.tag_name.clone());
                 state.status.notes = release.body;
                 state.status.phase = Phase::Available;
-                if state.requested.is_none() && self.source.attempted(&release.tag_name) {
+                if !state.requested && self.source.attempted(self.component, &release.tag_name) {
                     state.status.phase = Phase::Failed;
                     state.status.error = Some(format!(
-                        "Fleetop {} could not be installed. Version {} is still running. Retry the update manually.",
-                        release.tag_name,
-                        crate::VERSION
+                        "Fleetop {} could not be installed. Retry the update manually.",
+                        release.tag_name
                     ));
                     return;
                 }
-                if state.requested.is_some()
+                if state.requested
                     || (scheduled && state.mode == UpdateMode::Automatic && self.source.automatic())
                 {
                     state.downloading();
@@ -529,31 +491,27 @@ impl Updates {
             }
             Ok(None) => {
                 state.status.phase = Phase::Current;
-                state.requested = None;
+                state.requested = false;
             }
             Err(error) => state.fail(error, "Could not check for updates. Try again later."),
         }
     }
 
     fn download(&self, tag: String) {
-        let result = self.source.download(&tag, &|received, total| {
-            let mut state = self.state.lock().unwrap();
-            state.status.received = received;
-            state.status.total = total;
-        });
+        let result = self
+            .source
+            .download(self.component, &tag, &|received, total| {
+                let mut state = self.state.lock().unwrap();
+                state.status.received = received;
+                state.status.total = total;
+            });
         let mut state = self.state.lock().unwrap();
         match result {
             Ok(package) => {
                 state.status.total = Some(state.status.received);
-                state.status.package = Some(
-                    package
-                        .iter()
-                        .map(|p| p.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                );
+                state.status.package = Some(package.name.clone());
                 state.staged = Some(package);
-                state.clients.staged(Instant::now());
+                self.clients.lock().unwrap().staged(Instant::now());
                 state.status.phase = Phase::Staged;
             }
             Err(error) => state.fail(
@@ -567,27 +525,20 @@ impl Updates {
 impl State {
     // The installer must recheck eligibility at the point of handoff, not when
     // a scheduled check or a potentially long download began.
-    fn handoff(&self, foreground: bool) -> Option<&[release::Verified]> {
-        if self.requested.is_some() || (!foreground && self.mode == UpdateMode::Automatic) {
-            self.staged.as_deref()
+    fn handoff(&self, foreground: bool) -> Option<&release::Verified> {
+        if self.requested || (!foreground && self.mode == UpdateMode::Automatic) {
+            self.staged.as_ref()
         } else {
             None
         }
     }
 
-    fn installable(&self, installer: usize) -> Option<&[release::Verified]> {
-        let manual = self.requested == Some(Action::Stage);
-        if !self.clients.ready(manual, installer, Instant::now()) {
-            return None;
-        }
-        self.handoff(false)
-    }
-
-    fn snapshot(&self) -> Status {
+    fn snapshot(&self, component: Component) -> Status {
         let mut status = self.status.clone();
         status.requested = self.handoff(true).is_some();
-        status.restart_desktop = status.requested && self.requested == Some(Action::Stage);
-        status.waiting_for_background = self.handoff(false).is_some() && !status.restart_desktop;
+        status.mode = self.mode;
+        status.restart_desktop = status.requested && component == Component::Gui;
+        status.waiting_for_background = self.handoff(false).is_some() && !status.requested;
         status
     }
 
@@ -599,7 +550,7 @@ impl State {
     }
 
     fn fail(&mut self, error: anyhow::Error, fallback: &'static str) {
-        self.requested = None;
+        self.requested = false;
         if std::mem::take(&mut self.reopen) {
             // Preparation failed before the helper took responsibility for the desktop.
             thread::spawn(|| {

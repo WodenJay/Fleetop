@@ -57,7 +57,7 @@ Examples:
         errors.push(Error::input("Specify at least one SSH alias."));
         return output::failure(command, options.json, 2, &errors);
     }
-    if let Err(code) = super::validate_batch(command, options.json, &aliases, errors) {
+    if let Err(code) = super::validate_batch(command, &mut options, &aliases, errors) {
         return code;
     }
     let result = super::edit(&aliases, |org| {

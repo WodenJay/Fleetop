@@ -44,21 +44,25 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    let rows = match Client::start().and_then(|mut c| c.reconnect_and_wait(aliases)) {
+    let failure = |e: std::io::Error| {
+        output::failure(
+            "reconnect",
+            options.json,
+            1,
+            &[Error {
+                code: "daemon_error",
+                ..Error::input(e.to_string())
+            }],
+        )
+    };
+    let mut client = match Client::start() {
+        Ok(client) => client,
+        Err(ref e) if let Some(code) = options.mismatch("reconnect", e) => return code,
+        Err(e) => return failure(e),
+    };
+    let rows = match client.reconnect_and_wait(aliases) {
         Ok(rows) => rows,
-        Err(e) => {
-            return output::failure(
-                "reconnect",
-                options.json,
-                1,
-                &[Error {
-                    code: "daemon_error",
-                    vendor: None,
-                    alias: None,
-                    message: e.to_string(),
-                }],
-            );
-        }
+        Err(e) => return failure(e),
     };
     for row in &rows {
         if let Some(message) = &row.error {

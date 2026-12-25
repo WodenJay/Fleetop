@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|update|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|update|incompatible|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','update','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario,
+    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','update','incompatible','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario,
     [switch]$OwnFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -41,7 +41,7 @@ if ($OwnFixture) {
 }
 
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
-$usesCli = $Scenario -in 'stop','tray','select','notes','users','alerts','filters','accelerators'
+$usesCli = $Scenario -in 'incompatible','stop','tray','select','notes','users','alerts','filters','accelerators'
 $desktop = $null
 
 $info = [Diagnostics.ProcessStartInfo]::new('powershell.exe', "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Mode $Mode -OwnFixture")
@@ -708,6 +708,32 @@ function Test-Interaction($process) {
             Click 1060 14
             Capture restored
         }
+        'incompatible' {
+            $marker = "$root\incompatible"
+            Set-Content $marker '2.0.0' -Encoding ASCII
+            try {
+                $cli.Arguments = 'daemon restart --json'
+                $restart = [Diagnostics.Process]::Start($cli)
+                try {
+                    if (!$restart.WaitForExit(10000) -or $restart.ExitCode) { throw 'Restart failed' }
+                } finally { $restart.Dispose() }
+                Wait-Frames $window 1200
+                Capture running
+                if ((Changes before running 355 310 390 240) -lt 500) { throw 'Expected update prompt on reconnect' }
+                if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000)) { throw 'Could not quit old desktop' }
+                $cold = [Diagnostics.Process]::Start($start)
+                try {
+                    for ($i=0; $i -lt 75 -and !$cold.MainWindowHandle.ToInt64(); $i++) { Start-Sleep -Milliseconds 100; $cold.Refresh() }
+                    Save-Window $cold 1100 "$shots\startup.png"
+                    if ((Changes running startup 355 310 390 240) -lt 500) { throw 'Expected separate startup prompt' }
+                } finally {
+                    if (!$cold.HasExited -and (!$cold.CloseMainWindow() -or !$cold.WaitForExit(5000))) { $cold.Kill() }
+                    $cold.Dispose()
+                }
+            } finally { Remove-Item $marker }
+            Write-Output "PASS: $Mode $Scenario"
+            return
+        }
         'update' {
             $point = Move-Pointer 90 190
             Send-Input $window 0x204 2 $point
@@ -1016,6 +1042,7 @@ $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
 Set-FixtureEnvironment $start
+if ($Scenario -eq 'incompatible') { $start.EnvironmentVariables['FLEETOP_TEST_OLD_CLIENT'] = '1' }
 if ($usesCli) {
     $cli = [Diagnostics.ProcessStartInfo]::new("$root\fleetop.exe", 'status lab-01 --json')
     if ($Scenario -eq 'users') { $cli.Arguments = 'status --by-user --json' }

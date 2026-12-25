@@ -114,6 +114,9 @@ impl Fleetop {
     }
 
     fn closing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.layout.incompatible.is_some() {
+            return self.quit_disconnected(window, cx);
+        }
         if !self.prepare_close(window, cx) {
             return false;
         }

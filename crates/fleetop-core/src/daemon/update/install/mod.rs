@@ -19,46 +19,39 @@ mod swap;
 mod tests;
 
 pub(super) fn prepare(
-    installed: Vec<Installed>,
-    packages: Vec<super::release::Verified>,
+    client: Installed,
+    mut package: super::release::Verified,
     tag: &str,
     reopen: bool,
-) -> Result<Option<(Vec<tempfile::TempDir>, Command)>> {
+) -> Result<(tempfile::TempDir, Command)> {
     use std::io::Seek;
-    ensure!(!installed.is_empty(), "No installations remaining");
-    if !installed
-        .iter()
-        .map(|c| super::release::filename(tag, c.component))
-        .eq(packages.iter().map(|p| &p.name).cloned())
-    {
-        return Ok(None);
-    }
+    ensure!(
+        super::release::filename(tag, client.component) == package.name,
+        "Wrong update package"
+    );
     let version = tag.strip_prefix('v').context("Invalid release tag")?;
-    let mut dirs = Vec::new();
-    let mut targets = Vec::new();
-    for (client, mut package) in installed.into_iter().zip(packages) {
-        ensure!(
-            semver::Version::parse(&client.version)? <= semver::Version::parse(version)?,
-            "Cannot downgrade Fleetop"
-        );
-        let bin = client
-            .destination()?
-            .parent()
-            .context("Missing installation directory")?;
-        client.check(bin, &client.version)?;
-        let work = tempfile::Builder::new()
-            .prefix(".fleetop-")
-            .tempdir_in(bin)?;
-        package.file.rewind()?;
-        client.stage(package.file, work.path())?;
-        client.check(work.path(), version)?;
-        targets.push(Staged {
-            client,
-            work: work.path().to_owned(),
-        });
-        dirs.push(work);
-    }
-    Ok(Some((dirs, helper::command(&targets, version, reopen)?)))
+    let next = semver::Version::parse(version)?;
+    ensure!(
+        semver::Version::parse(&client.version)? <= next
+            && semver::Version::parse(crate::VERSION)? <= next,
+        "Cannot downgrade Fleetop"
+    );
+    let bin = client
+        .destination()?
+        .parent()
+        .context("Missing installation directory")?;
+    client.check(bin, &client.version)?;
+    let work = tempfile::Builder::new()
+        .prefix(".fleetop-")
+        .tempdir_in(bin)?;
+    package.file.rewind()?;
+    client.stage(package.file, work.path())?;
+    client.check(work.path(), version)?;
+    let staged = Staged {
+        client,
+        work: work.path().to_owned(),
+    };
+    Ok((work, helper::command(&staged, version, reopen)?))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -67,20 +60,16 @@ struct Staged {
     work: PathBuf,
 }
 
-// Each package stays on the destination's filesystem. Unwind replacements in
-// reverse order if any later swap or the final startup check fails.
-fn replace(targets: &[Staged], launch: impl FnOnce() -> Result<()>) -> Result<()> {
-    let Some((first, rest)) = targets.split_first() else {
-        return launch();
-    };
-    let target = first.client.destination()?;
-    let next = first
+// Keep the original on the same filesystem until startup is acknowledged.
+fn replace(staged: &Staged, launch: impl FnOnce() -> Result<()>) -> Result<()> {
+    let target = staged.client.destination()?;
+    let next = staged
         .work
         .join(target.file_name().context("Missing filename")?);
     #[cfg(unix)]
     {
         swap::exchange(target, &next)?;
-        let result = replace(rest, launch);
+        let result = launch();
         if result.is_err() {
             swap::exchange(target, &next).context("Cannot restore original installation")?;
         }
@@ -88,8 +77,8 @@ fn replace(targets: &[Staged], launch: impl FnOnce() -> Result<()>) -> Result<()
     }
     #[cfg(windows)]
     {
-        let backup = first.work.join("previous");
-        let cli = first.client.component == Component::Cli;
+        let backup = staged.work.join("previous");
+        let cli = staged.client.component == Component::Cli;
         let installed = if cli {
             // Windows allows renaming a mapped image, but not overwriting it.
             retry(|| fs::rename(target, &backup))?;
@@ -102,7 +91,7 @@ fn replace(targets: &[Staged], launch: impl FnOnce() -> Result<()>) -> Result<()
         };
         let result = installed
             .map_err(anyhow::Error::from)
-            .and_then(|_| replace(rest, launch));
+            .and_then(|_| launch());
         if result.is_err() {
             if cli {
                 retry(|| fs::rename(&backup, target)).context("Could not restore CLI")?;
@@ -112,7 +101,7 @@ fn replace(targets: &[Staged], launch: impl FnOnce() -> Result<()>) -> Result<()
         }
         // Cleanup must not turn a live, acknowledged release into a rollback.
         if fs::remove_file(&backup).is_err() && cli && result.is_ok() {
-            let _ = fs::rename(backup, first.work.join("retired"));
+            let _ = fs::rename(backup, staged.work.join("retired"));
         }
         result
     }

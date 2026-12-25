@@ -298,6 +298,9 @@ impl Fleetop {
 impl Render for Fleetop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        if self.layout.incompatible.is_some() {
+            return self.disconnected(window, cx);
+        }
         self.animate_search(window, cx);
         let tile = self.tile_frame(window, cx);
         let now = std::time::Instant::now();
