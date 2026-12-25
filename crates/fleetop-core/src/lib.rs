@@ -23,3 +23,4 @@ mod transport;
 pub mod users;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const ICON_72_PNG: &[u8] = include_bytes!("../assets/icon-72.png");

@@ -7,7 +7,7 @@ use tray_icon::{
 use super::{Client, Connection};
 
 fn create() -> Result<TrayIcon, Box<dyn std::error::Error>> {
-    let image = image::load_from_memory(include_bytes!("icon.png"))?.into_rgba8();
+    let image = image::load_from_memory(crate::ICON_72_PNG)?.into_rgba8();
     let (width, height) = image.dimensions();
     let menu = Menu::new();
     let open = MenuItem::new("Show Fleetop", true, None);
