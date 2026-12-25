@@ -1,11 +1,12 @@
 #[cfg(windows)]
 mod windows;
+mod wire;
 
 use async_io::Timer;
 use async_process::Command;
 #[cfg(not(windows))]
 use async_process::{Child, ChildStderr, ChildStdin, ChildStdout};
-use futures_lite::{AsyncRead, AsyncReadExt, AsyncWriteExt, future};
+use futures_lite::{AsyncRead, AsyncReadExt, future};
 use std::{io, pin::pin, time::Duration};
 #[cfg(windows)]
 use windows::{ChildStderr, ChildStdin, ChildStdout, config_output, spawn_monitor};
@@ -69,7 +70,7 @@ fn command(alias: &str, resolve: bool) -> std::process::Command {
     if resolve {
         cmd.args(["-G", "--", alias]);
     } else {
-        cmd.args(["--", alias, "sh", "-s"]);
+        cmd.args(["--", alias, wire::COMMAND]);
     }
     cmd
 }
@@ -193,7 +194,7 @@ pub async fn run(
     alias: &str,
     resolved: Resolved,
     script: &str,
-    consume: impl AsyncFnOnce(String, ChildStdout) -> io::Result<()>,
+    consume: impl AsyncFnOnce(String, wire::Output) -> io::Result<()>,
 ) -> io::Result<()> {
     let cmd = command(alias, false);
     #[cfg(target_os = "macos")]
@@ -202,21 +203,14 @@ pub async fn run(
         let guard = guard_session(&mut cmd)?;
         (cmd, guard)
     };
-    let mut monitor = spawn_monitor(
+    let monitor = spawn_monitor(
         cancellable(cmd),
         #[cfg(windows)]
         resolved.executable,
     )?;
     with_diagnostics(monitor.stderr, async move {
-        connecting(async move {
-            monitor
-                .input
-                .write_all(script.replace("\r\n", "\n").as_bytes())
-                .await?;
-            monitor.input.close().await
-        })
-        .await?;
-        consume(resolved.user, monitor.output).await
+        let output = connecting(wire::start(monitor.input, monitor.output, script)).await?;
+        consume(resolved.user, output).await
     })
     .await
 }
@@ -304,7 +298,7 @@ mod tests {
         assert!(args.contains(&"ConnectTimeout=5"));
         assert!(args.contains(&"RemoteCommand=none"));
         assert!(command.get_envs().any(|(key, value)| key == "SSH_ASKPASS_REQUIRE" && value == Some("never".as_ref())));
-        assert!(args.ends_with(&["--", "train", "sh", "-s"]));
+        assert!(args.ends_with(&["--", "train", wire::COMMAND]));
     }
 
     #[test]

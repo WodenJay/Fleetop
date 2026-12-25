@@ -21,6 +21,7 @@ pub(crate) fn failure(error: &io::Error) -> (&'static str, bool) {
     let message = match error.kind() {
         NotFound => "Client not found. Check your OpenSSH installation.",
         InvalidInput => "Check the host and user in your SSH config.",
+        UnexpectedEof => return ("Connection closed.", true),
         InvalidData => "Could not read the server's response.",
         TimedOut => return ("Timed out waiting for the server.", true),
         PermissionDenied => "Access denied. Check your permissions.",
