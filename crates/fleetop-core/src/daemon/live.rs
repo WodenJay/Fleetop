@@ -605,7 +605,7 @@ impl Live {
                 Event::Resolved((alias, config)) => {
                     let mut r = self.readings.lock().unwrap();
                     if r.checking.remove(&alias).is_some() {
-                        if r.replace_collector(&alias, &config) {
+                        if r.resolve_destination(&alias, config.as_ref().ok()) {
                             resolved.insert(alias, config);
                         }
                         r.revision += 1;
@@ -682,7 +682,9 @@ impl Live {
                 let (job, ignored) = r
                     .hosts
                     .iter()
-                    .find(|h| h.alias == alias && !r.checking.contains_key(&alias) && h.live())
+                    .find(|h| h.alias == alias)
+                    .map(|h| r.checked_snapshot(h))
+                    .filter(|h| h.live())
                     .and_then(|h| h.jobs(true).find(|(p, _)| p.pid == pid))
                     .ok_or_else(|| io::Error::other("PID not found in a live sample."))?;
                 if ignored {
@@ -886,7 +888,7 @@ impl Live {
                 };
                 {
                     let mut r = self.readings.lock().unwrap();
-                    if r.retarget(&alias, config.fingerprint) {
+                    if r.resolve_destination(&alias, Some(&config)) {
                         r.revision += 1;
                         self.changed.notify_all();
                     }
@@ -1148,41 +1150,40 @@ impl Readings {
         Ok(())
     }
 
-    fn replace_collector(&mut self, alias: &str, config: &io::Result<transport::Resolved>) -> bool {
-        if let Ok(config) = config {
-            return self.retarget(alias, config.fingerprint);
-        }
-        // Keep an existing failure's retry budget, never its historical data.
-        self.confirmations.retain(|(_, target), _| target != alias);
-        let host = self.hosts.iter_mut().find(|h| h.alias == alias).unwrap();
-        *host = Snapshot {
-            alias: alias.to_owned(),
-            destination: self.revision + 1,
-            failure: host.failure.take(),
-            ..Default::default()
-        };
-        host.failure.is_none()
+    fn checked_snapshot<'a>(&'a self, host: &'a Snapshot) -> &'a Snapshot {
+        self.checking
+            .get(&host.alias)
+            .map_or(host, |check| &check.placeholder)
     }
 
-    fn retarget(&mut self, alias: &str, fingerprint: [u8; 32]) -> bool {
-        let previous = self.destinations.insert(alias.to_owned(), fingerprint);
-        if previous == Some(fingerprint) {
-            return false;
-        }
+    // A changed destination starts a new stream. Failed resolution also invalidates
+    // the evidence, but must not reset a failing connection's retry budget.
+    fn resolve_destination(&mut self, alias: &str, config: Option<&transport::Resolved>) -> bool {
         let Some(host) = self.hosts.iter_mut().find(|h| h.alias == alias) else {
             return false;
         };
-        if previous.is_none() && host.failure.is_none() {
-            return false;
-        }
+        let failure = if let Some(config) = config {
+            let previous = self
+                .destinations
+                .insert(alias.to_owned(), config.fingerprint);
+            if previous == Some(config.fingerprint)
+                || (previous.is_none() && host.failure.is_none())
+            {
+                return false;
+            }
+            self.retries.remove(alias);
+            None
+        } else {
+            host.failure.take()
+        };
         self.confirmations.retain(|(_, target), _| target != alias);
-        self.retries.remove(alias);
         *host = Snapshot {
             alias: alias.to_owned(),
             destination: self.revision + 1,
+            failure,
             ..Default::default()
         };
-        true
+        host.failure.is_none()
     }
 
     fn reconcile(&mut self) {
@@ -1261,11 +1262,7 @@ impl Readings {
                     leased.contains(&h.alias)
                 }
             })
-            .map(|h| {
-                self.checking
-                    .get(&h.alias)
-                    .map_or(h, |check| &check.placeholder)
-            })
+            .map(|h| self.checked_snapshot(h))
     }
 
     fn selected(
