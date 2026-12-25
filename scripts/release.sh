@@ -7,6 +7,15 @@ export GH_REPO=WodenJay/Fleetop
 
 die() { echo "$*" >&2; exit 1; }
 
+# Keep shared Windows binaries locked until the tests finish using them.
+run_cargo() {
+    if [[ ${OS:-} == Windows_NT ]]; then
+        pwsh -File scripts/cargo-worktree.ps1 "$@"
+    else
+        cargo "$@"
+    fi
+}
+
 # Match the push, not a PR, rehearsal, or another commit on the same ref.
 wait_for_ci() {
     local workflow=$1 ref=$2 run='' state failed job deadline=$((SECONDS + 180))
@@ -58,9 +67,9 @@ version=$(cargo metadata --locked --no-deps --format-version=1 | jq -er '[.packa
 remote_tag=$(git ls-remote origin "refs/tags/$tag")
 if [[ -n $remote_tag ]] || git show-ref --verify --quiet "refs/tags/$tag"; then die "Tag already exists: $tag"; fi
 gh auth status >/dev/null
-cargo fmt --all -- --check
-cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
-cargo test --workspace --locked --all-targets --all-features
+run_cargo fmt --all -- --check
+run_cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+run_cargo test --workspace --locked --all-targets --all-features
 clean
 git push --no-follow-tags origin "$sha:refs/heads/main"
 wait_for_ci desktop.yml main
