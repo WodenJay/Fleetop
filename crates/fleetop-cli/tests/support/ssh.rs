@@ -20,6 +20,8 @@ fn main() {
         }
         return;
     }
+    println!("@fleetop:plain");
+    io::stdout().flush().unwrap();
     let mut script = String::new();
     io::stdin().read_to_string(&mut script).unwrap();
     assert!(script.contains("@fleetop:end"));
