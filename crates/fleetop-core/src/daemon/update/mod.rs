@@ -1,6 +1,7 @@
 mod clients;
 pub mod history;
 mod install;
+pub use install::Handoff;
 pub(super) use install::run as install;
 mod release;
 #[cfg(test)]

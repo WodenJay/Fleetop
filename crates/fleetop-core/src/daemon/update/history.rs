@@ -20,7 +20,7 @@ pub fn path() -> PathBuf {
         .join("Fleetop/update-history.jsonl")
 }
 
-pub fn record(
+pub(super) fn record(
     path: &Path,
     previous: Option<String>,
     version: &str,

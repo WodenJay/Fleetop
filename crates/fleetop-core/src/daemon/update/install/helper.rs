@@ -85,7 +85,6 @@ fn reopen_desktop(desktop: &Staged) -> Result<()> {
         "Missing desktop installation"
     );
     let client = &desktop.client;
-    let ready = desktop.work.join("ready");
     let mut cmd = client.command(&client.path);
     cmd.env("FLEETOP_RESTART_DIR", desktop.work.file_name().unwrap())
         .env(
@@ -103,9 +102,9 @@ fn reopen_desktop(desktop: &Staged) -> Result<()> {
         cmd.current_dir(root).args(["--ui-smoke", "--package"]);
     }
     let mut gui = Owned(cmd.spawn()?);
-    wait(|| ready.is_file() || !matches!(gui.0.try_wait(), Ok(None)))?;
-    ensure!(gui.0.try_wait()?.is_none(), "Desktop exited during startup");
-    fs::remove_file(ready).context("Desktop did not confirm startup")?;
+    handoff::accept_window(&desktop.work, || {
+        gui.0.try_wait().map(|status| status.is_none())
+    })?;
     if daemon::home().is_some() {
         wait(|| !matches!(gui.0.try_wait(), Ok(None)))?;
     } else {
@@ -233,16 +232,8 @@ pub(crate) fn run() -> Result<()> {
         client.check(target.work.parent().unwrap(), &client.version)?;
         client.save()?;
         launch(&target, &client.version, true, false)?;
-    } else if client.component == Component::Gui && !reopen {
-        // A reopened desktop records its own update after the window is accepted.
-        if let Err(err) = history::record(
-            &history::path(),
-            Some(client.version.clone()),
-            &version,
-            trigger == Trigger::Automatic,
-        ) {
-            eprintln!("Cannot save update history: {err}");
-        }
+    } else if client.component == Component::Gui {
+        handoff::installed(&history::path(), trigger, &client.version, &version);
     }
     drop(lock);
     let desktop = (reopen && result.is_err()).then(daemon::tray::show);
