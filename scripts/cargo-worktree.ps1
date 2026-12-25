@@ -41,7 +41,25 @@ function Get-LockedOutput($line) {
     }
 }
 
+function Get-IsolatedBuildDir {
+    # GPUI repeats this path hundreds of times in sccache's Windows command line.
+    $bytes = [Text.Encoding]::UTF8.GetBytes($repo.ToUpperInvariant())
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+    $path = Join-Path $main "target\$($hash.Substring(0, 8))"
+
+    # Never let a short ID collision redirect cargo clean into another build.
+    $owner = Join-Path $path ".fleetop-$hash"
+    if (![IO.Directory]::Exists($path)) {
+        $null = New-Item -ItemType Directory -Path $path
+        [IO.File]::WriteAllText($owner, '')
+    } elseif (![IO.File]::Exists($owner)) {
+        throw "Isolated build directory already in use: $path"
+    }
+    $path
+}
+
 $oldTarget = $env:CARGO_TARGET_DIR
+$oldBuild = $env:CARGO_BUILD_BUILD_DIR
 $oldWrapper = $env:RUSTC_WRAPPER
 $oldWorktree = $env:FLEETOP_WORKTREE
 Push-Location $repo
@@ -70,6 +88,9 @@ try {
             $mutex = & "$PSScriptRoot\enter-worktree-lock.ps1" -Target ($explicitTarget ?? $env:CARGO_TARGET_DIR)
         }
         try {
+            if (!$explicitTarget -and $repo -ne $main -and $env:CARGO_TARGET_DIR -eq $localTarget) {
+                $env:CARGO_BUILD_BUILD_DIR = Get-IsolatedBuildDir
+            }
             if ($attempt) {
                 & $program @arguments
                 exit $LASTEXITCODE
@@ -98,6 +119,7 @@ try {
     }
 } finally {
     $env:CARGO_TARGET_DIR = $oldTarget
+    $env:CARGO_BUILD_BUILD_DIR = $oldBuild
     $env:RUSTC_WRAPPER = $oldWrapper
     $env:FLEETOP_WORKTREE = $oldWorktree
     Pop-Location
