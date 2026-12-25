@@ -171,8 +171,13 @@ fn cpu_status_suspends_device_filters_and_restores_them_on_return() {
         "{stats}"
     );
     app.press(KeyCode::Esc);
+    app.press(KeyCode::Char('g'));
+    app.press(KeyCode::Enter);
+    assert!(app.subscription().options.scope.groups.is_empty());
     app.press(KeyCode::Char('r'));
-    assert!(app.subscription().options.filter.mine);
+    let restored = app.subscription().options.filter;
+    assert!(restored.mine);
+    assert_eq!(restored.vendor, Some(Vendor::Nvidia));
 }
 
 #[test]

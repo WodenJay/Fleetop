@@ -6,7 +6,8 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Clone)]
 enum Choice {
     Shortcut(KeyCode),
-    Query(Box<Filters>, View),
+    Group(String),
+    IgnoreRules,
     Action(Action),
 }
 struct Entry {
@@ -205,13 +206,7 @@ impl App {
     }
 
     pub(super) fn command(&self, view: View) -> String {
-        if view == View::Inspect {
-            let mut f = self.filters.clone();
-            f.aliases = self.selected.iter().map(|k| k.alias.clone()).collect();
-            f.command(view, self.cpu, "")
-        } else {
-            self.filters.command(view, self.cpu, "")
-        }
+        self.active_filters(view).command(view, "")
     }
 
     pub(super) fn open(&mut self, key: char) {
@@ -235,26 +230,21 @@ impl App {
                 Mode::Search
             }
             'f' => {
-                text = self.filters.args(self.view, self.cpu);
+                text = self.active_filters(self.view).args(self.view);
                 Mode::Filters
             }
             'g' => {
+                let mut filters = self.active_filters(self.view);
                 for name in std::iter::once("").chain(self.org.groups()) {
-                    let mut filters = self.filters.clone();
-                    filters.aliases.clear();
-                    filters.options.scope.groups = if name.is_empty() {
-                        vec![]
-                    } else {
-                        vec![name.to_owned()]
-                    };
+                    filters.select_group(name);
                     entries.push(Entry {
                         name: if name.is_empty() {
                             "All groups".into()
                         } else {
                             name.into()
                         },
-                        command: filters.command(self.view, self.cpu, ""),
-                        choice: Choice::Query(Box::new(filters), self.view),
+                        command: filters.command(self.view, ""),
+                        choice: Choice::Group(name.to_owned()),
                     });
                 }
                 Mode::Menu(entries)
@@ -314,19 +304,16 @@ impl App {
                         "",
                     );
                 }
-                let mut rules = self.filters.clone();
-                rules.options.jobs = fleetop_core::daemon::Jobs::Rules {
-                    full_command: false,
-                };
-                rules.sort = None;
+                let mut rules = self.active_filters(View::Ps);
+                rules.select_rules();
                 entries.push(Entry {
                     name: "Ignore rules".into(),
-                    command: rules.command(View::Ps, self.cpu, ""),
-                    choice: Choice::Query(Box::new(rules), View::Ps),
+                    command: rules.command(View::Ps, ""),
+                    choice: Choice::IgnoreRules,
                 });
                 let stats = self
-                    .filters
-                    .command(View::Status, self.cpu, "--by-user --by-group");
+                    .active_filters(View::Status)
+                    .command(View::Status, "--by-user --by-group");
                 for (i, v) in View::ALL.into_iter().enumerate() {
                     if v == View::Inspect && self.selected.is_none() {
                         continue;
@@ -443,9 +430,14 @@ impl App {
                                 self.press(k);
                                 return;
                             }
-                            Choice::Query(filters, view) => {
-                                self.filters = *filters;
-                                self.change(view);
+                            Choice::Group(name) => {
+                                self.filters.select_group(&name);
+                                self.change(self.view);
+                                return;
+                            }
+                            Choice::IgnoreRules => {
+                                self.filters.select_rules();
+                                self.change(View::Ps);
                                 return;
                             }
                             Choice::Action(a) => {

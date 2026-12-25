@@ -613,19 +613,7 @@ impl Live {
             readings.revision,
             Dashboard {
                 run_id: self.run_id,
-                hosts: readings
-                    .hosts
-                    .iter()
-                    .filter(|h| {
-                        !readings
-                            .document
-                            .settings
-                            .organization
-                            .hidden
-                            .contains(&h.alias)
-                    })
-                    .map(|h| readings.destinations.checked_snapshot(h).clone())
-                    .collect(),
+                hosts: readings.scoped(None).cloned().collect(),
                 aliases: readings.sources.aliases.clone(),
                 alerts: readings.document.alerts.clone(),
                 settings: readings.document.settings.clone(),
@@ -744,16 +732,22 @@ impl Readings {
         self.leases.get(&scope.client).map_or(&[], Vec::as_slice)
     }
 
-    fn selected(&self, scope: &Scope, options: &StatusOptions) -> impl Iterator<Item = &Snapshot> {
-        let layout = &self.document.settings.organization;
-        let leased = self.leased(scope);
+    fn scoped(&self, lease: Option<&[String]>) -> impl Iterator<Item = &Snapshot> {
+        let hidden = &self.document.settings.organization.hidden;
         self.hosts
             .iter()
-            .filter(move |h| {
-                (scope.aliases.is_empty() || leased.contains(&h.alias))
-                    && options.selects(&scope.aliases, layout, &h.alias)
+            .filter(move |h| match lease {
+                Some(aliases) => aliases.contains(&h.alias),
+                None => !hidden.contains(&h.alias),
             })
             .map(|h| self.destinations.checked_snapshot(h))
+    }
+
+    fn selected(&self, scope: &Scope, options: &StatusOptions) -> impl Iterator<Item = &Snapshot> {
+        let layout = &self.document.settings.organization;
+        let lease = (!scope.aliases.is_empty()).then(|| self.leased(scope));
+        self.scoped(lease)
+            .filter(move |h| options.scope.matches(layout, &h.alias))
     }
 
     fn status(&self, scope: &Scope, options: &StatusOptions, timed_out: bool) -> (u64, Status) {

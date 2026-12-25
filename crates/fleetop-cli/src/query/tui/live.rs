@@ -85,7 +85,7 @@ impl App {
                 .cloned()
                 .collect();
         }
-        let mut options = self.filters.query(self.view, self.cpu);
+        let mut options = self.active_filters(self.view).query(self.view);
         if self.revision != 0 {
             options.fresh = false;
         }
@@ -93,7 +93,7 @@ impl App {
     }
 
     pub(super) fn detail_subscription(&self, alias: &str) -> Query {
-        let mut options = self.filters.query(View::Inspect, self.cpu);
+        let mut options = self.filters.query(View::Inspect);
         options.fresh &=
             self.revision == 0 && self.filters.options.inspect && self.status.is_none();
         Query {
