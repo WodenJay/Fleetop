@@ -66,30 +66,48 @@ PY
 ); then
     printf '%s\n' "$details"
 elif details=$(printf '%s\n' "$pids" | timeout -s KILL 1 sh -s 3<&0 2>/dev/null <<'DETAILS'
+read_uid() {
+    while read -r field real effective rest; do
+        if [ "$field" = Uid: ]; then [ -n "$effective" ]; return; fi
+    done < status
+    return 1
+}
+
 processes() {
     pids=$(cat <&3)
     [ -n "$pids" ] || return 0
     printf '%s\n' '@fleetop:process'
-    for pid in $pids; do
-        # Pin the directory across ps, like the Python reader. Reopening the
-        # numeric path after ps could attach a replacement process's command.
-        (
-            CDPATH= cd "/proc/$pid" || exit 0
-            fields=pid=,user:256=,pcpu=,etimes=
-            row=$(ps -ww -q "$pid" -o "$fields") || row=$(ps -ww -p "$pid" -o "$fields")
-            # A dead process can leave the directory open but stat unreadable.
-            ticks=$(awk 'END { sub(/^.*\) /, ""); if ($20 ~ /^[0-9]+$/) print $20 }' stat)
-            [ -n "$ticks" ] || exit 0
-            set -f
-            set -- $row
-            if [ "$#" = 4 ] && [ "$1" = "$pid" ]; then
-                printf 'ps %s %s %s %s\n' "$@"
-            fi
-            printf 'args %s %s ' "$pid" "$ticks"
-            od -An -v -tx1 cmdline | tr -d ' \n'
-            printf '\n'
-        )
-    done
+    {
+        # Capture argv before ps can observe a replacement. Pin the directory
+        # during the reads and check the effective UID on both sides of argv.
+        for pid in $pids; do
+            (
+                CDPATH= cd "/proc/$pid" || exit 0
+                read_uid || exit 0
+                uid=$effective
+                ticks=$(awk 'END { sub(/^.*\) /, ""); if ($20 ~ /^[0-9]+$/) print $20 }' stat)
+                [ -n "$ticks" ] || exit 0
+                args=$(od -An -v -tx1 cmdline) || args=
+                read_uid && [ "$uid" = "$effective" ] || exit 0
+                printf 'args %s %s %s ' "$pid" "$uid" "$ticks"
+                printf '%s' "$args" | tr -d ' \n'
+                printf '\n'
+            )
+        done
+        ps -ww -p "$(printf '%s' "$pids" | tr '\n' ',')" -o pid=,euid=,user:256=,pcpu=,etimes=
+    } | awk '
+        $1 == "args" { uid[$2] = $3; start[$2] = $4; argv[$2] = $5; next }
+        NF == 5 && ($1 in uid) && $2 == uid[$1] {
+            path = "/proc/" $1 "/stat"
+            ok = (getline stat < path)
+            close(path)
+            if (ok != 1 || !sub(/^.*\) /, "", stat)) next
+            split(stat, f, " ")
+            if (f[20] != start[$1]) next
+            print "ps", $1, $3, $4, $5
+            print "args", $1, start[$1], argv[$1]
+        }
+    '
 }
 
 # Use a single ps for login names, not lifetime %CPU or full command lines.
