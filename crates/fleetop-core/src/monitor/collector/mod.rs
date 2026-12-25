@@ -26,7 +26,8 @@ fn assemble(extra_sources: &str) -> String {
         include_str!("tpu.sh"),
     );
     let sample = include_str!("sample.sh");
-    format!("sources() {{\n{SOURCES}\n{extra_sources}\n}}\n{sample}")
+    let interval = super::SAMPLE_INTERVAL.as_secs();
+    format!("sources() {{\n{SOURCES}\n{extra_sources}\n}}\ninterval={interval}\n{sample}")
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -76,6 +77,10 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
         fs::write(metrics.join(name), body).unwrap();
     }
     let script = script
+        .replace(
+            "while :; do",
+            &format!("while [ \"$FRAME\" -lt {count} ]; do FRAME=$((FRAME+1))"),
+        )
         .replace("/proc/", "metrics/")
         .replace("/sys/", "sys/")
         .replace("/var/run/utmp", "metrics/utmp")
@@ -91,11 +96,11 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
         .args([
             "-c",
             &format!(
-                r#"export FRAME=1
+                r#"export FRAME=0
 getconf() {{ echo 8; }}
 users() {{ cat "$1"; }}
 ps() {{ case ",$3," in *",$JOB_PID,"*) echo "$JOB_PID lee 25 60";; esac; }}
-sleep() {{ [ "$FRAME" -lt {count} ] || exit 0; FRAME=$((FRAME+1)); }}
+sleep() {{ [ "$1" = 10 ]; }}
 {script}"#
             ),
         ])

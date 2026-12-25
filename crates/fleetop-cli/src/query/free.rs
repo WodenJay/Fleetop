@@ -36,7 +36,7 @@ Options:
 
 Starts background monitoring for all unhidden servers. Named hidden servers
 are monitored only for the query or watch. Reuses connected samples up to
-3 seconds old. Free requires complete process visibility, no
+15 seconds old. Free requires complete process visibility, no
 non-ignored jobs and no positive utilization. Use alert add for a lasting
 notification.
 

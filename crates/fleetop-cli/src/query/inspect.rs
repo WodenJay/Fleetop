@@ -27,7 +27,7 @@ Options:
   -h, --help        Show this guide
 
 Starts monitoring all unhidden servers. Hidden targets are monitored only
-for this request. Reuses connected samples up to 3 seconds old. Ignored jobs
+for this request. Reuses connected samples up to 15 seconds old. Ignored jobs
 are omitted. Missing readings appear as an em dash or null. A trailing +
 marks partial memory attribution.
 

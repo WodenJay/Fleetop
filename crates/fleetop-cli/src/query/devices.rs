@@ -33,7 +33,7 @@ Options:
   -h, --help        Show this guide
 
 Matching devices keep all co-users. Starts background monitoring for all unhidden servers. Reuses connected
-samples up to 3 seconds old. Free requires complete process visibility, no
+samples up to 15 seconds old. Free requires complete process visibility, no
 non-ignored jobs and no positive utilization. Ignored jobs count toward measured
 memory but not user totals. A trailing + marks partial memory. An em dash
 means unavailable. Memory is used/total in MiB; job age is in seconds.

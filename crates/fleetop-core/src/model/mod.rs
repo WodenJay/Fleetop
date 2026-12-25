@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 
-const MAX_SAMPLE_AGE: time::Duration = time::Duration::seconds(3);
+// Allow five seconds of jitter between ten-second collection rounds.
+const MAX_SAMPLE_AGE: time::Duration = time::Duration::seconds(15);
 
 /// Consecutive availability evidence for one Server.
 #[derive(Default)]
