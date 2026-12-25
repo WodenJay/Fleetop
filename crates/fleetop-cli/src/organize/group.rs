@@ -142,15 +142,7 @@ Examples:
         let org = &mut settings.organization;
         let change = match action {
             "move" => {
-                for alias in &words[2..] {
-                    if !inventory.contains(alias) {
-                        errors.push(Error {
-                            code: "unknown_alias",
-                            alias: Some(alias.clone()),
-                            ..Error::input(format!("Unknown SSH alias: {alias}"))
-                        });
-                    }
-                }
+                errors.extend(super::unknown_aliases(&words[2..], inventory));
                 org.move_to_group(name, if errors.is_empty() { &words[2..] } else { &[] })
             }
             "rename" => {

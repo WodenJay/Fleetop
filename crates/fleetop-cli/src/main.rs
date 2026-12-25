@@ -1,16 +1,13 @@
 mod alert;
 mod daemon;
 mod filters;
-mod group;
 mod hosts;
-mod note;
 mod organize;
 mod output;
 mod query;
 mod reconnect;
 mod rules;
 mod update;
-mod visibility;
 
 use output::Error;
 use std::process::ExitCode;
@@ -155,11 +152,11 @@ fn main() -> ExitCode {
         }
         "ignore" | "unignore" => return rules::run(command, options, args, errors),
         "daemon" => return daemon::run(options, args, errors),
-        "group" => return group::run(options, args, errors),
+        "group" => return organize::group::run(options, args, errors),
         "hosts" => return hosts::run(options, args, errors),
         "alert" => return alert::run(options, args, errors),
-        "note" => return note::run(options, args, errors),
-        "hide" | "unhide" => return visibility::run(command, options, args, errors),
+        "note" => return organize::note::run(options, args, errors),
+        "hide" | "unhide" => return organize::visibility::run(command, options, args, errors),
         "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),
         "" | "help" | "gui" => (),
         _ => errors.push(Error::input(format!("Unknown command: {command}"))),

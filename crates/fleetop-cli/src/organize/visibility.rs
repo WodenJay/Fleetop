@@ -2,7 +2,6 @@ use crate::{
     Options,
     output::{self, Error},
 };
-use fleetop_core::daemon::Client;
 use std::{io, process::ExitCode};
 
 pub fn run(
@@ -56,50 +55,19 @@ Examples:
     }
     if aliases.is_empty() {
         errors.push(Error::input("Specify at least one SSH alias."));
-    } else {
-        match Client::inventory() {
-            Ok((inventory, _)) => {
-                for alias in &aliases {
-                    if !inventory.contains(alias) {
-                        errors.push(Error {
-                            code: "unknown_alias",
-                            vendor: None,
-                            alias: Some(alias.clone()),
-                            message: format!("Unknown SSH alias: {alias}"),
-                        });
-                    }
-                }
-            }
-            Err(e) => {
-                let code = if errors.is_empty() { 1 } else { 2 };
-                errors.push(Error {
-                    code: "settings_read",
-                    vendor: None,
-                    alias: None,
-                    message: e.to_string(),
-                });
-                return output::failure(command, options.json, code, &errors);
-            }
-        }
-    }
-    if !errors.is_empty() {
         return output::failure(command, options.json, 2, &errors);
     }
-    let result = Client::edit(|inventory, settings| {
+    if let Err(code) = super::validate_batch(command, options.json, &aliases, errors) {
+        return code;
+    }
+    let result = super::edit(&aliases, |org| {
         for alias in &aliases {
-            if !inventory.contains(alias) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("Unknown SSH alias: {alias}"),
-                ));
-            }
             if hidden {
-                settings.organization.hidden.insert(alias.clone());
+                org.hidden.insert(alias.clone());
             } else {
-                settings.organization.hidden.remove(alias);
+                org.hidden.remove(alias);
             }
         }
-        Ok(())
     });
     if let Err(e) = result {
         let invalid = e.kind() == io::ErrorKind::InvalidInput;

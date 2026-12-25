@@ -105,29 +105,17 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
         Ok(current) => current,
         Err(e) => return failure(e),
     };
-    let unknown = || format!("Unknown SSH alias: {alias}");
-    if !aliases.contains(alias) {
-        errors.push(Error {
-            code: "unknown_alias",
-            alias: Some(alias.clone()),
-            ..Error::input(unknown())
-        });
-    }
+    let target = std::slice::from_ref(alias);
+    errors.extend(super::unknown_aliases(target, &aliases));
     if !errors.is_empty() {
         return output::failure(command, options.json, 2, &errors);
     }
     let mut note = organization.note(alias).cloned();
     if action != "get" {
         let text = values.get(2).map_or("", String::as_str);
-        if let Err(e) = Client::edit(|aliases, settings| {
-            if !aliases.contains(alias) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, unknown()));
-            }
-            settings
-                .organization
-                .set_note(alias, text, OffsetDateTime::now_utc().unix_timestamp());
-            note = settings.organization.note(alias).cloned();
-            Ok(())
+        if let Err(e) = super::edit(target, |org| {
+            org.set_note(alias, text, OffsetDateTime::now_utc().unix_timestamp());
+            note = org.note(alias).cloned();
         }) {
             return failure(e);
         }
