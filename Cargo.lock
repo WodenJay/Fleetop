@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "fleetop-cli"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fleetop-core",
  "libc",
@@ -1637,7 +1637,7 @@ dependencies = [
 
 [[package]]
 name = "fleetop-core"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "fleetop-gui"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
