@@ -166,9 +166,14 @@ AMD
     #[test]
     fn pid_reuse_during_ps_cannot_attach_the_replacement_command() {
         let ps = r#"
+            case "$*" in
+                -e*) exit 0 ;;
+                *user*) owner="lee " ;;
+            esac
+            cd "$HOME" || exit 1
             /bin/mv "metrics/$JOB_PID" metrics/original
             /bin/mv metrics/42 "metrics/$JOB_PID"
-            echo "$JOB_PID 25 60"
+            echo "$JOB_PID ${owner}25 60"
         "#;
         let script = assemble(&format!(
             r#"
@@ -176,11 +181,15 @@ AMD
     printf 'replacement\000' > metrics/42/cmdline
 {AMD_JOB}"#
         ));
-        let host = sample_tools(&script, &[("ps", Some(ps))], 1).pop().unwrap();
-        assert_eq!(
-            host.processes.unwrap()[0].command_text(),
-            Some("python train.py")
-        );
+        for tools in [
+            vec![("ps", Some(ps))],
+            vec![("ps", Some(ps)), ("python3", None)],
+        ] {
+            let host = sample_tools(&script, &tools, 1).pop().unwrap();
+            let jobs = host.processes.unwrap();
+            assert_eq!(jobs[0].command_text(), Some("python train.py"));
+            assert_eq!(jobs[0].devices.len(), 1);
+        }
     }
 
     #[test]

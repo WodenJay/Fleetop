@@ -70,15 +70,25 @@ processes() {
     pids=$(cat <&3)
     [ -n "$pids" ] || return 0
     printf '%s\n' '@fleetop:process'
-    ps -ww -p "$(printf '%s' "$pids" | tr '\n' ',')" -o pid=,user:256=,pcpu=,etimes= |
-        awk 'NF == 4 { print "ps", $1, $2, $3, $4 }'
     for pid in $pids; do
-        # stat field 22 follows the parenthesized name (which can contain ')').
-        ticks=$(awk 'END { sub(/^.*\) /, ""); if ($20 ~ /^[0-9]+$/) print $20 }' "/proc/$pid/stat")
-        # Never send arbitrary argv bytes, including newlines, as frame lines.
-        printf 'args %s %s ' "$pid" "${ticks:--}"
-        od -An -v -tx1 "/proc/$pid/cmdline" | tr -d ' \n'
-        printf '\n'
+        # Pin the directory across ps, like the Python reader. Reopening the
+        # numeric path after ps could attach a replacement process's command.
+        (
+            CDPATH= cd "/proc/$pid" || exit 0
+            fields=pid=,user:256=,pcpu=,etimes=
+            row=$(ps -ww -q "$pid" -o "$fields") || row=$(ps -ww -p "$pid" -o "$fields")
+            # A dead process can leave the directory open but stat unreadable.
+            ticks=$(awk 'END { sub(/^.*\) /, ""); if ($20 ~ /^[0-9]+$/) print $20 }' stat)
+            [ -n "$ticks" ] || exit 0
+            set -f
+            set -- $row
+            if [ "$#" = 4 ] && [ "$1" = "$pid" ]; then
+                printf 'ps %s %s %s %s\n' "$@"
+            fi
+            printf 'args %s %s ' "$pid" "$ticks"
+            od -An -v -tx1 cmdline | tr -d ' \n'
+            printf '\n'
+        )
     done
 }
 
