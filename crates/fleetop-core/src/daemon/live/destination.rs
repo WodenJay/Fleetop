@@ -106,6 +106,7 @@ impl Readings {
         } else {
             host.failure.take()
         };
+        self.streams.remove(alias);
         self.confirmations.retain(|(_, target), _| target != alias);
         *host = Snapshot {
             alias: alias.to_owned(),
@@ -151,13 +152,13 @@ impl Readings {
             aliases.contains(alias)
                 && (needed(alias) || self.destinations.parked.contains_key(alias))
         });
-        self.confirmations
-            .retain(|(_, alias), _| aliases.contains(alias) && needed(alias));
+        let active = |alias: &String| aliases.contains(alias) && needed(alias);
+        self.confirmations.retain(|(_, alias), _| active(alias));
         self.destinations
             .fingerprints
             .retain(|alias, _| aliases.contains(alias));
-        self.retries
-            .retain(|alias, _| aliases.contains(alias) && needed(alias));
+        self.streams.retain(|alias, _| active(alias));
+        self.retries.retain(|alias, _| active(alias));
         for alias in aliases.iter().filter(|alias| needed(alias)) {
             if !self.hosts.iter().any(|h| h.alias == *alias) {
                 let failure = self.destinations.parked.remove(alias);

@@ -11,11 +11,15 @@ mod tpu_tests;
 use crate::model::{Snapshot, Vendor};
 
 pub(super) fn streaming_script() -> String {
-    let interval = super::SAMPLE_INTERVAL.as_secs();
+    let schedule = scheduled_script(super::SAMPLE_INTERVAL.as_secs());
+    let gate = include_str!("stream.sh");
+    format!("{schedule}\n{gate}")
+}
+
+fn scheduled_script(interval: u64) -> String {
     let round = script().replace('\'', r#"'\''"#);
     let schedule = include_str!("schedule.sh");
-    let gate = include_str!("stream.sh");
-    format!("interval={interval}\nround='{round}'\n{schedule}\n{gate}")
+    format!("interval={interval}\nround='{round}'\n{schedule}")
 }
 
 fn script() -> String {
@@ -54,7 +58,7 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
     let dir = crate::support::Home::new();
     let ps = r#"case "$*" in
     -e*) echo "$JOB_PID lee" ;;
-    *user*) echo "$JOB_PID lee 25 60" ;;
+    *user*) echo "$JOB_PID 1000 lee 25 60" ;;
     *-q*) exit 1 ;;
     *) echo "$JOB_PID 25 60" ;;
 esac"#;
@@ -78,6 +82,7 @@ esac"#;
     let job = metrics.join(JOB_PID.to_string());
     fs::create_dir_all(&job).unwrap();
     fs::create_dir(metrics.join("42")).unwrap();
+    fs::write(job.join("status"), b"Uid:\t1000\t1000\t1000\t1000\n").unwrap();
     fs::write(job.join("cmdline"), b"python\0train.py\0").unwrap();
     fs::write(
         job.join("stat"),
@@ -166,21 +171,47 @@ AMD
     #[test]
     fn pid_reuse_during_ps_cannot_attach_the_replacement_command() {
         let ps = r#"
+            case "$*" in
+                -e*) exit 0 ;;
+                *user*) owner="1000 lee " ;;
+            esac
+            cd "$HOME" || exit 1
             /bin/mv "metrics/$JOB_PID" metrics/original
             /bin/mv metrics/42 "metrics/$JOB_PID"
-            echo "$JOB_PID 25 60"
+            echo "$JOB_PID ${owner}25 60"
         "#;
         let script = assemble(&format!(
             r#"
     cat "metrics/$JOB_PID/stat" > metrics/42/stat
+    cat "metrics/$JOB_PID/status" > metrics/42/status
     printf 'replacement\000' > metrics/42/cmdline
 {AMD_JOB}"#
         ));
-        let host = sample_tools(&script, &[("ps", Some(ps))], 1).pop().unwrap();
-        assert_eq!(
-            host.processes.unwrap()[0].command_text(),
-            Some("python train.py")
-        );
+        for tools in [
+            vec![("ps", Some(ps))],
+            vec![("ps", Some(ps)), ("python3", None)],
+        ] {
+            let host = sample_tools(&script, &tools, 1).pop().unwrap();
+            let jobs = host.processes.unwrap();
+            assert_eq!(jobs[0].command_text(), Some("python train.py"));
+            assert_eq!(jobs[0].devices.len(), 1);
+        }
+    }
+
+    #[test]
+    fn shell_keeps_device_usage_without_attributing_a_changed_login() {
+        let ps = r#"
+            case "$*" in
+                -e*) exit 0 ;;
+                *) echo "$JOB_PID 1001 other 25 60" ;;
+            esac
+        "#;
+        let tools = [("ps", Some(ps)), ("python3", None)];
+        let host = sample_tools(&assemble(AMD_JOB), &tools, 1).pop().unwrap();
+        let jobs = host.processes.unwrap();
+        assert_eq!(jobs[0].devices.len(), 1);
+        assert!(jobs[0].user.is_none());
+        assert!(jobs[0].command_text().is_none());
     }
 
     #[test]

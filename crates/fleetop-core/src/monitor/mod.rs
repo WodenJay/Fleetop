@@ -13,17 +13,26 @@ use std::{io, time::Duration};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(10);
 
+pub(crate) struct Failure {
+    pub message: &'static str,
+    pub transient: bool,
+}
+
 // Only recognized network and stream failures may be retried early.
-pub(crate) fn failure(error: &io::Error) -> (&'static str, bool) {
+pub(crate) fn failure(error: &io::Error) -> Failure {
     use io::ErrorKind::*;
     // OpenSSH reports connection failures on stderr, not as distinct exit codes.
+    let transient = |message| Failure {
+        message,
+        transient: true,
+    };
     let detail = error.to_string();
     let message = match error.kind() {
         NotFound => "Client not found. Check your OpenSSH installation.",
         InvalidInput => "Check the host and user in your SSH config.",
-        UnexpectedEof => return ("Connection closed.", true),
+        UnexpectedEof => return transient("Connection closed."),
         InvalidData => "Could not read the server's response.",
-        TimedOut => return ("Timed out waiting for the server.", true),
+        TimedOut => return transient("Timed out waiting for the server."),
         PermissionDenied => "Access denied. Check your permissions.",
         _ if detail.contains("Host key verification failed")
             || detail.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") =>
@@ -34,25 +43,28 @@ pub(crate) fn failure(error: &io::Error) -> (&'static str, bool) {
             "Permission denied. Check your SSH user and key."
         }
         _ if detail.contains("Could not resolve hostname") => {
-            return ("Host not found. Check the hostname and network.", true);
+            return transient("Host not found. Check the hostname and network.");
         }
         _ if detail.contains("Connection refused") => {
-            return ("Connection refused. Check the SSH port.", true);
+            return transient("Connection refused. Check the SSH port.");
         }
-        _ if detail.contains("Connection timed out") => return ("Connection timed out.", true),
+        _ if detail.contains("Connection timed out") => return transient("Connection timed out."),
         _ if detail.contains("No route to host") || detail.contains("Network is unreachable") => {
-            return ("Server unreachable. Check your network.", true);
+            return transient("Server unreachable. Check your network.");
         }
         _ if detail.contains("connection closed")
             || detail.contains("Connection closed")
             || detail.contains("Connection lost")
             || detail.contains("Connection reset") =>
         {
-            return ("Connection closed.", true);
+            return transient("Connection closed.");
         }
         _ => "Connection failed. Try connecting in a terminal.",
     };
-    (message, false)
+    Failure {
+        message,
+        transient: false,
+    }
 }
 
 pub(crate) type Demand = async_channel::Receiver<Option<time::OffsetDateTime>>;
@@ -78,6 +90,7 @@ pub(crate) enum Update {
     Sample(Box<Reading>),
 }
 
+#[derive(Default)]
 pub(crate) struct Reading {
     pub latest: Snapshot,
     pub deferred: bool,
@@ -254,7 +267,7 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        assert_eq!(failure(&err).0, "Timed out waiting for the server.");
+        assert_eq!(failure(&err).message, "Timed out waiting for the server.");
     }
 
     #[test]
@@ -275,7 +288,7 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(failure(&error).1);
+        assert!(failure(&error).transient);
     }
 
     #[test]
@@ -326,7 +339,7 @@ mod tests {
                 "Connection failed. Try connecting in a terminal.",
             ),
         ] {
-            assert_eq!(failure(&io::Error::other(diagnostic)).0, message);
+            assert_eq!(failure(&io::Error::other(diagnostic)).message, message);
         }
     }
 }
