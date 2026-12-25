@@ -1,0 +1,97 @@
+name: Release target
+
+on:
+  workflow_call:
+    inputs:
+      os: { type: string, required: true }
+      target: { type: string, required: true }
+      tag: { type: string, required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 90
+    env:
+      FLEETOP_DISTRIBUTION: '1'
+      TAG: ${{ inputs.tag }}
+      TARGET: ${{ inputs.target }}
+    outputs:
+      gui: ${{ steps.package.outputs.gui }}
+      cli: ${{ steps.package.outputs.cli }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libssl-dev libvulkan1 squashfs-tools desktop-file-utils
+      - run: rustup update stable --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: release-${{ inputs.target }}
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+      - run: cargo +stable build --workspace --locked --release
+      - name: Package both clients
+        id: package
+        shell: bash
+        run: |
+          gui=$(bash packaging/package.sh "$TAG" "$TARGET")
+          cli=$(bash packaging/cli.sh "$TAG" "$TARGET")
+          echo "gui=$gui" >> "$GITHUB_OUTPUT"
+          echo "cli=$cli" >> "$GITHUB_OUTPUT"
+      - name: Compile test executables
+        shell: bash
+        run: bash packaging/release-tests.sh pack
+      # Cargo cannot precompile doctests with --no-run.
+      - run: cargo +stable test --workspace --locked --release --doc
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: tests-${{ inputs.target }}
+          path: tests.tar
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: package-${{ inputs.target }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+
+  test:
+    needs: build
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1 libxkbcommon-x11-0 libwayland-client0 \
+            libxcb1 libvulkan1 mesa-vulkan-drivers xvfb xauth xdotool
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: package-${{ inputs.target }}
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: tests-${{ inputs.target }}
+      - name: Test packaged clients, replacement and relaunch
+        shell: bash
+        env:
+          GUI: ${{ needs.build.outputs.gui }}
+          CLI: ${{ needs.build.outputs.cli }}
+        run: |
+          [[ -f "$GUI" && -f "$CLI" ]]
+          if [[ $RUNNER_OS == Linux ]]; then chmod +x "$GUI"; fi
+          export FLEETOP_TEST_GUI="$GITHUB_WORKSPACE/$GUI"
+          export FLEETOP_TEST_CLI="$GITHUB_WORKSPACE/$CLI"
+          bash packaging/release-tests.sh run
+      - name: Open AppImage and verify restart acknowledgment without FUSE
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1440x900x24' bash scripts/desktop-smoke.sh dist/*.AppImage

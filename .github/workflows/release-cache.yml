@@ -1,0 +1,45 @@
+name: Warm release cache
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Let a cold build finish even if another commit lands on main.
+concurrency: release-cache-${{ github.ref }}
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, target: windows-x86_64 }
+          - { os: macos-26, target: macos-aarch64 }
+          - { os: macos-26-intel, target: macos-x86_64 }
+          - { os: ubuntu-24.04, target: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: linux-aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      FLEETOP_DISTRIBUTION: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: { persist-credentials: false }
+      - run: rustup update stable --no-self-update
+      # Match release-target.yml without downloading a complete cache on every push.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: cache
+        with:
+          shared-key: release-${{ matrix.target }}
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libssl-dev libvulkan1
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo +stable build --workspace --locked --release

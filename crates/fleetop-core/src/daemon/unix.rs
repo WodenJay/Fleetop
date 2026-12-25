@@ -121,6 +121,7 @@ impl Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn isolated_restart_reclaims_only_the_stale_socket() {
@@ -136,18 +137,27 @@ mod tests {
                 .unwrap(),
         );
         // A concurrent fork can retain the listener until its child execs.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(2);
         while local().connect().unwrap().is_some() {
-            assert!(std::time::Instant::now() < deadline, "socket still live");
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(Instant::now() < deadline, "socket still live");
+            std::thread::sleep(Duration::from_millis(20));
         }
         assert!(path.exists());
         let (listener, owner) = local().listen().unwrap();
-        assert!(local().listen().is_err());
+        assert!(matches!(local().listen(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
         assert!(local().connect().unwrap().is_some());
         drop(owner);
         assert!(!path.exists());
-        let (_replacement, _owner) = local().listen().unwrap();
+        // A concurrent fork can also retain the lock descriptor until exec.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (_replacement, _owner) = loop {
+            match local().listen() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                result => break result.unwrap(),
+            }
+        };
         drop(listener);
         assert!(local().connect().unwrap().is_some());
     }

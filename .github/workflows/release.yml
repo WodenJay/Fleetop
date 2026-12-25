@@ -50,45 +50,11 @@ jobs:
           - { os: macos-26-intel, target: macos-x86_64 }
           - { os: ubuntu-24.04, target: linux-x86_64 }
           - { os: ubuntu-24.04-arm, target: linux-aarch64 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    env:
-      FLEETOP_DISTRIBUTION: '1'
-      TAG: ${{ needs.version.outputs.tag }}
-      TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: { persist-credentials: false }
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libxkbcommon-x11-dev libwayland-dev \
-            libxcb1-dev libssl-dev libvulkan1 squashfs-tools desktop-file-utils \
-            mesa-vulkan-drivers xvfb xauth xdotool
-      - run: rustup update stable --no-self-update
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: rehearsal-${{ matrix.target }}
-          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-      - run: cargo +stable build --workspace --locked --release
-      - name: Package both clients and test replacement and relaunch
-        shell: bash
-        run: |
-          gui=$(bash packaging/package.sh "$TAG" "$TARGET")
-          export FLEETOP_TEST_GUI="$GITHUB_WORKSPACE/$gui"
-          archive=$(bash packaging/cli.sh "$TAG" "$TARGET")
-          export FLEETOP_TEST_CLI="$GITHUB_WORKSPACE/$archive"
-          cargo +stable test --workspace --locked --release
-      - name: Open AppImage and verify restart acknowledgment without FUSE
-        if: runner.os == 'Linux'
-        run: |
-          xvfb-run -a -s '-screen 0 1440x900x24' bash scripts/desktop-smoke.sh dist/*.AppImage
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: package-${{ matrix.target }}
-          path: dist/*
-          if-no-files-found: error
-          compression-level: 0
+    uses: ./.github/workflows/release-target.yml
+    with:
+      os: ${{ matrix.os }}
+      target: ${{ matrix.target }}
+      tag: ${{ needs.version.outputs.tag }}
 
   crate:
     needs: version
