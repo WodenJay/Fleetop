@@ -31,6 +31,11 @@ _Code_: `user`, `Allocation::user`; your own login is `ssh_user`, UI "You".
 The readings from one Server at one sampling time. A Snapshot can be incomplete
 if some readings were unavailable.
 
+**Lazy stream**:
+A monitoring mode in which Servers continue sampling but defer sending readings
+until the GUI or CLI needs them. Availability alerts remain active even when
+both clients are closed.
+
 **Occupancy**:
 Whether an Accelerator is free, taken or unknown. Free requires a complete
 process list, no non-ignored processes and no positive utilization reading.
