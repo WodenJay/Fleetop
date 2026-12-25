@@ -18,10 +18,10 @@ pub(super) fn accept_window(
     fs::remove_file(ready).context("Desktop did not confirm startup")
 }
 
-pub(super) fn installed(history: &Path, trigger: Trigger, previous: &str, version: &str) {
+pub(super) fn record_if_closed(history: &Path, trigger: Trigger, previous: &str, version: &str) {
     // A reopened desktop records its own version after the helper accepts it.
     if trigger != Trigger::Reopen {
-        record(
+        record_best_effort(
             history,
             Some(previous.to_owned()),
             version,
@@ -30,7 +30,7 @@ pub(super) fn installed(history: &Path, trigger: Trigger, previous: &str, versio
     }
 }
 
-fn record(path: &Path, previous: Option<String>, version: &str, automatic: bool) {
+fn record_best_effort(path: &Path, previous: Option<String>, version: &str, automatic: bool) {
     if let Err(err) = history::record(path, previous, version, automatic) {
         eprintln!("Cannot save update history: {err}");
     }
@@ -69,7 +69,7 @@ impl Handoff {
             async_io::Timer::after(Duration::from_millis(50)).await;
         }
         accepted();
-        record(history, self.previous, crate::VERSION, self.automatic);
+        record_best_effort(history, self.previous, crate::VERSION, self.automatic);
         // v0.1.2 and earlier have no helper to remove the backup.
         #[cfg(windows)]
         if legacy {
@@ -116,7 +116,7 @@ mod tests {
         assert!(block_on(poll_once(&mut opening)).is_none());
         assert!(draft.exists());
         accept_window(work, || Ok(true))?;
-        installed(&history, Trigger::Reopen, "0.6.7", crate::VERSION);
+        record_if_closed(&history, Trigger::Reopen, "0.6.7", crate::VERSION);
         block_on(opening);
         assert!(!draft.exists());
         let entries = history::read(&history)?;
@@ -130,8 +130,8 @@ mod tests {
     fn closed_desktop_records_each_accepted_upgrade_once() -> Result<()> {
         let dir = crate::support::Home::new();
         let path = dir.path().join("history");
-        installed(&path, Trigger::Manual, "1.0.0", "1.0.1");
-        installed(&path, Trigger::Automatic, "1.0.1", "1.0.2");
+        record_if_closed(&path, Trigger::Manual, "1.0.0", "1.0.1");
+        record_if_closed(&path, Trigger::Automatic, "1.0.1", "1.0.2");
         let entries = history::read(&path)?;
         assert_eq!(entries.len(), 2);
         assert!(entries[0].automatic);

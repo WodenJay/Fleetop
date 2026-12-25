@@ -233,7 +233,7 @@ pub(crate) fn run() -> Result<()> {
         client.save()?;
         launch(&target, &client.version, true, false)?;
     } else if client.component == Component::Gui {
-        handoff::installed(&history::path(), trigger, &client.version, &version);
+        handoff::record_if_closed(&history::path(), trigger, &client.version, &version);
     }
     drop(lock);
     let desktop = (reopen && result.is_err()).then(daemon::tray::show);
