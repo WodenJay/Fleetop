@@ -26,8 +26,8 @@ mod inspect;
 pub use inspect::Point as HistoryPoint;
 mod live;
 pub use live::{
-    Dashboard, Device, Job, JobDevice, Jobs, Outcome, Reconnect, RuleStatus, Server, Settings,
-    State, Status, StatusOptions,
+    Dashboard, Device, IgnoreTarget, Job, JobDevice, Jobs, Outcome, Reconnect, RuleStatus, Server,
+    Settings, State, Status, StatusOptions,
 };
 use local::{Endpoint, Stream};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -538,8 +538,21 @@ impl Client {
         lease.next_status()?;
         lease
             .client
-            .change(live::Change::Ignore { alias, pid })
+            .change(live::Change::Ignore {
+                alias,
+                pid,
+                expected: None,
+            })
             .map(drop)
+    }
+
+    pub fn ignore_selected(&mut self, target: IgnoreTarget) -> io::Result<()> {
+        self.change(live::Change::Ignore {
+            alias: target.alias.clone(),
+            pid: target.pid,
+            expected: Some(target),
+        })
+        .map(drop)
     }
 
     pub fn unignore(alias: String, id: String) -> io::Result<()> {

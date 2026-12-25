@@ -329,6 +329,44 @@ fn redirected_tables_are_plain_and_wide_preserves_long_values() {
 }
 
 #[test]
+fn interactive_queries_require_a_terminal_before_starting_monitoring() {
+    for cmd in ["tui", "status", "inspect", "devices", "free", "ps"] {
+        let help = run(&[cmd, "--help"]);
+        assert!(help.status.success(), "{cmd}: {help:?}");
+        let guide = String::from_utf8_lossy(&help.stdout);
+        assert!(guide.contains("tui"));
+        if cmd == "tui" {
+            assert!(
+                guide.contains("Overview")
+                    && guide.contains("Ctrl+P")
+                    && !guide.contains("--count N")
+            );
+        }
+        let root = Home::new();
+        let home = root.path();
+        std::fs::create_dir(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/config"), "Host train").unwrap();
+        let args = if cmd == "tui" {
+            vec![cmd]
+        } else {
+            vec![cmd, "train", "--tui"]
+        };
+        let out = inventory(home, &args);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("interactive terminal"),
+            "{out:?}"
+        );
+    }
+    for flag in ["--watch", "--json"] {
+        let out = run(&["free", "--tui", flag]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&[out.stderr, out.stdout].concat()).contains("combine"));
+    }
+}
+
+#[test]
 fn help_command_describes_its_own_usage() {
     assert_eq!(run(&["help"]).stdout, run(&[]).stdout);
     let long = run(&["help", "--help"]);

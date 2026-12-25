@@ -1,0 +1,307 @@
+use super::*;
+use crossterm::event::{KeyEventKind, MouseButton, MouseEventKind};
+use fleetop_core::{
+    daemon::Alert,
+    settings::{self, SettingsFile},
+};
+use std::{
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::Instant,
+};
+
+pub(super) struct Query {
+    pub aliases: Vec<String>,
+    pub options: StatusOptions,
+}
+
+struct Metadata {
+    inventory: Vec<String>,
+    org: Organization,
+    alerts: Vec<Alert>,
+}
+
+struct Reading {
+    status: Status,
+    metadata: Option<Metadata>,
+}
+
+// Dropping the receiver releases this view's lease. A slow first sample or
+// reconnect must never block terminal cleanup or navigation.
+fn monitor(query: Query) -> Receiver<io::Result<Reading>> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let run = || -> io::Result<()> {
+            let mut client = Client::connect()?.ok_or(io::ErrorKind::NotConnected)?;
+            let metadata = !query.options.inspect;
+            let wait = query.options.fresh;
+            let mut feed = client.subscribe(query.aliases).with_options(query.options);
+            let mut next = Instant::now();
+            let mut status = if wait {
+                feed.next_status()?
+            } else {
+                feed.refresh()?
+            };
+            loop {
+                let update = if metadata && Instant::now() >= next {
+                    let (inventory, org) = Client::inventory()?;
+                    next = Instant::now() + Duration::from_secs(4);
+                    Some(Metadata {
+                        inventory,
+                        org,
+                        alerts: Client::alerts()?,
+                    })
+                } else {
+                    None
+                };
+                if tx
+                    .send(Ok(Reading {
+                        status,
+                        metadata: update,
+                    }))
+                    .is_err()
+                {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(800));
+                status = feed.refresh()?;
+            }
+        };
+        if let Err(e) = run() {
+            let _ = tx.send(Err(e));
+        }
+    });
+    rx
+}
+
+impl App {
+    pub(super) fn subscription(&self) -> Query {
+        let mut aliases = self.filters.aliases.clone();
+        if self.hidden && aliases.is_empty() {
+            aliases = self
+                .inventory
+                .iter()
+                .filter(|a| self.filters.options.scope.matches(&self.org, a))
+                .cloned()
+                .collect();
+        }
+        let mut options = self.filters.query(self.view);
+        if self.revision != 0 {
+            options.fresh = false;
+        }
+        Query { aliases, options }
+    }
+
+    pub(super) fn detail_subscription(&self, alias: &str) -> Query {
+        let mut options = self.filters.query(View::Inspect);
+        options.fresh &=
+            self.revision == 0 && self.filters.options.inspect && self.status.is_none();
+        Query {
+            aliases: vec![alias.to_owned()],
+            options,
+        }
+    }
+
+    fn event(&mut self, event: Event) -> bool {
+        match event {
+            Event::Key(k) if k.kind != KeyEventKind::Release => {
+                if k.modifiers.contains(KeyModifiers::CONTROL) {
+                    match k.code {
+                        KeyCode::Char('c') => return true,
+                        KeyCode::Char('p') if self.panel.is_none() => {
+                            self.press(KeyCode::Char(':'))
+                        }
+                        KeyCode::Char('u') if self.panel.is_some() => self.press(KeyCode::Delete),
+                        _ => (),
+                    }
+                } else if k.code == KeyCode::Char('q') && self.panel.is_none() {
+                    return true;
+                } else if k.kind != KeyEventKind::Repeat
+                    || !matches!(k.code, KeyCode::Enter | KeyCode::Char('y'))
+                {
+                    self.press(k.code);
+                }
+            }
+            Event::Mouse(m) => match m.kind {
+                MouseEventKind::Down(MouseButton::Left) => self.click(m.column, m.row),
+                MouseEventKind::Down(MouseButton::Right) if self.panel.is_none() => {
+                    self.point(m.column, m.row, true);
+                    self.press(KeyCode::Char(':'));
+                }
+                MouseEventKind::Moved if self.panel.is_none() => self.point(m.column, m.row, false),
+                MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                    let down = m.kind == MouseEventKind::ScrollDown;
+                    if self.panel.is_some() || self.stats {
+                        self.press(if down { KeyCode::Down } else { KeyCode::Up });
+                    } else if self.origin.is_some() && m.column >= self.list.width {
+                        self.detail_scroll =
+                            self.detail_scroll
+                                .saturating_add_signed(if down { 3 } else { -3 });
+                    } else if self.origin.is_some() {
+                        self.press(if down { KeyCode::Down } else { KeyCode::Up });
+                    } else {
+                        self.scroll = self.scroll.saturating_add_signed(if down { 3 } else { -3 });
+                        self.hover.clear();
+                    }
+                }
+                _ => (),
+            },
+            Event::Resize(..) => self.reveal = true,
+            _ => (),
+        }
+        false
+    }
+
+    fn interact(&mut self, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
+        let mut revision = self.revision;
+        let mut list = monitor(self.subscription());
+        let mut detail = None;
+        let mut target = None;
+        let (send, done) = mpsc::channel();
+        let mut busy = false;
+        let mut dirty = true;
+        loop {
+            if revision != self.revision {
+                revision = self.revision;
+                list = monitor(self.subscription());
+                dirty = true;
+            }
+            let alias = self
+                .origin
+                .as_ref()
+                .and(self.selected.as_ref())
+                .map(|k| k.alias.clone());
+            if alias != target {
+                self.detail = None;
+                target = alias;
+                detail = target
+                    .as_ref()
+                    .map(|a| monitor(self.detail_subscription(a)));
+            }
+            if let Ok(frame) = list.try_recv() {
+                let frame = frame?;
+                if let Some(meta) = frame.metadata {
+                    if self.hidden && self.inventory != meta.inventory {
+                        self.revision += 1;
+                    }
+                    self.inventory = meta.inventory;
+                    self.org = meta.org;
+                    self.alerts = meta.alerts;
+                }
+                if self.status.is_none() || (!self.paused && self.panel.is_none() && !busy) {
+                    self.update(frame.status, Instant::now());
+                    dirty = true;
+                }
+            }
+            if let Some(rx) = &detail
+                && let Ok(frame) = rx.try_recv()
+            {
+                let frame = frame?;
+                if self.detail.is_none() || (!self.paused && self.panel.is_none()) {
+                    self.detail = Some(frame.status);
+                    dirty = true;
+                }
+            }
+            if let Some(r) = self.pending.take() {
+                if busy {
+                    self.message = "Wait for the previous command".into();
+                } else {
+                    busy = true;
+                    self.message = "Applying…".into();
+                    let reply = send.clone();
+                    thread::spawn(move || {
+                        let _ = reply.send(r.action.apply(&r.targets, &r.input));
+                    });
+                }
+            }
+            if let Ok(result) = done.try_recv() {
+                busy = false;
+                if result.is_ok() {
+                    self.marked.clear();
+                }
+                self.message = result.unwrap_or_else(|e| match e.kind() {
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Other
+                        if e.raw_os_error().is_none() =>
+                    {
+                        e.to_string()
+                    }
+                    io::ErrorKind::PermissionDenied => {
+                        "Permission denied. Check access to Fleetop settings.".into()
+                    }
+                    _ => "Command failed. Check the connection and try again.".into(),
+                });
+                self.revision += 1;
+                dirty = true;
+            }
+            dirty |= self.tick(Instant::now());
+            if dirty {
+                terminal.draw(|f| self.draw(f))?;
+                dirty = false;
+            }
+            if event::poll(Duration::from_millis(45))? {
+                if self.event(event::read()?) || self.quit {
+                    return Ok(());
+                }
+                dirty = true;
+            }
+        }
+    }
+}
+
+struct Screen;
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+        ratatui::restore();
+    }
+}
+
+pub(in crate::query) fn run(
+    command: &str,
+    aliases: Vec<String>,
+    query: StatusOptions,
+    flags: &ReportFlags,
+    no_color: bool,
+) -> io::Result<ExitCode> {
+    let _client = Client::start()?;
+    let initial = Filters {
+        aliases,
+        options: query,
+        sort: flags.ps.sort.clone(),
+    };
+    let view = View::ALL
+        .into_iter()
+        .find(|v| v.name() == command)
+        .unwrap_or_default();
+    let (mut file, prefs) = SettingsFile::open::<Preferences>(
+        &settings::path()
+            .ok_or(io::ErrorKind::NotFound)?
+            .with_file_name("tui.json"),
+    )?;
+    let previous = prefs.clone();
+    let mut app = App {
+        filters: initial.clone(),
+        initial,
+        prefs,
+        mono: no_color || std::env::var_os("NO_COLOR").is_some(),
+        stats: flags.by_user || flags.by_group,
+        ..Default::default()
+    };
+    if view == View::Inspect {
+        app.selected = Some(Key::server(&app.filters.aliases[0]));
+        app.inspect();
+    } else {
+        app.change(view);
+        app.revision = 0;
+    }
+    {
+        let _screen = Screen;
+        let mut terminal = ratatui::try_init()?;
+        execute!(io::stdout(), EnableMouseCapture)?;
+        app.interact(&mut terminal)?;
+    }
+    if previous != app.prefs {
+        file.save(&app.prefs)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}

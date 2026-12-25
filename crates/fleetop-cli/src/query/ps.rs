@@ -55,7 +55,7 @@ pub(super) struct Flags {
     all: bool,
     ignored: bool,
     full_command: bool,
-    sort: Option<String>,
+    pub(super) sort: Option<String>,
 }
 
 impl Flags {
@@ -197,25 +197,7 @@ impl Flags {
     fn sort(&self, jobs: &mut [Row<'_>]) {
         jobs.sort_by(|left, right| {
             let (a, b) = (left.job, right.job);
-            let order = match self.sort.as_deref() {
-                Some("user") => a.user.cmp(&b.user),
-                Some("pid") => a.pid.cmp(&b.pid),
-                Some("memory") => b.memory_mib.cmp(&a.memory_mib),
-                Some("cpu") => b
-                    .cpu_percent
-                    .partial_cmp(&a.cpu_percent)
-                    .unwrap_or(std::cmp::Ordering::Equal),
-                Some("runtime") => b.runtime_seconds.cmp(&a.runtime_seconds),
-                Some("command") => command(a).cmp(&command(b)),
-                _ => a
-                    .devices
-                    .iter()
-                    .map(device_key)
-                    .cmp(b.devices.iter().map(device_key)),
-            };
-            order
-                .then_with(|| a.pid.cmp(&b.pid))
-                .then_with(|| left.alias.cmp(right.alias))
+            compare(a, b, self.sort.as_deref()).then_with(|| left.alias.cmp(right.alias))
         });
     }
 
@@ -271,6 +253,26 @@ impl Flags {
             rows.iter().map(|r| r.each_ref().map(Option::as_deref)),
         );
     }
+}
+
+pub(super) fn compare(a: &Job, b: &Job, sort: Option<&str>) -> std::cmp::Ordering {
+    let order = match sort {
+        Some("user") => a.user.cmp(&b.user),
+        Some("pid") => a.pid.cmp(&b.pid),
+        Some("memory") => b.memory_mib.cmp(&a.memory_mib),
+        Some("cpu") => b
+            .cpu_percent
+            .partial_cmp(&a.cpu_percent)
+            .unwrap_or(std::cmp::Ordering::Equal),
+        Some("runtime") => b.runtime_seconds.cmp(&a.runtime_seconds),
+        Some("command") => command(a).cmp(&command(b)),
+        _ => a
+            .devices
+            .iter()
+            .map(device_key)
+            .cmp(b.devices.iter().map(device_key)),
+    };
+    order.then_with(|| a.pid.cmp(&b.pid))
 }
 
 fn command(job: &Job) -> Option<&str> {

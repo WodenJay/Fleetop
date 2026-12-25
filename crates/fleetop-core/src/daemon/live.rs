@@ -140,8 +140,45 @@ pub struct JobDevice {
     pub memory_mib: Option<u64>,
 }
 
+// Keep confirmation identity on the private status channel, out of job reports.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct IgnoreTarget {
+    pub(super) alias: String,
+    pub(super) pid: u32,
+    start: Option<u64>,
+    user: String,
+    command: [u8; 32],
+}
+
+impl IgnoreTarget {
+    fn new(alias: &str, job: &crate::model::Process) -> Option<Self> {
+        Some(Self {
+            alias: alias.into(),
+            pid: job.pid,
+            start: job.start_ticks,
+            user: job.user.clone()?,
+            command: job.command.as_ref()?.hash,
+        })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+}
+
+impl Status {
+    pub fn ignore_target(&self, alias: &str, pid: u32) -> Option<IgnoreTarget> {
+        self.ignore_targets
+            .iter()
+            .find(|t| t.alias == alias && t.pid == pid)
+            .cloned()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ignore_targets: Vec<IgnoreTarget>,
     pub servers: Vec<Server>,
     pub has_free_evidence: bool,
     pub removed: Vec<String>,
@@ -407,6 +444,8 @@ pub(super) enum Change {
     Ignore {
         alias: String,
         pid: u32,
+        #[serde(default)]
+        expected: Option<IgnoreTarget>,
     },
     Preferences(Fields),
     #[serde(skip)]
@@ -680,7 +719,11 @@ impl Live {
         };
         match change {
             Change::Discover => unreachable!(),
-            Change::Ignore { alias, pid } => {
+            Change::Ignore {
+                alias,
+                pid,
+                expected,
+            } => {
                 let (job, ignored) = r
                     .hosts
                     .iter()
@@ -689,6 +732,9 @@ impl Live {
                     .filter(|h| h.live())
                     .and_then(|h| h.jobs(true).find(|(p, _)| p.pid == pid))
                     .ok_or_else(|| io::Error::other("PID not found in a live sample."))?;
+                if expected.is_some() && expected != IgnoreTarget::new(&alias, job) {
+                    return Err(io::Error::other("Process changed. Select it again."));
+                }
                 if ignored {
                     return Ok(r.settings_revision);
                 }
@@ -1315,6 +1361,7 @@ impl Readings {
         let settings = &self.document.settings;
         let mut servers = Vec::new();
         let mut device_data = BTreeMap::new();
+        let mut ignore_targets = Vec::new();
         let mut has_free_evidence = false;
         let mut inspection = None;
         let mut live = Vec::new();
@@ -1343,6 +1390,13 @@ impl Readings {
             };
             if eligible {
                 live.push(host);
+                if options.watch && matches!(options.jobs, Jobs::List { .. }) && !options.inspect {
+                    ignore_targets.extend(
+                        host.jobs(false)
+                            .filter(|(p, _)| selection.process(p))
+                            .filter_map(|(p, _)| IgnoreTarget::new(&host.alias, p)),
+                    );
+                }
                 device_data.insert(
                     host.alias.clone(),
                     super::devices::DeviceData::new(host, &devices, &selection),
@@ -1419,6 +1473,7 @@ impl Readings {
                 removed,
                 inspection,
                 device_data,
+                ignore_targets,
                 summary,
                 users,
                 groups,
