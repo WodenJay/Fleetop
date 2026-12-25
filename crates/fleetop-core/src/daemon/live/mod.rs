@@ -517,12 +517,12 @@ impl Live {
             };
             let (result, _) = futures_lite::future::zip(connect, async {
                 while let Ok(event) = recv.recv().await {
-                    let mut sample = match event {
+                    let sample = match event {
                         monitor::Update::Ready(ticket) => {
                             self.ready(&alias, ticket);
                             continue;
                         }
-                        monitor::Update::Sample(sample) => *sample,
+                        monitor::Update::Sample(sample) => sample,
                     };
                     // Hold evidence until ssh -G confirms the destination. A
                     // changed destination cancels this task and its held sample.
@@ -531,20 +531,7 @@ impl Live {
                         let Some(resume) = pending else { break };
                         let _ = resume.recv().await;
                     }
-                    self.update(&alias, |host, settings, cutoff| {
-                        let evidence = !sample.deferred && cutoff.is_none();
-                        if !sample.deferred
-                            && let Some(at) = cutoff
-                        {
-                            sample.latest.last_seen = sample.latest.last_seen.min(Some(at));
-                        }
-                        if let Some(rules) = settings.ignored.get(&alias) {
-                            sample.latest.apply_rules(rules);
-                        }
-                        sample.latest.destination = host.destination;
-                        sample.apply(host);
-                        evidence
-                    });
+                    self.update(&alias, Ok(sample));
                     if let Some(reply) = attempt.take() {
                         let _ = reply.send(Ok(()));
                     }
@@ -555,29 +542,18 @@ impl Live {
                 return;
             };
             let (message, transient) = monitor::failure(&error);
-            let delay = super::home()
-                .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
-                .and_then(|ms| ms.parse::<u32>().ok())
-                .map(|ms| Duration::from_millis(ms.into()));
-            self.update(&alias, |host, _, _| {
-                host.connection_failed_at(message.into(), transient, Instant::now(), delay);
-                true
-            });
+            self.update(&alias, Err((message, transient)));
             if let Some(reply) = attempt.take() {
                 let _ = reply.send(Err(message.into()));
             }
         }
     }
 
-    fn update(
-        &self,
-        alias: &str,
-        change: impl FnOnce(&mut Snapshot, &Settings, Option<OffsetDateTime>) -> bool,
-    ) {
+    fn update(&self, alias: &str, reading: Result<Box<monitor::Reading>, (&str, bool)>) {
         let mut readings = self.readings.lock().unwrap();
-        let cutoff = readings.streams.get(alias).and_then(demand::Stream::cutoff);
         let Readings {
             hosts,
+            streams,
             document,
             confirmations,
             retries,
@@ -587,7 +563,27 @@ impl Live {
         let Some(host) = hosts.iter_mut().find(|h| h.alias == alias) else {
             return;
         };
-        let evidence = change(host, &document.settings, cutoff);
+        let evidence = match reading {
+            Ok(mut sample) => {
+                let Some(stream) = streams.get(alias) else {
+                    return;
+                };
+                if let Some(rules) = document.settings.ignored.get(alias) {
+                    sample.latest.apply_rules(rules);
+                }
+                sample.latest.destination = host.destination;
+                stream.apply(*sample, host)
+            }
+            Err((message, transient)) => {
+                streams.remove(alias);
+                let delay = super::home()
+                    .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
+                    .and_then(|ms| ms.parse::<u32>().ok())
+                    .map(|ms| Duration::from_millis(ms.into()));
+                host.connection_failed_at(message.into(), transient, Instant::now(), delay);
+                true
+            }
+        };
         if let Some(failure) = &host.failure {
             retries.insert(alias.to_owned(), Retry::new(failure.retry_at));
         }

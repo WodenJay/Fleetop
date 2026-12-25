@@ -1,4 +1,4 @@
-use super::{Document, Live, Readings};
+use super::{Document, Live, Readings, Snapshot, monitor};
 use std::sync::Arc;
 use time::OffsetDateTime;
 
@@ -17,22 +17,43 @@ enum State {
 }
 
 impl Stream {
-    fn request(&mut self, active: bool) {
-        let now = OffsetDateTime::now_utc();
+    fn request(&mut self, active: bool, now: OffsetDateTime) {
+        // A superseded wake cannot make an earlier in-flight reading newer.
+        let paused_at = self.cutoff().unwrap_or(now);
         self.state = if active {
             State::Waking {
                 ticket: now,
-                paused_at: self.cutoff().unwrap_or(now),
+                paused_at,
             }
         } else {
-            State::Paused(now)
+            State::Paused(paused_at)
         };
         let _ = self.control.force_send(active.then_some(now));
     }
 
-    // Until the matching acknowledgement, even an ordinary frame can be
-    // left over from the previous viewer. It cannot prove freshness.
-    pub(super) fn cutoff(&self) -> Option<OffsetDateTime> {
+    fn ready(&mut self, ticket: OffsetDateTime) -> bool {
+        if !matches!(self.state, State::Waking { ticket: expected, .. } if expected == ticket) {
+            return false;
+        }
+        self.state = State::Streaming;
+        true
+    }
+
+    // Only live readings advance an alert. An ordinary frame received before
+    // the matching acknowledgement may still belong to the previous viewer.
+    pub(super) fn apply(&self, mut sample: monitor::Reading, host: &mut Snapshot) -> bool {
+        let cutoff = self.cutoff();
+        if !sample.deferred
+            && let Some(at) = cutoff
+        {
+            sample.latest.last_seen = sample.latest.last_seen.min(Some(at));
+        }
+        let live = !sample.deferred && cutoff.is_none();
+        sample.apply(host);
+        live
+    }
+
+    fn cutoff(&self) -> Option<OffsetDateTime> {
         match self.state {
             State::Paused(at) => Some(at),
             State::Waking { paused_at, .. } => Some(paused_at),
@@ -57,20 +78,23 @@ impl Readings {
             control,
             state: State::Streaming,
         };
-        stream.request(needed(&self.document, self.clients, alias));
+        stream.request(
+            needed(&self.document, self.clients, alias),
+            OffsetDateTime::now_utc(),
+        );
         self.streams.insert(alias.into(), stream);
         demand
     }
 
     pub(super) fn refresh_streams(&mut self) {
-        self.streams.retain(|alias, stream| {
+        // The last queued frame still needs its cutoff after SSH closes.
+        for (alias, stream) in &mut self.streams {
             let active = needed(&self.document, self.clients, alias);
             let was_active = !matches!(stream.state, State::Paused(_));
             if active != was_active {
-                stream.request(active);
+                stream.request(active, OffsetDateTime::now_utc());
             }
-            !stream.control.is_closed()
-        });
+        }
     }
 
     // A successful SSH handshake, not a local sample, establishes connectivity.
@@ -101,10 +125,10 @@ impl Live {
 
     pub(super) fn ready(&self, alias: &str, ticket: OffsetDateTime) {
         let mut r = self.readings.lock().unwrap();
-        if let Some(stream) = r.streams.get_mut(alias)
-            && matches!(stream.state, State::Waking { ticket: expected, .. } if expected == ticket)
+        if r.streams
+            .get_mut(alias)
+            .is_some_and(|stream| stream.ready(ticket))
         {
-            stream.state = State::Streaming;
             self.changed.notify_all();
         }
     }
@@ -117,5 +141,40 @@ impl Drop for Viewer {
         if r.clients == 0 {
             r.refresh_streams();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_current_wake_can_release_live_evidence() {
+        let (control, _demand) = async_channel::bounded(1);
+        let mut stream = Stream {
+            control,
+            state: State::Streaming,
+        };
+        let at = |sec| OffsetDateTime::from_unix_timestamp(sec).unwrap();
+        stream.request(false, at(1));
+        stream.request(true, at(2));
+        stream.request(false, at(3));
+        stream.request(true, at(4));
+        assert!(!stream.ready(at(2)));
+
+        let mut host = Snapshot::default();
+        let reading = |sec, deferred| {
+            let mut sample = monitor::Reading::default();
+            sample.latest.last_seen = Some(at(sec));
+            sample.deferred = deferred;
+            sample
+        };
+        assert!(!stream.apply(reading(5, false), &mut host));
+        assert_eq!(host.last_seen, Some(at(1)));
+        assert!(stream.ready(at(4)));
+        assert!(!stream.apply(reading(3, true), &mut host));
+        assert_eq!(host.last_seen, Some(at(3)));
+        assert!(stream.apply(reading(6, false), &mut host));
+        assert_eq!(host.last_seen, Some(at(6)));
     }
 }

@@ -78,6 +78,7 @@ pub(crate) enum Update {
     Sample(Box<Reading>),
 }
 
+#[derive(Default)]
 pub(crate) struct Reading {
     pub latest: Snapshot,
     pub deferred: bool,
