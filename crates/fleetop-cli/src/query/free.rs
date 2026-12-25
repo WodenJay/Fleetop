@@ -4,7 +4,7 @@ use crate::{
 };
 use fleetop_core::summary::FreeServer;
 
-pub const HELP: &str = "List confirmed free accelerators by server and vendor.
+pub(super) const HELP: &str = "List confirmed free accelerators by server and vendor.
 
 Usage: fleetop free [OPTIONS] [ALIAS...]
 
@@ -45,7 +45,7 @@ Examples:
   fleetop free train eval --fresh --json
   fleetop free --watch --count 10";
 
-pub fn report(
+pub(super) fn report(
     options: &Options,
     servers: &[FreeServer],
     share: bool,

@@ -8,7 +8,7 @@ use std::{
     vec::IntoIter,
 };
 
-pub const HELP: &str =
+pub(super) const HELP: &str =
     "  --watch           Refresh in place, append frames when redirected, or print
                     one JSON object per line with --json. Ctrl+C stops this
                     watch. Without --watch, show one result.
@@ -51,14 +51,14 @@ fn handle_interrupt() -> io::Result<()> {
 }
 
 #[derive(Default)]
-pub struct Watch {
-    pub enabled: bool,
+pub(super) struct Watch {
+    pub(super) enabled: bool,
     interval: Option<Duration>,
     count: Option<u64>,
 }
 
 impl Watch {
-    pub fn flag(
+    pub(super) fn flag(
         &mut self,
         arg: &str,
         args: &mut Peekable<IntoIter<String>>,
@@ -98,7 +98,7 @@ impl Watch {
         true
     }
 
-    pub fn run(
+    pub(super) fn run(
         &self,
         aliases: Vec<String>,
         query: StatusOptions,
@@ -128,7 +128,7 @@ impl Watch {
         }
     }
 
-    pub fn validate(&self, errors: &mut Vec<Error>) {
+    pub(super) fn validate(&self, errors: &mut Vec<Error>) {
         if !self.enabled {
             if self.interval.is_some() {
                 errors.push(Error::input("--interval requires --watch."));

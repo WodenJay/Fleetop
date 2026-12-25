@@ -1,7 +1,12 @@
+mod devices;
+mod free;
+mod inspect;
+mod ps;
+mod watch;
+
 use crate::{
     Options,
     output::{self, Error},
-    watch,
 };
 use fleetop_core::{
     daemon::{Client, Server, State, Status, StatusOptions},
@@ -61,7 +66,6 @@ pub fn run(
         free_only: command == "free",
         ..Default::default()
     };
-    let mut ps = crate::ps::Flags::default();
     let mut timeout = None;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
@@ -69,7 +73,7 @@ pub fn run(
         match arg.as_str() {
             _ if watch.flag(&arg, &mut args, &mut errors) => (),
             _ if options.flag(&arg) => (),
-            _ if job_option && ps.flag(&arg, &mut args, &mut errors) => (),
+            _ if job_option && flags.ps.flag(&arg, &mut args, &mut errors) => (),
             "--require-match" if command != "inspect" => flags.require_match = true,
             "--fresh" => query.fresh = true,
             "--history" if command == "inspect" => query.history = true,
@@ -95,15 +99,14 @@ pub fn run(
             "--by-user" if command == "status" => flags.by_user = true,
             "--by-group" if command == "status" => flags.by_group = true,
             "--share" if command == "free" => flags.share = true,
-            _ if command != "inspect"
-                && crate::filters::flag(
-                    command,
-                    &arg,
-                    &mut args,
-                    &mut query.scope,
-                    &mut query.filter,
-                    &mut errors,
-                ) => {}
+            _ if crate::filters::flag(
+                command,
+                &arg,
+                &mut args,
+                &mut query.scope,
+                &mut query.filter,
+                &mut errors,
+            ) => {}
             _ if arg.starts_with('-') => {
                 errors.push(Error::input(format!("Unknown option: {arg}")))
             }
@@ -119,7 +122,7 @@ pub fn run(
     }
     query.inspect = command == "inspect";
     if command == "ps" || query.inspect {
-        query.jobs = ps.jobs(&mut errors);
+        query.jobs = flags.ps.jobs(&mut errors);
     }
     if flags.share && options.json {
         errors.push(Error::input("Do not combine --share with --json."));
@@ -133,10 +136,10 @@ pub fn run(
     }
     if options.help {
         let help = match command {
-            "inspect" => crate::inspect::HELP,
-            "devices" => crate::devices::HELP,
-            "free" => crate::free::HELP,
-            "ps" => crate::ps::HELP,
+            "inspect" => inspect::HELP,
+            "devices" => devices::HELP,
+            "free" => free::HELP,
+            "ps" => ps::HELP,
             _ => HELP,
         };
         println!(
@@ -146,13 +149,7 @@ pub fn run(
         );
         return ExitCode::SUCCESS;
     }
-    let display = |status: &Status| {
-        if command == "ps" {
-            ps.report(&options, status, flags.require_match)
-        } else {
-            report(command, &options, status, &flags, &aliases)
-        }
-    };
+    let display = |status: &Status| report(command, &options, status, &flags, &aliases);
     let result = if watch.enabled {
         watch.run(aliases.clone(), query, options.json, display)
     } else {
@@ -178,6 +175,7 @@ pub fn run(
 
 #[derive(Default)]
 struct ReportFlags {
+    ps: ps::Flags,
     require_match: bool,
     by_user: bool,
     by_group: bool,
@@ -191,14 +189,12 @@ fn report(
     flags: &ReportFlags,
     aliases: &[String],
 ) -> ExitCode {
-    let ReportFlags {
-        require_match,
-        by_user,
-        by_group,
-        share,
-    } = *flags;
     let mut errors = Error::removed(status);
-    let mut usable = status.has_free_evidence;
+    let mut usable = if command == "ps" {
+        status.servers.is_empty() && errors.is_empty()
+    } else {
+        status.has_free_evidence
+    };
     for row in &status.servers {
         errors.extend(connection_error(row));
         let diagnostics = if matches!(command, "devices" | "inspect") {
@@ -208,15 +204,24 @@ fn report(
         };
         let failures = diagnostics.iter().filter(|d| {
             d.code.is_failure()
-                || (command == "inspect" && d.code == fleetop_core::model::Cause::Incomplete)
+                || (matches!(command, "inspect" | "ps")
+                    && d.code == fleetop_core::model::Cause::Incomplete)
         });
-        usable |= row.error.is_none()
-            && (matches!(command, "status" | "inspect")
-                || failures.clone().next().is_none()
-                || !row.devices.is_empty());
+        usable |= match command {
+            "ps" => row.jobs.is_some() || !row.rules.is_empty(),
+            "status" | "inspect" => row.error.is_none(),
+            _ => {
+                row.error.is_none()
+                    && (failures.clone().next().is_none() || !row.devices.is_empty())
+            }
+        };
         for diagnostic in failures {
             errors.push(Error {
-                code: "vendor_error",
+                code: if command == "ps" {
+                    "process_error"
+                } else {
+                    "vendor_error"
+                },
                 alias: Some(row.alias.clone()),
                 vendor: Some(diagnostic.vendor),
                 message: format!("{}: {}", row.alias, diagnostic.message()),
@@ -227,10 +232,14 @@ fn report(
     let empty = match command {
         "free" => free.as_ref().is_none_or(Vec::is_empty),
         "devices" => status.servers.iter().all(|s| s.devices.is_empty()),
+        "ps" => status
+            .servers
+            .iter()
+            .all(|s| s.jobs.as_ref().is_none_or(Vec::is_empty) && s.rules.is_empty()),
         _ => status.servers.is_empty(),
     };
     let (outcome, code) = if errors.is_empty() {
-        ("success", if require_match && empty { 5 } else { 0 })
+        ("success", if flags.require_match && empty { 5 } else { 0 })
     } else if !usable {
         ("error", 1)
     } else {
@@ -240,23 +249,25 @@ fn report(
         if !aliases.is_empty() {
             servers.sort_by_key(|s| aliases.iter().position(|alias| alias == s.alias));
         }
-        crate::free::report(options, &servers, share, outcome, &errors);
+        free::report(options, &servers, flags.share, outcome, &errors);
     } else if command == "inspect" {
-        crate::inspect::report(options, status, outcome, &errors);
+        inspect::report(options, status, outcome, &errors);
     } else if command == "devices" {
-        crate::devices::report(options, status, outcome, &errors);
+        devices::report(options, status, outcome, &errors);
+    } else if command == "ps" {
+        flags.ps.report(options, status, usable, outcome, &errors);
     } else if options.json {
         let mut data = serde_json::json!({"servers": status.servers, "summary": status.summary});
-        if by_user {
+        if flags.by_user {
             data["users"] = serde_json::json!(status.users);
         }
-        if by_group {
+        if flags.by_group {
             data["groups"] = serde_json::json!(status.groups);
         }
         output::report("status", outcome, data, &errors);
     } else {
         render(options, status);
-        if by_group {
+        if flags.by_group {
             for (name, counts) in &status.groups {
                 render_summary(
                     &format!("{}: ", name.replace(char::is_control, " ")),
@@ -264,7 +275,7 @@ fn report(
                 );
             }
         }
-        if by_user {
+        if flags.by_user {
             render_users(options, status);
         }
     }
@@ -304,7 +315,7 @@ fn render_users(options: &Options, status: &Status) {
     );
 }
 
-pub(super) fn connection_error(row: &Server) -> Option<Error> {
+fn connection_error(row: &Server) -> Option<Error> {
     let message = row.error.as_ref()?;
     let mut message = format!("{}: {message}", row.alias);
     let code = if row.state == State::Unreachable {

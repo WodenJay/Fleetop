@@ -1,13 +1,13 @@
+use super::devices::{self, value};
 use crate::{
     Options,
-    devices::{self, value},
     output::{self, Error, line},
 };
 use fleetop_core::daemon::{HistoryPoint, State, Status};
 use serde_json::json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-pub const HELP: &str = "Show one server's system, accelerators, jobs and note.
+pub(super) const HELP: &str = "Show one server's system, accelerators, jobs and note.
 
 Usage: fleetop inspect [OPTIONS] <ALIAS>
 
@@ -35,7 +35,7 @@ Examples:
   fleetop inspect train --history
   fleetop inspect train --watch --count 3 --json";
 
-pub fn report(options: &Options, status: &Status, outcome: &str, errors: &[Error]) {
+pub(super) fn report(options: &Options, status: &Status, outcome: &str, errors: &[Error]) {
     let Some((s, info)) = status.servers.first().zip(status.inspection.as_ref()) else {
         if options.json {
             output::report("inspect", outcome, (), errors);
@@ -126,7 +126,7 @@ pub fn report(options: &Options, status: &Status, outcome: &str, errors: &[Error
         match &s.jobs {
             None => line("—"),
             Some(jobs) if jobs.is_empty() => line("No visible jobs"),
-            Some(_) => crate::ps::Flags::render_server(options, s),
+            Some(_) => super::ps::Flags::render_server(options, s),
         }
     }
     line("\nNote");

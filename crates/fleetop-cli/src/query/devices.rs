@@ -8,7 +8,7 @@ use fleetop_core::{
 };
 use serde::Serialize;
 
-pub const HELP: &str = "List accelerators, their users and hardware readings.
+pub(super) const HELP: &str = "List accelerators, their users and hardware readings.
 
 Usage: fleetop devices [OPTIONS] [ALIAS...]
 
@@ -169,7 +169,7 @@ pub(super) fn rows(status: &Status) -> Vec<Row<'_>> {
         .collect()
 }
 
-pub fn report(options: &Options, status: &Status, outcome: &str, errors: &[Error]) {
+pub(super) fn report(options: &Options, status: &Status, outcome: &str, errors: &[Error]) {
     let rows = rows(status);
     if options.json {
         let servers: Vec<_> = status.servers.iter().map(|s| serde_json::json!({

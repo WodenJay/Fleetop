@@ -207,6 +207,18 @@ fn requested_process_evidence_distinguishes_partial_empty_and_unavailable() {
     let empty = fleet.json(&["ps", "empty", "--require-match"], 5);
     assert_eq!(empty["data"]["jobs"], json!([]));
     fleet.json(&["ps", "empty", "denied"], 3);
+    for (alias, code, expected) in [
+        ("empty", 5, "success"),
+        ("denied", 1, "error"),
+        ("mixed", 3, "partial"),
+    ] {
+        let watched = fleet.json(
+            &["ps", alias, "--watch", "--count", "1", "--require-match"],
+            code,
+        );
+        assert_eq!(watched["status"], expected);
+        assert_eq!(watched["data"]["jobs"].is_null(), alias == "denied");
+    }
 }
 
 #[test]

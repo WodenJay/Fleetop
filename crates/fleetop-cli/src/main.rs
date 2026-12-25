@@ -1,21 +1,16 @@
 mod alert;
 mod daemon;
-mod devices;
 mod filters;
-mod free;
 mod group;
 mod hosts;
-mod inspect;
 mod note;
 mod organize;
 mod output;
-mod ps;
 mod query;
 mod reconnect;
 mod rules;
 mod update;
 mod visibility;
-mod watch;
 
 use output::Error;
 use std::process::ExitCode;

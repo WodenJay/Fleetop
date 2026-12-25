@@ -3,9 +3,7 @@ use crate::{
     output::{self, Error},
 };
 use fleetop_core::daemon::{Job, Jobs, RuleStatus, Status};
-use fleetop_core::model::Cause;
 use serde::Serialize;
-use std::process::ExitCode;
 
 #[derive(Serialize)]
 struct Row<'a> {
@@ -14,7 +12,7 @@ struct Row<'a> {
     job: &'a Job,
 }
 
-pub const HELP: &str = "List jobs using accelerators, one row per server and PID.
+pub(super) const HELP: &str = "List jobs using accelerators, one row per server and PID.
 
 Usage: fleetop ps [OPTIONS] [ALIAS...]
 
@@ -53,7 +51,7 @@ Examples:
   fleetop ps --watch --count 3 --json";
 
 #[derive(Default)]
-pub struct Flags {
+pub(super) struct Flags {
     all: bool,
     ignored: bool,
     full_command: bool,
@@ -61,7 +59,7 @@ pub struct Flags {
 }
 
 impl Flags {
-    pub fn flag(
+    pub(super) fn flag(
         &mut self,
         arg: &str,
         args: &mut std::iter::Peekable<std::vec::IntoIter<String>>,
@@ -89,7 +87,7 @@ impl Flags {
         true
     }
 
-    pub fn jobs(&self, errors: &mut Vec<Error>) -> Jobs {
+    pub(super) fn jobs(&self, errors: &mut Vec<Error>) -> Jobs {
         if self.ignored {
             if self.all || self.sort.is_some() {
                 errors.push(Error::input(
@@ -106,26 +104,17 @@ impl Flags {
         }
     }
 
-    pub fn report(&self, options: &Options, status: &Status, require_match: bool) -> ExitCode {
+    pub(super) fn report(
+        &self,
+        options: &Options,
+        status: &Status,
+        usable: bool,
+        outcome: &str,
+        errors: &[Error],
+    ) {
         let mut jobs = vec![];
-        let mut errors = Error::removed(status);
         let mut servers = vec![];
-        let mut usable = status.servers.is_empty() && errors.is_empty();
         for server in &status.servers {
-            errors.extend(crate::query::connection_error(server));
-            for diagnostic in server
-                .diagnostics
-                .iter()
-                .filter(|d| d.code.is_failure() || d.code == Cause::Incomplete)
-            {
-                errors.push(Error {
-                    code: "process_error",
-                    alias: Some(server.alias.clone()),
-                    vendor: Some(diagnostic.vendor),
-                    message: format!("{}: {}", server.alias, diagnostic.message()),
-                });
-            }
-            usable |= server.jobs.is_some();
             if options.json {
                 servers.push(serde_json::json!({
                     "alias": server.alias, "state": server.state,
@@ -144,21 +133,6 @@ impl Flags {
         }
         self.sort(&mut jobs);
         let rules: Vec<_> = status.servers.iter().flat_map(|s| &s.rules).collect();
-        usable |= !rules.is_empty();
-        let (outcome, code) = if errors.is_empty() {
-            (
-                "success",
-                if require_match && jobs.is_empty() && rules.is_empty() {
-                    5
-                } else {
-                    0
-                },
-            )
-        } else if usable {
-            ("partial", 3)
-        } else {
-            ("error", 1)
-        };
         if options.json {
             output::report(
                 "ps",
@@ -168,44 +142,38 @@ impl Flags {
                 } else {
                     serde_json::json!({"jobs": usable.then_some(&jobs), "servers": servers})
                 },
-                &errors,
+                errors,
+            );
+        } else if self.ignored {
+            output::table(
+                options,
+                [
+                    "Server",
+                    "Rule ID",
+                    "User",
+                    "Program",
+                    "Status",
+                    "Live command",
+                ],
+                rules.iter().map(|rule| {
+                    let state = match rule.status {
+                        RuleStatus::Running => "Running",
+                        RuleStatus::NotRunning => "Not running",
+                        RuleStatus::Unknown => "Unknown",
+                    };
+                    [
+                        Some(rule.alias.as_str()),
+                        Some(&rule.id),
+                        Some(&rule.user),
+                        Some(&rule.program),
+                        Some(state),
+                        rule.command.as_deref(),
+                    ]
+                }),
             );
         } else {
-            if self.ignored {
-                output::table(
-                    options,
-                    [
-                        "Server",
-                        "Rule ID",
-                        "User",
-                        "Program",
-                        "Status",
-                        "Live command",
-                    ],
-                    rules.iter().map(|rule| {
-                        let state = match rule.status {
-                            RuleStatus::Running => "Running",
-                            RuleStatus::NotRunning => "Not running",
-                            RuleStatus::Unknown => "Unknown",
-                        };
-                        [
-                            Some(rule.alias.as_str()),
-                            Some(&rule.id),
-                            Some(&rule.user),
-                            Some(&rule.program),
-                            Some(state),
-                            rule.command.as_deref(),
-                        ]
-                    }),
-                );
-            } else {
-                self.render(options, &jobs);
-            }
-            for error in errors {
-                eprintln!("{}", error.message);
-            }
+            self.render(options, &jobs);
         }
-        ExitCode::from(code)
     }
 
     pub(super) fn render_server(options: &Options, server: &fleetop_core::daemon::Server) {
