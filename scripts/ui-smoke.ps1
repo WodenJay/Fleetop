@@ -1,18 +1,83 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario tray|background|autostart|peek|tile|drag|search|notes|draft|select|accelerators runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|drag|search|notes|draft|select|alerts|accelerators|users|filters runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('tray','background','autostart','peek','tile','drag','search','notes','draft','select','accelerators')][string]$Scenario
+    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','drag','search','notes','draft','select','alerts','accelerators','users','filters')][string]$Scenario,
+    [switch]$OwnFixture
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
-$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
-& cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
-if ($LASTEXITCODE) { throw 'Fleetop build failed' }
 
-$root = "$repo\target\ui-smoke\$Mode-$([DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff'))"
-New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
+# A killed script cannot run finally. A separate owner sees EOF on its input
+# pipe and cleans only the private sandbox it created.
+if ($OwnFixture) {
+    $name = "$Mode-$([Guid]::NewGuid().ToString('N'))"
+    $root = "$repo\target\ui-smoke\$name"
+    New-Item -ItemType Directory -Path $root | Out-Null
+    [Console]::WriteLine($name)
+    $keep = [Console]::ReadLine() -eq 'screenshots'
+    # Retain only requested screenshots. Never stop by process name alone.
+    for ($attempt = 0; ; $attempt++) {
+        foreach ($child in Get-Process fleetop,fleetop-gui,ssh -ErrorAction SilentlyContinue) {
+            try {
+                if ($child.Path -in "$root\fleetop.exe","$root\fleetop-gui.exe","$root\ssh.exe") {
+                    $child.Kill()
+                    $null = $child.WaitForExit(5000)
+                }
+            } catch [InvalidOperationException] { } finally { $child.Dispose() }
+        }
+        try {
+            if ($keep) {
+                Get-ChildItem -LiteralPath $root -Force | Where-Object Name -ne screenshots | Remove-Item -Recurse -Force
+            } else {
+                Remove-Item -LiteralPath $root -Recurse -Force
+            }
+            return
+        } catch {
+            if ($attempt -ge 20) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
+& cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop-gui
+if ($LASTEXITCODE) { throw 'Fleetop build failed' }
+$usesCli = $Scenario -in 'stop','tray','select','notes','users','alerts','filters','accelerators'
+if ($usesCli) {
+    & cargo build --locked --manifest-path "$repo\Cargo.toml" --target-dir $target --bin fleetop
+    if ($LASTEXITCODE) { throw 'Fleetop CLI build failed' }
+}
+
+$info = [Diagnostics.ProcessStartInfo]::new('powershell.exe', "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Mode $Mode -OwnFixture")
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+$info.RedirectStandardInput = $true
+$info.RedirectStandardOutput = $true
+$owner = [Diagnostics.Process]::Start($info)
+try {
+$name = $owner.StandardOutput.ReadLine()
+if ($name -notmatch "^$Mode-[a-f0-9]{32}$") { throw 'Cannot start smoke fixture' }
+$root = "$repo\target\ui-smoke\$name"
 Write-Output $root
+New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
+# A private binary path identifies even detached fixture children after a failure.
+Copy-Item "$target\debug\fleetop-gui.exe" $root
+if ($usesCli) { Copy-Item "$target\debug\fleetop.exe" $root }
+function Get-FixtureGui {
+    $gui = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
+    if ($gui.MainModule.FileName -ne "$root\fleetop-gui.exe") { throw 'Stale fixture PID' }
+    return $gui
+}
+function Set-FixtureEnvironment($info) {
+    foreach ($name in @($info.EnvironmentVariables.Keys)) {
+        if ($name -like 'FLEETOP_*') { $info.EnvironmentVariables.Remove($name) }
+    }
+    $info.EnvironmentVariables['FLEETOP_HOME'] = $root
+    $info.EnvironmentVariables['FLEETOP_UI_SMOKE'] = '1'
+}
+& rustc "$repo\crates\fleetop-cli\tests\support\ssh.rs" --out-dir $root
+if ($LASTEXITCODE) { throw 'Cannot build isolated SSH fixture' }
 $aliases = 1..12 | ForEach-Object { 'lab-{0:00}' -f $_ }
 $aliases | ForEach-Object { "Host $_" } | Set-Content "$root\.ssh\config" -Encoding ASCII
 
@@ -81,6 +146,57 @@ gpu /dev/accel0
 gpu 0
 @fleetop:end
 '@ | Set-Content "$root\lab-02.sample" -Encoding ASCII
+}
+
+if ($Scenario -eq 'filters') {
+    'Host lab-01 lab-02' | Set-Content "$root\.ssh\config" -Encoding ASCII
+    @'
+@fleetop:gpu
+0,A100,0,0,81920
+1,H100,0,0,81920
+2,A100,0,0,81920
+3,H100,90,500,81920
+4,A100,0,0,81920
+5,H100,0,0,81920
+6,A100,0,0,81920
+7,H100,0,0,81920
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+gpu 1
+gpu 2
+job 3 1 300
+job 3 2 200
+ps 1 lee 1 30
+ps 2 sam 2 10
+gpu 4
+gpu 5
+gpu 6
+gpu 7
+@fleetop:end
+'@ | Set-Content "$root\lab-01.sample" -Encoding ASCII
+}
+
+if ($Scenario -eq 'users') {
+    'Host lab-01 lab-02' | Set-Content "$root\.ssh\config" -Encoding ASCII
+    @'
+@fleetop:gpu
+0,T4,90,500,16000
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 0 1 300
+job 0 2 100
+job 0 3 -
+ps 1 lee 1 30
+ps 2 lee 1 20
+ps 3 sam 2 10
+args 1 121 2f7573722f62696e2f707974686f6e00747261696e2e707900
+@fleetop:system
+users lee sam jo
+@fleetop:end
+'@ | Set-Content "$root\lab-01.sample" -Encoding ASCII
+    '1024' | Set-Content "$root\lab-02.sample" -Encoding ASCII -NoNewline
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -205,6 +321,25 @@ function Assert-OneActivationRequest($handle, $step) {
     }
     Remove-Item $log
 }
+function Show-FromTray($action = '--show') {
+    $start.Arguments = "--ui-smoke $action"
+    $request = [Diagnostics.Process]::Start($start)
+    if (!$request.WaitForExit(5000) -or $request.ExitCode) { throw 'Tray show failed' }
+    $request.Dispose()
+    $start.Arguments = '--ui-smoke --tray'
+}
+function Start-ColdPeek {
+    Remove-Item "$root\gui.pid","$root\peek.shown" -ErrorAction Ignore
+    Show-FromTray '--press'
+    for ($i=0; $i -lt 100 -and !(Test-Path "$root\peek.shown"); $i++) { Start-Sleep -Milliseconds 50 }
+    Get-FixtureGui
+}
+function Edit-PeekNote([char]$letter) {
+    if ($Mode -eq 'overview') { Click 271 192 } else { Click 1115 213 }
+    Wait-Frames $window 450
+    Send-Input $window 0x102 ([int]$letter) 1
+    Wait-Frames $window 250
+}
 function Test-Interaction($process) {
     $window = $process.MainWindowHandle
     $dpi = [Shot]::GetDpiForWindow($window) / 96.0
@@ -212,6 +347,95 @@ function Test-Interaction($process) {
     Save-Window $process 1100 "$shots\before.png"
     $before = Get-Bounds $window
     switch ($Scenario) {
+        'filters' {
+            $top = if ($Mode -eq 'overview') { 105 } else { 111 }
+            $corner = if ($Mode -eq 'overview') { 163 } else { 173 }
+            Click 905 24
+            Wait-Frames $window 400
+            foreach ($ch in 'a100'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Capture search
+            $null = Move-Pointer 90 190
+            Click 27 $corner
+            Click 567 752
+            Capture whole
+            $clipboard = "$root\clipboard.txt"
+            if ((Get-Content $clipboard -Raw) -ne 'Available GPU: lab-01: GPU0 1 2 4 5 6 7') { throw 'Search lost whole-card copy' }
+            Click 160 $top
+            Capture panel
+            if ((Changes search panel 30 125 800 110) -lt 150) { throw 'Filters did not open' }
+            Click 100 ($top+41)
+            Wait-Frames $window 250
+            foreach ($ch in 'h100'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Click 420 ($top+41)
+            Click 220 ($top+71)
+            Click 615 ($top+41)
+            Capture combined
+            Click 160 $top
+            Capture filtered
+            Click 567 752
+            Capture copied
+            $cli.Arguments = 'free lab-01 --model H100 --vendor nvidia --share'
+            $query = [Diagnostics.Process]::Start($cli)
+            $share = $query.StandardOutput.ReadToEnd().Trim()
+            if (!$query.WaitForExit(5000) -or $query.ExitCode -or $share -ne 'Available GPU: lab-01: GPU1 5 7' -or (Get-Content $clipboard -Raw) -ne $share) { throw "Filtered copy disagrees with CLI: $share" }
+            $query.Dispose()
+            Click 160 $top
+            Click 615 ($top+41)
+            Click 240 ($top+41)
+            Wait-Frames $window 250
+            foreach ($ch in 'sam'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Click 160 $top
+            Capture shared
+            Click 110 ($corner+27)
+            Capture detail
+            Send-Input $window 0x100 27 1
+            Send-Input $window 0x101 27 1
+            Capture returned
+            if ((Changes whole filtered 300 53 500 23) -lt 30 -or (Changes filtered shared 110 ($top+20) 65 30) -lt 2) { throw 'Summaries did not follow device matches' }
+            if ((Changes shared detail 30 125 800 300) -lt 300 -or (Changes shared returned 300 53 500 23) -gt 10) { throw 'Detail did not open and return to filtered results' }
+            Click 440 $top
+            Capture reset
+            Click 567 752
+            Capture restored
+            if ((Changes whole reset 300 53 500 23) -gt 10 -or (Get-Content $clipboard -Raw) -ne 'Available GPU: lab-01: GPU0 1 2 4 5 6 7') { throw 'Reset did not restore whole-card results' }
+        }
+        'users' {
+            Click 105 105
+            Capture users
+            if ((Changes before users 30 100 800 100) -lt 100) { throw 'Users view did not open' }
+            Click 920 139
+            Click 70 173
+            Capture jobs
+            if ((Changes users jobs 30 230 750 150) -lt 100) { throw 'Missing job details' }
+            foreach ($servers in 2,1) {
+                if ($servers -eq 1) {
+                    'disconnect' | Set-Content "$root\lab-02.sample" -Encoding ASCII -NoNewline
+                    Wait-Frames $window 1500
+                    Capture changed
+                }
+                $query = [Diagnostics.Process]::Start($cli)
+                $users = ($query.StandardOutput.ReadToEnd() | ConvertFrom-Json).data.users
+                if (!$query.WaitForExit(5000) -or $users.lee.servers -ne $servers -or $users.lee.devices -ne $servers `
+                    -or $users.lee.processes -ne ($servers+1) -or $users.lee.memory_mib -ne (300+100*$servers) `
+                    -or !$users.lee.memory_complete -or $users.sam.processes -ne 1 -or $users.sam.memory_complete -or $users.jo) {
+                    throw 'Unexpected CLI usage'
+                }
+                $query.Dispose()
+            }
+            if ((Changes jobs changed 30 125 1000 400) -lt 60) { throw 'Jobs did not refresh' }
+            Click 905 24
+            Wait-Frames $window 400
+            foreach ($ch in 'SAM'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Capture filtered
+            if ((Changes changed filtered 30 195 700 150) -lt 100) { throw 'Users not filtered' }
+            Send-Input $window 0x100 27 1
+            Send-Input $window 0x101 27 1
+            Save-Window $process 440 "$shots\narrow.png"
+            Save-Window $process 1100 "$shots\cleared.png"
+            Click 54 105
+            Capture restored
+            if ((Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).users_view) { throw 'Did not return to Servers' }
+        }
         'accelerators' {
             Click 78 199
             [void](Move-Pointer 500 400)
@@ -223,8 +447,25 @@ function Test-Interaction($process) {
             Capture expanded
             Click 990 697
             Capture filtered
-            $layout = Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json
-            if ($layout.ignored.'lab-01'[0].program -ne 'Xorg') { throw 'Ignore rule missing' }
+            $cli.Arguments = 'ps lab-01 --all --wide --json'
+            $query = [Diagnostics.Process]::Start($cli)
+            try {
+                $output = $query.StandardOutput.ReadToEndAsync()
+                if (!$query.WaitForExit(5000)) { throw 'Process query timed out' }
+                $jobs = ($output.Result | ConvertFrom-Json).data.jobs
+                $shared = $jobs | Where-Object pid -eq 42
+                $ignored = $jobs | Where-Object ignored
+                if ($query.ExitCode -ne 3 -or $jobs.Count -ne 2 -or $shared.devices.Count -ne 2 -or
+                    $ignored.pid -ne 43 -or $ignored.program -ne 'Xorg' -or $ignored.memory_mib -ne 8192 -or
+                    $shared.command -or $ignored.command -or $output.Result -match 'train\.py|command_hash') {
+                    throw 'CLI did not match the shared and ignored jobs shown in the GUI'
+                }
+            } finally {
+                if (!$query.HasExited) { $query.Kill(); $query.WaitForExit() }
+                $query.Dispose()
+            }
+            Click 560 590
+            Capture show-ignored
             Click 390 590
             Capture ignored
             Click 1010 672
@@ -234,15 +475,15 @@ function Test-Interaction($process) {
             Send-Input $window 0x100 27 1
             Send-Input $window 0x101 27 1
             Save-Window $process 440 "$shots\narrow.png"
-            $process.StandardInput.WriteLine('middle-down')
+            Show-FromTray '--press'
             Start-Sleep -Milliseconds 600
             $peek = [Shot]::OtherVisibleWindow($process.Id, $window)
             if ($peek -eq [IntPtr]::Zero) { throw 'Peek window missing' }
             Wait-Frames $peek 650
             Save-Frame $peek "$shots\peek.png"
-            $process.StandardInput.WriteLine('middle-up')
+            Show-FromTray '--release'
             Wait-Frames $peek 650
-            $process.StandardInput.WriteLine('left-up')
+            Show-FromTray
             Start-Sleep -Milliseconds 600
             $process.Refresh()
             $window = $process.MainWindowHandle
@@ -258,74 +499,151 @@ function Test-Interaction($process) {
             Assert-OneActivationRequest $window 'opening from the background'
         }
         'autostart' {
+            Assert-OneActivationRequest $window 'first tray click after login'
+            Show-FromTray
+            Wait-Frames $window 600
+            Assert-OneActivationRequest $window 'second tray click after login'
             Click 968 24
             Capture general
             Click 1058 216
             Capture enabled
-            $run = "HKCU:\Software\Fleetop-Smoke-$($process.Id)\Software\Microsoft\Windows\CurrentVersion\Run"
-            $command = Get-ItemPropertyValue $run Fleetop
-            if ($command -ne ('"' + $start.FileName + '" --autostart')) { throw "Unexpected startup command: $command" }
-            Click 1053 265
-            Capture quit
-            if ((Get-ItemProperty $run).Fleetop) { throw 'Quit left automatic startup enabled' }
-            Click 980 265
-            Capture restored
-            if ((Get-ItemPropertyValue $run Fleetop) -ne $command) { throw 'Hide to tray did not restore automatic startup' }
-            # Task Manager keeps the command and records a separate veto.
-            $approved = "$(Split-Path $run)\Explorer\StartupApproved\Run"
-            New-Item $approved -Force | Out-Null
-            New-ItemProperty $approved Fleetop -PropertyType Binary -Value ([byte[]](3,0,0,0,0,0,0,0,0,0,0,0)) | Out-Null
-            Send-Input $window 0x006 0 0
-            Send-Input $window 0x006 1 0
+            if ((Get-Content "$root\login" -Encoding UTF8) -ne ('"' + $start.FileName + '" --autostart')) { throw 'Wrong login command' }
+            Click 1058 216
             Capture disabled
-            if ((Changes restored disabled 1038 200 42 30) -lt 15) { throw 'Switch ignored Windows startup settings' }
-            Click 1053 265
-            Wait-Frames $window 300
-            if ((Get-ItemProperty $run).Fleetop) { throw 'Quit kept a disabled startup command' }
-            Click 980 265
-            Wait-Frames $window 300
-            if ((Get-ItemProperty $run).Fleetop -or (Get-ItemPropertyValue $approved Fleetop)[0] -ne 3) { throw 'Windows veto was lost' }
+            if (Test-Path "$root\login") { throw 'Cannot disable login independently' }
+            if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Duplicate monitoring' }
+            Click 1058 216
+            Wait-Frames $window 450
+            if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000)) { throw 'Login kept the GUI open' }
+            if (!(Test-Path "$root\login")) { throw 'Closing the GUI disabled login' }
+            return
+        }
+        'coldpeek' {
+            Assert-OneActivationRequest $window 'Keep peek after idle expiry'
+            Click 688 512
+            Wait-Frames $window 500
+            $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+            if ($saved.text -ne ($notes['lab-01'].text + 'XY')) { throw 'Failed to recover the draft' }
+            if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000)) { throw 'Main window retained after close' }
+            Write-Output "PASS: $Mode $Scenario"
+            return
+        }
+        'toggle' {
+            Assert-OneActivationRequest $window 'cold Toggle'
+            Click 968 24
+            Capture general
+            Click 922 273
+            Capture recording
+            Show-FromTray '--press'
+            Wait-Frames $window 250
+            if (Test-Path "$root\activations.txt") { throw 'Shortcut was active during recording' }
+            Send-Input $window 0x100 27 1
+            Send-Input $window 0x101 27 1
+            Wait-Frames $window 250
+            foreach ($state in 'inactive','minimized') {
+                Set-Content "$root\foreground.txt" $state -Encoding ASCII
+                Show-FromTray '--press'
+                Wait-Frames $window 600
+                Assert-OneActivationRequest $window $state
+            }
+            Set-Content "$root\foreground.txt" focused -Encoding ASCII
+            Show-FromTray '--press'
+            if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'Focused Toggle did not exit the GUI' }
+            Write-Output "PASS: $Mode $Scenario"
+            return
+        }
+        'stop' {
+            if ($Mode -eq 'overview') { $x = 166; $y = 180 } else { $x = 995; $y = 201 }
+            Click $x $y
+            Wait-Frames $window 450
+            Send-Input $window 0x102 ([int][char]'Q') 1
+            Capture unfinished
+            $cli.Arguments = 'daemon stop'
+            $stop = [Diagnostics.Process]::Start($cli)
+            if (!$stop.WaitForExit(5000) -or $stop.ExitCode) { throw 'Daemon stop failed' }
+            if (!$process.WaitForExit(5000) -or $process.ExitCode) { throw 'Daemon stop left the GUI running' }
+            $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+            if ($saved.text -ne ($notes['lab-01'].text + 'Q')) { throw 'Stopping lost the last edit' }
+            return
         }
         'tray' {
             Assert-OneActivationRequest $window 'startup'
-            foreach ($step in 'close','click','close','relaunch') {
-                $visible = $step -notin 'close'
-                if ($step -eq 'close' -and !$process.CloseMainWindow()) { throw 'Close request failed' }
-                if ($step -eq 'click') { $process.StandardInput.WriteLine('left-up') }
-                # A second launch must show the running instance, then exit.
-                if ($step -eq 'relaunch' -and !([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Relaunch did not exit' }
-                for ($i=0; $i -lt 50; $i++) {
-                    Start-Sleep -Milliseconds 100
-                    $process.Refresh()
-                    if ($process.HasExited) { throw 'Tray process exited' }
-                    $window = $process.MainWindowHandle
-                    if (($window -ne [IntPtr]::Zero) -eq $visible) { break }
-                }
-                if ($i -eq 50) { throw "Expected window visible after $step" }
-                if ($visible) { Assert-OneActivationRequest $window $step }
+            Click 805 24
+            Wait-Frames $window 450
+            foreach ($ch in 'lab-01'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Capture filtered
+            $cli.Arguments = 'status lab-01 --json --watch --count 5'
+            $watch = [Diagnostics.Process]::Start($cli)
+            try {
+                $first = $watch.StandardOutput.ReadLineAsync()
+                if (!$first.Wait(5000) -or ($first.Result | ConvertFrom-Json).data.servers[0].devices.Count -ne 8) { throw 'Watch did not start' }
+                if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000) -or $process.ExitCode) { throw 'Closing did not exit the GUI cleanly' }
+                Copy-Item "$root\lab-04.sample" "$root\lab-01.sample" -Force
+                $tail = $watch.StandardOutput.ReadToEndAsync()
+                if (!$watch.WaitForExit(8000) -or $watch.ExitCode) { throw 'Watch interrupted by close' }
+                $last = ($tail.Result.Trim() -split "`n")[-1] | ConvertFrom-Json
+                if ($last.data.servers[0].devices.Count -ne 4) { throw 'Watch missed the new sample' }
+            } finally {
+                if (!$watch.HasExited) { $watch.Kill() }
+                $watch.Dispose()
             }
-            Capture restored
+            Show-FromTray
+            for ($i=0; $i -lt 50 -and (Get-Content "$root\gui.pid") -eq $process.Id; $i++) { Start-Sleep -Milliseconds 100 }
+            $restored = Get-FixtureGui
+            try {
+                for ($i=0; $i -lt 50 -and $restored.MainWindowHandle -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 100; $restored.Refresh() }
+                $window = $restored.MainWindowHandle
+                Capture restored
+                Assert-OneActivationRequest $window 'tray launch'
+                if ((Changes filtered restored 260 160 700 280) -lt 200) { throw 'Search survived a fresh session' }
+                if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Collector restarted' }
+                if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Relaunch did not exit' }
+                Wait-Frames $window 500
+                Assert-OneActivationRequest $window 'relaunch'
+                Show-FromTray '--press'
+                Start-Sleep -Milliseconds 900
+                $peek = [Shot]::OtherVisibleWindow($restored.Id, $window)
+                if ($peek -eq [IntPtr]::Zero) { throw 'Missing Peek before tray Exit' }
+                Save-Frame $peek "$shots\before-exit.png"
+                Show-FromTray '--release'
+                Wait-Frames $peek 650
+                if ([Shot]::IsWindowVisible($peek) -or $restored.HasExited) { throw 'Expected warm Peek' }
+                Show-FromTray '--stop'
+                if (!$restored.WaitForExit(5000) -or $restored.ExitCode) { throw 'Tray Exit left the GUI running' }
+            } finally {
+                if (!$restored.HasExited -and (!$restored.CloseMainWindow() -or !$restored.WaitForExit(5000))) { $restored.Kill() }
+                $restored.Dispose()
+            }
+            return
         }
         'peek' {
             Assert-OneActivationRequest $window 'startup'
-            foreach ($state in 'inactive','active','keep') {
+            foreach ($state in 'inactive','active','interrupted','keep','tray') {
                 # Simulate activation only inside the fixture, never take desktop focus.
                 if ($state -eq 'active') { Send-Input $window 0x006 1 0 }
-                # Use tray messages so the fixture never grabs a global shortcut.
-                $process.StandardInput.WriteLine('middle-down')
+                Show-FromTray '--press'
                 Start-Sleep -Milliseconds 600
                 $peek = [Shot]::OtherVisibleWindow($process.Id, $window)
                 if ($peek -eq [IntPtr]::Zero) { throw "Peek window missing ($state)" }
                 Wait-Frames $peek 650
                 Save-Frame $peek "$shots\peek-$state.png"
                 if ([Shot]::IsWindowVisible($window)) { throw 'Main window still visible during Peek' }
-                $process.StandardInput.WriteLine('middle-up')
-                if ($state -eq 'keep') { $process.StandardInput.WriteLine('middle-down') }
+                if ($state -eq 'tray') { Show-FromTray } else { Show-FromTray '--release' }
+                if ($state -eq 'interrupted') {
+                    Set-Content "$root\modifier-up" 1
+                    Start-Sleep -Milliseconds 45
+                    Remove-Item "$root\modifier-up"
+                    Show-FromTray '--press'
+                    Wait-Frames $peek 650
+                    if (![Shot]::IsWindowVisible($peek)) { throw 'Modifier release did not interrupt Keep peek' }
+                    Show-FromTray '--release'
+                }
+                if ($state -eq 'keep') { Show-FromTray '--press' }
                 Wait-Frames $peek 650
                 if ([Shot]::IsWindowVisible($peek)) { throw 'Peek did not close' }
-                if ($state -ne 'keep') {
+                if ($state -notin 'keep','tray') {
                     if ([Shot]::OtherVisibleWindow($process.Id, $peek) -ne [IntPtr]::Zero) { throw 'Main window returned after Peek' }
-                    $process.StandardInput.WriteLine('left-up')
+                    Show-FromTray
                 }
                 Start-Sleep -Milliseconds 600
                 $process.Refresh()
@@ -334,7 +652,7 @@ function Test-Interaction($process) {
                 Capture "restored-$state"
                 Assert-OneActivationRequest $window "restoring from Peek ($state)"
             }
-            $process.StandardInput.WriteLine('left-up')
+            Show-FromTray
             Wait-Frames $window 600
             Assert-OneActivationRequest $window 'showing an open window'
         }
@@ -371,6 +689,77 @@ function Test-Interaction($process) {
             if ((Changes before expanded 520 8 260 35) -lt 60 -or (Changes before cleared 520 8 260 35) -gt 30) { throw 'Search did not expand and collapse' }
             if ((Changes before filtered 50 180 400 170) -lt 150 -or (Changes before cleared 50 180 400 170) -gt 50) { throw 'Search did not filter and restore hosts' }
         }
+        'alerts' {
+            function Alert-Command($arguments) {
+                $cli.Arguments = "alert $arguments --json"
+                $query = [Diagnostics.Process]::Start($cli)
+                $reply = $query.StandardOutput.ReadToEnd() | ConvertFrom-Json
+                if (!$query.WaitForExit(5000) -or $query.ExitCode) { throw "Failed: alert $arguments" }
+                $query.Dispose()
+                $reply.data
+            }
+            # lab-02 stays busy, so the reminder must remain armed until canceled.
+            if ($Mode -eq 'overview') { $x = 395; $y = 200 } else { $x = 110; $y = 425 }
+            foreach ($state in 'armed','canceled') {
+                $point = Move-Pointer $x $y
+                Send-Input $window 0x204 2 $point
+                Send-Input $window 0x205 0 $point
+                Capture "menu-$state"
+                Click ($x+60) ($y+73)
+                Capture $state
+                $alerts = (Alert-Command list).alerts
+                if ($state -eq 'armed') {
+                    if ($alerts[0].targets[0] -ne 'lab-02' -or $alerts[0].state -ne 'waiting') { throw 'Desktop alert missing' }
+                    $null = Alert-Command "remove $($alerts[0].id)"
+                    if ((Alert-Command list).alerts.Count) { throw 'CLI cancellation failed' }
+                    $null = Alert-Command 'add lab-02'
+                    Wait-Frames $window 400
+                } elseif ($alerts.Count) { throw 'Desktop cancellation failed' }
+            }
+            $point = Move-Pointer $x $y
+            Send-Input $window 0x204 2 $point
+            Send-Input $window 0x205 0 $point
+            Wait-Frames $window 300
+            Click ($x+60) ($y+101)
+            Capture conditions
+            foreach ($field in @(@(197,'nvidia'),@(259,'H100'),@(321,'4'),@(383,'64GiB'))) {
+                Click 550 $field[0]
+                Wait-Frames $window 200
+                foreach ($ch in $field[1].ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            }
+            Capture filled
+            Click 700 430
+            Wait-Frames $window 400
+            $custom = (Alert-Command list).alerts[0]
+            $match = $custom.condition.matching
+            if ($match.vendor -ne 'nvidia' -or $match.model -ne 'H100' -or $match.min_count -ne 4 -or $match.min_memory_mib -ne 65536) { throw 'Missing custom alert conditions' }
+            $null = Alert-Command "remove $($custom.id)"
+            Click 968 24
+            Wait-Frames $window 400
+            Click 80 258
+            Capture empty
+            $null = Alert-Command 'add lab-02'
+            Capture waiting
+            Click 1035 248
+            Capture canceled-by-id
+            if ((Alert-Command list).alerts.Count) { throw 'Desktop did not cancel waiting alert' }
+            $added = Alert-Command 'add lab-01 --vendor nvidia --model H100 --min-count 4 --min-memory 64GiB'
+            Wait-Frames $window 2500
+            Capture triggered
+            $completed = (Alert-Command list).alerts[0]
+            if ($completed.id -ne $added.id -or $completed.triggered.alias -ne 'lab-01') { throw 'Missing completed alert' }
+            if ((Changes empty triggered 270 200 800 320) -lt 100) { throw 'Alert list did not update' }
+            Click 1035 248
+            Capture deleted
+            if ((Alert-Command list).alerts.Count) { throw 'Desktop did not delete completed alert' }
+            Click 355 263
+            Capture scopes
+            Click 355 298
+            Capture fleet-dialog
+            Click 700 430
+            Capture fleet-alert
+            if ((Alert-Command list).alerts[0].targets -ne 'all_visible') { throw 'Desktop fleet alert missing' }
+        }
         'notes' {
             if ($Mode -eq 'overview') { $x = 166; $y = 180 } else { $x = 995; $y = 201 }
             Click 805 24
@@ -399,6 +788,51 @@ function Test-Interaction($process) {
                 $expected = $notes['lab-01'].text + @{27='';13='X';0='XX'}[$key]
                 if ($saved.text -ne $expected) { throw "Unexpected note after key ${key}: $($saved.text)" }
             }
+            foreach ($choice in 'latest','draft') {
+                Click $x $y
+                Wait-Frames $window 450
+                Send-Input $window 0x102 ([int][char]'Y') 1
+                $cli.Arguments = "note set lab-01 external-$choice --json"
+                $write = [Diagnostics.Process]::Start($cli)
+                if (!$write.WaitForExit(5000) -or $write.ExitCode) { throw "CLI write failed: $($write.StandardOutput.ReadToEnd())" }
+                $write.Dispose()
+                Wait-Frames $window 650
+                Click 400 105
+                Capture "conflict-$choice"
+                $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+                if ($saved.text -ne "external-$choice") { throw 'Automatic save overwrote the CLI note' }
+                if ($choice -eq 'latest') {
+                    Send-Input $window 0x10 0 0
+                    Wait-Frames $window 300
+                    if ($process.HasExited) { throw 'Closing lost a pending draft' }
+                    Click 575 501
+                } else { Click 670 491 }
+                Capture "resolved-$choice"
+                $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+                $expected = if ($choice -eq 'latest') { 'external-latest' } else { 'external-latestY' }
+                if ($saved.text -ne $expected) { throw "Unexpected $choice resolution: $($saved.text)" }
+            }
+            Click $x $y
+            Wait-Frames $window 450
+            Send-Input $window 0x102 ([int][char]'Z') 1
+            # Prevent replacement until the draft has survived a failed close.
+            $file = [IO.File]::OpenRead("$root\Fleetop\layout.json")
+            try {
+                Send-Input $window 0x10 0 0
+                Capture failed-close
+                if ($process.HasExited) { throw 'Failed save closed the window' }
+            } finally { $file.Dispose() }
+            Click 680 491
+            Capture retried
+            $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+            if ($saved.text -ne 'external-latestYZ') { throw "Retry lost draft: $($saved.text)" }
+            Click $x $y
+            Wait-Frames $window 450
+            Send-Input $window 0x102 ([int][char]'Q') 1
+            if (!$process.CloseMainWindow() -or !$process.WaitForExit(5000) -or $process.ExitCode) { throw 'Could not exit with an unfinished note' }
+            $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+            if ($saved.text -ne 'external-latestYZQ') { throw 'Closing lost the last edit' }
+            return
         }
         'draft' {
             # Only offline lab-12 is shown. It recovers into a collapsed group during the edit.
@@ -418,6 +852,17 @@ function Test-Interaction($process) {
             if ($saved.text -ne 'X') { throw "Draft was lost with its card: $($saved.text)" }
         }
         'select' {
+            # The open dashboard follows CLI edits without restarting or reloading.
+            foreach ($action in 'hide','unhide') {
+                $cli.Arguments = "$action lab-02 --json"
+                $edit = [Diagnostics.Process]::Start($cli)
+                $result = $edit.StandardOutput.ReadToEnd() | ConvertFrom-Json
+                if (!$edit.WaitForExit(5000) -or $edit.ExitCode -or $result.status -ne 'success') { throw "$action failed" }
+                $edit.Dispose()
+                Capture $action
+            }
+            $y = if ($Mode -eq 'overview') { 155 } else { 360 }
+            if ((Changes before hide 20 $y 630 75) -lt 50 -or (Changes hide unhide 20 $y 630 75) -lt 50) { throw 'Dashboard did not follow visibility edits' }
             # Corner checkboxes appear on hover, then on every card once one is checked.
             # Overview picks lab-04 in the first row. Cards picks lab-03 below lab-02.
             $pick = if ($Mode -eq 'overview') {
@@ -439,6 +884,47 @@ function Test-Interaction($process) {
             Capture copied
             $copied = Get-Content $clipboard -Raw -ErrorAction Ignore
             if ($copied -ne "Available GPU: lab-01: GPU0 1 2 3 4 5 6 7, $($pick.gpus)") { throw "Unexpected clipboard: $copied" }
+            # Keep both picks across replacement and require a reading that
+            # could not have come from the old dashboard.
+            if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Duplicate monitoring session' }
+            $cli.Arguments = 'daemon restart --json'
+            $restart = [Diagnostics.Process]::Start($cli)
+            if (!$restart.WaitForExit(10000) -or $restart.ExitCode) { throw 'Restart failed' }
+            $restart.Dispose()
+            $sample = "$root\lab-01.sample"
+            (Get-Content $sample -Raw).Replace('0, NVIDIA H100, 0,', '0, NVIDIA H100, 90,') | Set-Content $sample -Encoding ASCII
+            for ($i = 0; $i -lt 12; $i++) {
+                Start-Sleep -Milliseconds 250
+                Click 567 752
+                $copied = Get-Content $clipboard -Raw -ErrorAction Ignore
+                if ($copied -eq "Available GPU: lab-01: GPU1 2 3 4 5 6 7, $($pick.gpus)") { break }
+            }
+            Capture restarted
+            if ($i -eq 12) { throw "Selection or readings lost on restart: $copied" }
+            Wait-Frames $window 1600
+            Click 484 752
+            $cli.Arguments = 'alert list --json'
+            $list = [Diagnostics.Process]::Start($cli)
+            $records = ($list.StandardOutput.ReadToEnd() | ConvertFrom-Json).data.alerts
+            if (!$list.WaitForExit(5000) -or $list.ExitCode -or $records.Count -ne 1 -or
+                ($records[0].targets -join ',') -ne "lab-01,$($pick.gpus.Split(':')[0])") { throw 'Expected one alert for both picks' }
+            $list.Dispose()
+            $point = Move-Pointer 90 190
+            Send-Input $window 0x204 2 $point
+            Send-Input $window 0x205 0 $point
+            Wait-Frames $window 300
+            Click 150 291
+            Capture selected-conditions
+            Click 550 259
+            Wait-Frames $window 200
+            foreach ($ch in 'H100'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
+            Click 700 430
+            Wait-Frames $window 400
+            $list = [Diagnostics.Process]::Start($cli)
+            $custom = ($list.StandardOutput.ReadToEnd() | ConvertFrom-Json).data.alerts[1]
+            if (!$list.WaitForExit(5000) -or $list.ExitCode -or $custom.condition.matching.model -ne 'H100' -or
+                ($custom.targets -join ',') -ne ($records[0].targets -join ',')) { throw 'Custom alert lost selected hosts' }
+            $list.Dispose()
             # The second pick rides along with lab-01.
             $order = Drag-FirstCard
             if ($order -ne ($aliases[$pick.order + (4..7)] -join ',')) { throw "Unexpected saved order: $order" }
@@ -459,34 +945,68 @@ function Test-Interaction($process) {
     Write-Output "PASS: $Mode $Scenario"
 }
 
-$start = [Diagnostics.ProcessStartInfo]::new("$target\debug\fleetop.exe", '--ui-smoke')
-$usesTray = $Scenario -in 'tray','background','autostart','peek','accelerators'
+$start = [Diagnostics.ProcessStartInfo]::new("$root\fleetop-gui.exe", '--ui-smoke')
+$usesTray = $Scenario -in 'stop','tray','background','autostart','toggle','coldpeek','peek','accelerators'
 if ($usesTray) { $start.Arguments += ' --tray' }
-if ($Scenario -eq 'autostart') { $start.Arguments += ' --autostart' }
+if ($Scenario -in 'autostart','toggle','coldpeek') { $start.Arguments = '--autostart' }
 $start.UseShellExecute = $false
-$start.RedirectStandardInput = $usesTray
 $start.CreateNoWindow = $true
 $start.WorkingDirectory = $root
-$start.EnvironmentVariables.Remove('FLEETOP_RESTART_DIR')
-$start.EnvironmentVariables.Remove('FLEETOP_RESUME')
-if ($Scenario -eq 'background') { $start.EnvironmentVariables['FLEETOP_RESUME'] = '{"background":true}' }
+Set-FixtureEnvironment $start
+if ($usesCli) {
+    $cli = [Diagnostics.ProcessStartInfo]::new("$root\fleetop.exe", 'status lab-01 --json')
+    if ($Scenario -eq 'users') { $cli.Arguments = 'status --by-user --json' }
+    $cli.UseShellExecute = $false
+    $cli.CreateNoWindow = $true
+    $cli.RedirectStandardOutput = $true
+    Set-FixtureEnvironment $cli
+}
+if ($Scenario -eq 'background') {
+    # An update must initialize the desktop without showing it or starting monitoring.
+    $start.Arguments = '--version --check-startup'
+    $start.RedirectStandardOutput = $true
+    $probe = [Diagnostics.Process]::Start($start)
+    try {
+        $output = $probe.StandardOutput.ReadToEndAsync()
+        for ($i = 0; !$probe.WaitForExit(25); $i++) {
+            if ($i -ge 1200) { throw 'Desktop startup check timed out' }
+            if ([Shot]::OtherVisibleWindow($probe.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Desktop check showed a window' }
+        }
+        if ($probe.ExitCode -or $output.Result.Trim() -notmatch '^fleetop-gui \S+ ready$' -or (Test-Path "$root\lab-01.sessions")) { throw 'Desktop startup check failed' }
+    } finally {
+        if (!$probe.HasExited) { $probe.Kill(); $probe.WaitForExit() }
+        $probe.Dispose()
+    }
+    $start.RedirectStandardOutput = $false
+    $start.Arguments = '--ui-smoke --tray'
+    $start.EnvironmentVariables['FLEETOP_RESUME'] = '{"background":true}'
+}
 $notes = @{}
-if (!$Scenario -or $Scenario -eq 'notes') {
+if (!$Scenario -or $Scenario -in 'notes','coldpeek','stop') {
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $notes['lab-01'] = @{ text = "Reserved for evaluation`nCheck results before restarting."; updated = $now - 11520 }
     $notes['lab-03'] = @{ text = 'Training overnight'; updated = $now - 600 }
 }
 foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
     foreach ($scale in 'normal','large') {
-        @{
+        $layout = @{
             mode = $Mode.ToLowerInvariant(); theme = $theme; scale = $scale
+            shortcut_mode = $(if ($Scenario -in 'tray','coldpeek','peek','accelerators') { 'hold' } else { 'toggle' })
             groups = @(@{name='Training'; aliases=$aliases[0..7]}, @{name='Research'; aliases=$aliases[8..11]})
             hidden = @('lab-08'); names = @{'lab-03'='long-training-node-03'}
             notes = $notes; collapsed = @(if ($Scenario -eq 'draft') { 'Training','Research' })
-        } | ConvertTo-Json -Depth 5 | Set-Content "$root\Fleetop\layout.json" -Encoding ASCII
+        }
+        if ($Scenario -eq 'coldpeek') { $layout.window_sizes = @{$Mode = @{width=1100;height=800}} }
+        $layout | ConvertTo-Json -Depth 5 | Set-Content "$root\Fleetop\layout.json" -Encoding ASCII
         $p = [Diagnostics.Process]::Start($start)
         try {
-            if ($Scenario -in 'background','autostart') {
+            if ($Scenario -eq 'select') {
+                $query = [Diagnostics.Process]::Start($cli)
+                $status = $query.StandardOutput.ReadToEnd() | ConvertFrom-Json
+                if (!$query.WaitForExit(5000) -or $query.ExitCode -or $status.data.servers[0].devices.Count -ne 8) { throw 'Shared status missing' }
+                $query.Dispose()
+            }
+            if ($Scenario -in 'background','autostart','toggle','coldpeek') {
                 Start-Sleep -Seconds 4
                 if ($Scenario -eq 'autostart') {
                     if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Duplicate autostart did not exit' }
@@ -495,11 +1015,83 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                 if ($p.HasExited) { throw 'Fleetop exited in the background' }
                 if (Test-Path "$root\activations.txt") { throw 'Background start requested focus' }
                 if ([Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Window visible after a background start' }
-                if ($Scenario -eq 'autostart') {
-                    $start.Arguments = '--ui-smoke --tray'
-                    if (!([Diagnostics.Process]::Start($start)).WaitForExit(5000)) { throw 'Manual launch did not exit' }
+                if ($Scenario -in 'autostart','toggle','coldpeek') {
+                    if ((Test-Path "$root\gui.pid") -or !(Test-Path "$root\lab-01.sessions")) { throw 'Expected monitoring without GUI' }
+                    if ($Scenario -eq 'coldpeek') { Show-FromTray '--tap' }
+                    elseif ($Scenario -eq 'toggle') { Show-FromTray '--press' } else { Show-FromTray }
+                    for ($i=0; $i -lt 50 -and !(Test-Path "$root\gui.pid"); $i++) { Start-Sleep -Milliseconds 100 }
+                    $p.Dispose()
+                    $p = Get-FixtureGui
+                    if ($Scenario -eq 'coldpeek') {
+                        for ($i=0; $i -lt 100 -and !(Test-Path "$root\idle"); $i++) { Start-Sleep -Milliseconds 50 }
+                        Start-Sleep -Milliseconds 800
+                        if ((Test-Path "$root\peek.shown") -or [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Early release flashed Peek' }
+                        Set-Content "$root\clock" 60 -Encoding ASCII
+                        if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw 'Cancelled cold Peek left a resident GUI' }
+                        $p.Dispose()
+                        $p = Start-ColdPeek
+                        for ($i=0; $i -lt 50; $i++) {
+                            $peek = [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero)
+                            if ($peek -ne [IntPtr]::Zero) { break }
+                            Start-Sleep -Milliseconds 100
+                        }
+                        if ($peek -eq [IntPtr]::Zero -or !(Test-Path "$root\peek.shown")) { throw 'Cold Peek missing' }
+                        Wait-Frames $peek 850
+                        $window = $peek
+                        $shots = "$root\screenshots"
+                        $dpi = [Shot]::GetDpiForWindow($peek) / 96.0
+                        Save-Frame $peek "$shots\cold.png"
+                        # The stage leaves a 105dp shadow margin and a 12dp gap above the content.
+                        Click 1025 36
+                        Wait-Frames $peek 400
+                        foreach ($ch in 'lab-01'.ToCharArray()) { Send-Input $peek 0x102 ([int]$ch) 1 }
+                        Capture searched
+                        Show-FromTray '--release'
+                        Wait-Frames $peek 650
+                        if ([Shot]::IsWindowVisible($peek) -or (Test-Path "$root\activations.txt")) { throw 'Cold Peek remained visible or requested focus' }
+                        Set-Content "$root\clock" 119 -Encoding ASCII
+                        Start-Sleep -Milliseconds 150
+                        Show-FromTray '--press'
+                        Wait-Frames $peek 850
+                        Set-Content "$root\clock" 120 -Encoding ASCII
+                        Capture warm
+                        if ($p.HasExited -or ![Shot]::IsWindowVisible($peek) -or (Get-Content "$root\gui.pid") -ne $p.Id) { throw 'Peek did not reuse the window and process' }
+                        if ((Changes cold searched 140 175 720 250) -lt 100 -or (Changes searched warm 140 175 720 250) -gt 50) { throw 'Warm Peek lost search' }
+                        Edit-PeekNote 'X'
+                        Capture editing
+                        Show-FromTray '--release'
+                        Wait-Frames $peek 650
+                        Set-Content "$root\clock" 179 -Encoding ASCII
+                        if ($p.WaitForExit(200)) { throw 'Repeat Peek did not reset expiry' }
+                        Set-Content "$root\clock" 180 -Encoding ASCII
+                        if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw 'Idle GUI did not exit' }
+                        $saved = (Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).notes.'lab-01'
+                        if ($saved.text -ne ($notes['lab-01'].text + 'X')) { throw 'Expiry lost the note draft' }
+                        $p.Dispose()
+                        $p = Start-ColdPeek
+                        Start-Sleep -Milliseconds 200
+                        $window = [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero)
+                        Capture fresh
+                        if ((Changes searched fresh 140 175 720 250) -lt 100) { throw 'New Peek retained search' }
+                        if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'GUI churn restarted monitoring' }
+                        Edit-PeekNote 'Y'
+                        $lock = [IO.File]::OpenRead("$root\Fleetop\layout.json")
+                        try {
+                            Show-FromTray '--release'
+                            Wait-Frames $window 650
+                            Set-Content "$root\clock" 240 -Encoding ASCII
+                            if ($p.WaitForExit(500)) { throw 'Expiry discarded an unsaved draft' }
+                        } finally { $lock.Dispose() }
+                        Show-FromTray '--press'
+                        Wait-Frames $window 850
+                        Capture retry
+                        Show-FromTray '--release'
+                        Show-FromTray '--press'
+                        Wait-Frames $window 650
+                        Set-Content "$root\clock" 300 -Encoding ASCII
+                    }
                 } else {
-                    $p.StandardInput.WriteLine('left-up')
+                    Show-FromTray
                 }
             }
             for ($i = 0; $i -lt 75; $i++) {
@@ -514,10 +1106,22 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
             Save-Window $p 440 "$root\screenshots\$theme-$scale-narrow.png"
         } finally {
             if (!$p.HasExited -and ($usesTray -or !$p.CloseMainWindow() -or !$p.WaitForExit(5000))) { $p.Kill() }
-            if ($Scenario -eq 'autostart') {
-                Remove-Item "HKCU:\Software\Fleetop-Smoke-$($p.Id)" -Recurse -ErrorAction Ignore
-            }
             $p.Dispose()
+            $argsBeforeStop = $start.Arguments
+            $start.Arguments = '--ui-smoke --stop'
+            $stop = [Diagnostics.Process]::Start($start)
+            if (!$stop.WaitForExit(5000) -or $stop.ExitCode) { throw 'Cannot stop fixture daemon' }
+            $stop.Dispose()
+            $start.Arguments = $argsBeforeStop
+            if ($Scenario -eq 'select' -and @(Get-Content "$root\lab-01.sessions").Count -ne 2) { throw 'Expected one monitoring session per run' }
         }
     }
+}
+} finally {
+    try {
+        if (!$owner.HasExited) { $owner.StandardInput.WriteLine('screenshots') }
+        $owner.StandardInput.Close()
+        $owner.WaitForExit()
+        if ($owner.ExitCode) { throw 'Smoke cleanup failed' }
+    } finally { $owner.Dispose() }
 }

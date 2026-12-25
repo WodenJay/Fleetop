@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Fleetop
-Exec=fleetop
+Exec=fleetop-gui
 Icon=fleetop
 Terminal=false
 Categories=System;Monitor;

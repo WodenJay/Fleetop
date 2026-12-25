@@ -1,54 +1,15 @@
-[package]
-name = "fleetop"
+[workspace]
+members = ["crates/fleetop-core", "crates/fleetop-gui", "crates/fleetop-cli"]
+resolver = "3"
+
+[workspace.package]
 version = "0.8.0"
 edition = "2024"
-description = "Desktop dashboard for monitoring remote Linux hosts and GPUs over SSH"
 license = "MIT"
 repository = "https://github.com/WodenJay/Fleetop"
-include = ["src/**", "docs/assets/**", "build.rs", "README.md", "LICENSE", "Cargo.lock"]
 
-[lints.clippy]
+[workspace.dependencies]
+fleetop-core = { path = "crates/fleetop-core", version = "=0.8.0" }
+
+[workspace.lints.clippy]
 self_named_module_files = "deny"
-
-[dependencies]
-anyhow = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
-ring = "0.17"
-semver = "1"
-async-channel = "2"
-async-io = "2"
-async-process = "2"
-futures-lite = "2"
-glob = "0.3"
-gpui-kit = "=1.0.0"
-image = { version = "0.25", default-features = false, features = ["png"] }
-dirs = "6"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-shlex = "2"
-tempfile = "3"
-time = { version = "0.3", features = ["local-offset"] }
-tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
-global-hotkey = "0.11.0"
-raw-window-handle = "0.6"
-
-[target.'cfg(windows)'.dependencies]
-blocking = "1"
-windows-registry = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
-zip = { version = "4", default-features = false, features = ["deflate"] }
-
-[build-dependencies]
-winresource = "0.1"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.13", features = ["randr", "shape"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSGraphics", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSGeometry", "NSURL"] }
-objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }

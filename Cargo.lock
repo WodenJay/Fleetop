@@ -1202,6 +1202,9 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "derive_arbitrary"
@@ -1298,6 +1301,7 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -1617,26 +1621,42 @@ dependencies = [
 ]
 
 [[package]]
-name = "fleetop"
+name = "fleetop-cli"
+version = "0.8.0"
+dependencies = [
+ "fleetop-core",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "terminal_size",
+ "time",
+ "unicode-width",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fleetop-core"
 version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "async-executor",
  "async-io",
  "async-process",
  "blocking",
  "dirs 6.0.0",
+ "dispatch2",
  "futures-lite",
  "glob",
  "global-hotkey",
- "gpui-kit",
  "image",
  "libc",
+ "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-service-management",
- "raw-window-handle",
  "reqwest",
  "ring",
  "semver",
@@ -1648,9 +1668,36 @@ dependencies = [
  "tray-icon",
  "windows-registry 0.6.1",
  "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "fleetop-gui"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "async-process",
+ "dirs 6.0.0",
+ "fleetop-core",
+ "futures-lite",
+ "global-hotkey",
+ "gpui-kit",
+ "image",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "shlex",
+ "tempfile",
+ "time",
+ "windows-sys 0.61.2",
  "winresource",
  "x11rb",
- "zip",
 ]
 
 [[package]]
@@ -6714,6 +6761,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "terminal_size"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+dependencies = [
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6780,6 +6837,7 @@ dependencies = [
  "powerfmt",
  "serde_core",
  "time-core",
+ "time-macros",
 ]
 
 [[package]]
@@ -6787,6 +6845,16 @@ name = "time-core"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e1c906769ad99c88eaa54e728060edef082f8e358ff32030cb7c7d315e81109"
+
+[[package]]
+name = "time-macros"
+version = "0.2.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
+dependencies = [
+ "num-conv",
+ "time-core",
+]
 
 [[package]]
 name = "tiny-keccak"
