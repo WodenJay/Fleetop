@@ -80,25 +80,22 @@ impl Filter {
                 return false;
             }
         }
-        let contains = |value: &str| value.to_lowercase().contains(&self.search);
-        if contains(&host.alias) || contains(layout.display_name(&host.alias)) {
-            return true;
-        }
         if self.cpu {
-            return host.cpu.model.as_deref().is_some_and(contains)
-                || host.cpu.processes.iter().flatten().any(|p| {
-                    contains(&p.user)
-                        || contains(&p.program)
-                        || (self.search == "you" && p.user == host.ssh_user)
-                });
+            return host.matches_cpu(layout.display_name(&host.alias), &self.search);
         }
-        host.processes.iter().flatten().any(|job| {
-            job.user.as_deref().is_some_and(contains) || job.command_text().is_some_and(contains)
-        }) || host.gpus.iter().any(|gpu| {
-            contains(&gpu.model)
-                || contains(&gpu.id.vendor.device_label(&gpu.index))
-                || gpu.allocations.iter().any(|a| contains(&a.user))
-        }) || (self.search == "you" && host.gpus_used_by_login() > 0)
+        let contains = |value: &str| value.to_lowercase().contains(&self.search);
+        contains(&host.alias)
+            || contains(layout.display_name(&host.alias))
+            || host.processes.iter().flatten().any(|job| {
+                job.user.as_deref().is_some_and(contains)
+                    || job.command_text().is_some_and(contains)
+            })
+            || host.gpus.iter().any(|gpu| {
+                contains(&gpu.model)
+                    || contains(&gpu.id.vendor.device_label(&gpu.index))
+                    || gpu.allocations.iter().any(|a| contains(&a.user))
+            })
+            || (self.search == "you" && host.gpus_used_by_login() > 0)
     }
 
     /// Whether `section` is collapsed, and its matching hosts. A filter opens every section.

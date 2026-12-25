@@ -122,6 +122,7 @@ struct App {
     mono: bool,
     cpu: bool,
     origin: Option<(Key, u16)>,
+    anchor: Option<(Key, u16)>,
     detail: Option<Status>,
     detail_scroll: u16,
     list: Rect,
@@ -384,6 +385,11 @@ impl App {
             if self.selected.is_none() {
                 f.render_widget(" No matches · c clear filters", list);
             }
+        }
+        if let Some((key, offset)) = self.anchor.take()
+            && let Some(t) = self.tiles.iter().find(|t| t.key.as_ref() == Some(&key))
+        {
+            self.scroll = t.area.y.saturating_sub(offset);
         }
         if self.reveal
             && let Some(t) = self

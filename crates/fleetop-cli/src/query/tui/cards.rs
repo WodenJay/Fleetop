@@ -252,7 +252,7 @@ fn card(app: &App, status: &Status, s: &Server, width: u16, wide: bool) -> Tile 
         }
     });
     if app.cpu {
-        return cpu::card(app, s, width, model);
+        return cpu::card(app, s, width, model, status.ssh_user(&s.alias));
     }
     let mut tile = Tile::new(Key::server(&s.alias), width);
     let w = usize::from(width.saturating_sub(2));

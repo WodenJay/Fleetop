@@ -30,7 +30,12 @@ fn trend(cpu: &Cpu, width: usize) -> Line<'static> {
     Line::from(format!("Trend {bars}")).light_blue()
 }
 
-pub(super) fn detail(server: &Server, width: usize, add: &mut impl FnMut(Line<'static>)) {
+pub(super) fn detail(
+    server: &Server,
+    login: Option<&str>,
+    width: usize,
+    add: &mut impl FnMut(Line<'static>),
+) {
     let Some(cpu) = &server.cpu else {
         add(Line::from("CPU readings unavailable").dark_gray());
         return;
@@ -62,13 +67,19 @@ pub(super) fn detail(server: &Server, width: usize, add: &mut impl FnMut(Line<'s
         let pct = value(p.percent.map(|n| format!("{n:.1}%")));
         add(Line::from(vec![
             format!("{pct:>8}  {:>7}  ", p.pid).into(),
-            format!("{:<12}  ", p.user).fg(login_color(&p.user)),
+            format!("{:<12}  ", detail::user(&p.user, login)).fg(login_color(&p.user)),
             p.program.clone().into(),
         ]));
     }
 }
 
-pub(super) fn card(app: &App, s: &Server, width: u16, devices: String) -> Tile {
+pub(super) fn card(
+    app: &App,
+    s: &Server,
+    width: u16,
+    devices: String,
+    login: Option<&str>,
+) -> Tile {
     let mut tile = Tile::new(Key::server(&s.alias), width);
     let w = usize::from(width - 2);
     let title = app.label(&s.alias);
@@ -137,7 +148,9 @@ pub(super) fn card(app: &App, s: &Server, width: u16, devices: String) -> Tile {
         tile.lines.push(line);
         let mut top = Line::from("Top (cores)  ");
         for (name, cores) in &cpu.top {
-            top.push_span(format!("{name} {cores:.1}  ").fg(login_color(name)));
+            top.push_span(
+                format!("{} {cores:.1}  ", detail::user(name, login)).fg(login_color(name)),
+            );
         }
         if !cpu.top.is_empty() {
             wrap(&mut tile.lines, top, w);

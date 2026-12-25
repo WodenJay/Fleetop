@@ -4,12 +4,19 @@ use crate::{
     ui::metrics::{UserColors, memory, memory_segment, percent, ram_bar, track},
 };
 
-fn value(text: String) -> Div {
+pub(super) fn value(text: String) -> Div {
     div()
         .font_family(MONO)
         .text_size(dp(18.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
+}
+
+pub(super) fn ram_panel(shown: &Snapshot, p: Colors) -> Div {
+    panel(p)
+        .child(label("RAM", p))
+        .child(value(memory(&shown.ram)))
+        .child(ram_bar(&shown.ram, 6., p))
 }
 
 pub(super) fn summary(
@@ -41,10 +48,7 @@ pub(super) fn summary(
                 .text_color(rgb(p.muted))
                 .child(format!("{cores}Load {load}")),
         );
-    let ram = panel(p)
-        .child(label("RAM", p))
-        .child(value(memory(&shown.ram)))
-        .child(ram_bar(&shown.ram, 6., p));
+    let ram = ram_panel(shown, p);
     let uptime = panel(p)
         .child(label("UPTIME", p))
         .child(value(host.uptime_secs.map_or_else(|| "—".into(), duration)));

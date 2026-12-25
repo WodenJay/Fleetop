@@ -24,6 +24,8 @@ pub struct StatusOptions {
     pub watch: bool,
     #[serde(default)]
     pub cpu: bool,
+    #[serde(default)]
+    pub cpu_search: Option<String>,
     pub scope: GroupScope,
     pub filter: Filter,
     pub device_rows: bool,
@@ -40,6 +42,7 @@ impl Default for StatusOptions {
         Self {
             watch: false,
             cpu: false,
+            cpu_search: None,
             scope: GroupScope::default(),
             filter: Filter::default(),
             device_rows: false,
@@ -1372,9 +1375,15 @@ impl Readings {
         let mut inspection = None;
         let mut live = Vec::new();
         for host in self.selected(aliases, options) {
-            let selection = options
-                .filter
-                .on(host, settings.organization.display_name(&host.alias));
+            let display_name = settings.organization.display_name(&host.alias);
+            if options
+                .cpu_search
+                .as_ref()
+                .is_some_and(|text| !host.matches_cpu(display_name, text))
+            {
+                continue;
+            }
+            let selection = options.filter.on(host, display_name);
             let eligible = eligible(host, now, requested);
             if eligible
                 && !options.device_rows

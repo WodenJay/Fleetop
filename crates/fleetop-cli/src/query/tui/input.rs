@@ -114,6 +114,29 @@ impl App {
         self.revision += 1;
     }
 
+    fn reflow(&mut self) {
+        self.tip_index = 0;
+        self.hover.clear();
+        if self.origin.is_some() || self.reveal {
+            return;
+        }
+        let visible = self.scroll..self.scroll.saturating_add(self.list.height);
+        let mut headers = self
+            .tiles
+            .iter()
+            .filter(|t| t.key.is_some() && visible.contains(&t.area.y));
+        self.reveal = headers.clone().any(|t| t.key == self.selected);
+        if !self.reveal {
+            let anchor = headers.next().or_else(|| {
+                self.tiles
+                    .iter()
+                    .find(|t| t.key.is_some() && t.area.bottom() > self.scroll)
+            });
+            self.anchor =
+                anchor.and_then(|t| Some((t.key.clone()?, t.area.y.saturating_sub(self.scroll))));
+        }
+    }
+
     pub(super) fn press(&mut self, key: KeyCode) {
         use KeyCode::*;
         if self.panel.is_some() {
@@ -212,18 +235,17 @@ impl App {
             Char('v') if self.origin.is_some() => self.prefs.split = Some(!self.split),
             Char('r') if self.view == View::Status || self.origin.is_some() => {
                 self.cpu = !self.cpu;
-                self.hover.clear();
-                let f = &self.filters.options.filter;
-                if self.view == View::Status && (f.mine || f.user.is_some() || f.vendor.is_some()) {
+                self.reflow();
+                if self.view == View::Status
+                    && (self.filters.device_constraints()
+                        || self.filters.options.filter.search.is_some())
+                {
                     self.revision += 1;
                 }
-                self.tip_index = 0;
-                self.reveal = true;
             }
             Tab if self.view == View::Status && self.origin.is_none() => {
-                self.tip_index = 0;
+                self.reflow();
                 self.prefs.overview = !self.prefs.overview;
-                self.reveal = true;
             }
             Left | Right if self.origin.is_none() && self.view != View::Status => {
                 self.pan = self

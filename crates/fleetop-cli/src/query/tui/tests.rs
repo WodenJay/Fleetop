@@ -122,6 +122,26 @@ fn resource_and_layout_switch_independently_on_the_selected_server() {
 }
 
 #[test]
+fn manual_scroll_keeps_the_visible_server_when_resource_changes() {
+    let mut app = App {
+        status: Some(cpu_status()),
+        ..Default::default()
+    };
+    screen(&mut app, 40, 12);
+    app.press(KeyCode::PageDown);
+    screen(&mut app, 40, 12);
+    app.press(KeyCode::PageDown);
+    let scrolled = screen(&mut app, 40, 12);
+    assert!(scrolled.contains("eval"), "{scrolled}");
+    app.press(KeyCode::Char('r'));
+    let switched = screen(&mut app, 40, 12);
+    assert!(
+        switched.contains("eval") && !switched.contains("▶train"),
+        "{switched}"
+    );
+}
+
+#[test]
 fn cpu_status_suspends_device_filters_and_restores_them_on_return() {
     let mut app = App {
         status: Some(cpu_status()),
@@ -183,7 +203,7 @@ fn cpu_cards_show_logical_heat_usage_and_top_logins_even_without_color() {
         "▁·█",
         "RAM 2/8G",
         "ana 0.8",
-        "lee 0.2",
+        "You (lee) 0.2",
         "8×H100",
     ] {
         assert!(cards.contains(text), "{text} missing: {cards}");

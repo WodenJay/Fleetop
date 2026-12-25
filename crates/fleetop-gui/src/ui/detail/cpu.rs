@@ -1,18 +1,9 @@
+use super::summary::{ram_panel, value};
 use super::*;
-use crate::ui::{
-    cpu,
-    metrics::{memory, percent, ram_bar},
-};
+use crate::ui::{cpu, metrics::percent};
 
 pub(super) fn detail(host: &Snapshot, shown: &Snapshot, width: f32, cx: &Context<Fleetop>) -> Div {
     let p = palette(cx);
-    let value = |text: String| {
-        div()
-            .font_family(MONO)
-            .text_size(dp(18.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(text)
-    };
     let cpu = panel(p)
         .child(label("CPU · 60s", p))
         .child(
@@ -25,14 +16,8 @@ pub(super) fn detail(host: &Snapshot, shown: &Snapshot, width: f32, cx: &Context
                     p.mine,
                 ))),
         )
-        .child(host.cpu.used_cores.zip(host.cores).map_or_else(
-            || "—".to_owned(),
-            |(used, n)| format!("{used:.1} / {n} cores"),
-        ));
-    let ram = panel(p)
-        .child(label("RAM", p))
-        .child(value(memory(&shown.ram)))
-        .child(ram_bar(&shown.ram, 6., p));
+        .child(cpu::usage(host));
+    let ram = ram_panel(shown, p);
     let load = panel(p)
         .child(label("LOAD · 1 MIN", p))
         .child(value(
@@ -42,9 +27,9 @@ pub(super) fn detail(host: &Snapshot, shown: &Snapshot, width: f32, cx: &Context
         ))
         .children(host.cores.map(|n| format!("{n} threads")));
     let logical = &host.cpu.logical;
-    let grid = panel(p).child(cpu::map(host, false, true, p)).when_some(
-        logical.first().zip(logical.last()),
-        |v, (first, last)| {
+    let grid = panel(p)
+        .child(cpu::map(shown, cpu::Heatmap::Detail, p))
+        .when_some(logical.first().zip(logical.last()), |v, (first, last)| {
             v.child(
                 row()
                     .justify_between()
@@ -53,8 +38,7 @@ pub(super) fn detail(host: &Snapshot, shown: &Snapshot, width: f32, cx: &Context
                     .child(format!("CPU {}", first.id))
                     .child(format!("CPU {}", last.id)),
             )
-        },
-    );
+        });
     let body = div()
         .child(
             div()

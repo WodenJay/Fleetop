@@ -76,7 +76,12 @@ pub(super) fn lines(
     }
     if cpu {
         if live {
-            super::cpu::detail(server, width.into(), &mut add);
+            super::cpu::detail(
+                server,
+                status.ssh_user(&server.alias),
+                width.into(),
+                &mut add,
+            );
         }
     } else {
         devices(status, width, full_command, live, &mut add);
@@ -239,7 +244,7 @@ fn devices(
     }
 }
 
-fn user(name: &str, login: Option<&str>) -> String {
+pub(super) fn user(name: &str, login: Option<&str>) -> String {
     if Some(name) == login {
         format!("You ({name})")
     } else {

@@ -57,6 +57,7 @@ impl Counters {
         self.tasks.insert(pid, (start, ticks));
         Some(CpuProcess {
             pid,
+            start_ticks: start,
             user,
             program,
             percent: None,
@@ -70,7 +71,6 @@ impl Counters {
         let Some((now, last)) = self.clock.zip(previous.clock).filter(|(a, b)| a > b) else {
             return;
         };
-        let mut users = BTreeMap::new();
         for row in rows.iter_mut() {
             let (start, ticks) = self.tasks[&row.pid];
             // A PID can be recycled between samples. New tasks born during
@@ -88,9 +88,6 @@ impl Counters {
                 continue;
             }
             row.percent = Some(cores * 100.);
-            if delta != 0 {
-                *users.entry(row.user.clone()).or_insert(0.) += cores;
-            }
         }
         rows.sort_by(|a, b| {
             b.percent
@@ -98,9 +95,7 @@ impl Counters {
                 .unwrap()
                 .then(a.pid.cmp(&b.pid))
         });
-        host.cpu.top = users.into_iter().collect();
-        host.cpu.top.sort_by(|a, b| b.1.total_cmp(&a.1));
-        host.cpu.top.truncate(3);
+        host.rank_cpu_users();
     }
 }
 

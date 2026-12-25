@@ -157,10 +157,9 @@ impl Fleetop {
                 (old.y + y - bounds.origin.y).clamp(-state.scroll.max_offset().y, px(0.)),
             ));
         }
-        if state
-            .view
-            .is_some_and(|(_, _, _, cpu)| cpu != self.layout.cpu_view)
-            && state.scroll.offset().y < px(0.)
+        if state.view.is_some_and(|(_, mode, _, cpu)| {
+            cpu != self.layout.cpu_view || mode != self.layout.mode
+        }) && state.scroll.offset().y < px(0.)
         {
             let viewport = state.scroll.bounds();
             state.anchor = state
@@ -169,7 +168,7 @@ impl Fleetop {
                 .cards
                 .iter()
                 .find(|(_, b)| viewport.intersects(b))
-                .map(|(alias, b)| (alias.clone(), b.origin.y));
+                .map(|(alias, b)| (alias.clone(), b.origin.y.max(viewport.origin.y)));
             window.request_animation_frame();
         }
         let view = (width, self.layout.mode, searching, self.layout.cpu_view);

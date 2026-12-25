@@ -462,7 +462,39 @@ cpu3 0 0 0 100 0 0 0 0
     }
 
     #[test]
-    fn visible_cpu_processes_rank_by_interval_and_sum_by_login_without_gpu_jobs() {
+    fn already_ignored_accelerator_jobs_leave_cpu_totals_and_process_rows_intact() {
+        let output = b"@fleetop:gpu
+@fleetop:system
+clock 100 10
+task 2 lee 10 100 0 trainer
+@fleetop:end
+@fleetop:gpu
+0,T4,0,0,1024
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 0 2 10
+ps 2 lee 1 10
+args 2 10 747261696e657200
+@fleetop:system
+clock 100 11
+task 2 lee 10 200 0 trainer
+@fleetop:end\n";
+        let (tx, rx) = async_channel::bounded(2);
+        block_on(stream("lab", "lee", &output[..], tx)).unwrap();
+        rx.try_recv().unwrap();
+        let mut host = rx.try_recv().unwrap();
+        let rule =
+            crate::model::IgnoreRule::from_process(&host.processes.as_ref().unwrap()[0]).unwrap();
+        host.apply_rules(&[rule]);
+        assert!(host.cpu.top.is_empty());
+        assert_eq!(host.cpu.processes.as_ref().unwrap()[0].percent, Some(100.));
+        host.apply_rules(&[]);
+        assert_eq!(host.cpu.top, [("lee".into(), 1.)]);
+    }
+
+    #[test]
+    fn visible_cpu_processes_rank_by_interval_and_sum_by_login_without_accelerator_jobs() {
         let output = b"@fleetop:gpu
 @fleetop:system
 clock 100 100.00

@@ -110,7 +110,9 @@ impl Fleetop {
 
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if mode != self.layout.mode {
-            self.overlays.cards_rebuilt();
+            if self.overlays.detail().is_none() {
+                self.overlays.cards_rebuilt();
+            }
             self.motion.switched = Some(std::time::Instant::now());
             let state = window::state(window);
             if let Some(saved) = self.layout.switch_mode(mode, state)

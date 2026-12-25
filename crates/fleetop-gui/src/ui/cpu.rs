@@ -34,6 +34,13 @@ pub(super) fn summary<'a>(hosts: impl Iterator<Item = &'a Snapshot>) -> String {
     )
 }
 
+pub(super) fn usage(host: &Snapshot) -> String {
+    host.cpu
+        .used_cores
+        .zip(host.cores)
+        .map_or_else(|| "—".into(), |(v, n)| format!("{v:.1} / {n} cores"))
+}
+
 pub(super) fn status(h: &Snapshot, p: Colors) -> Option<Div> {
     if h.failure.is_some() || h.last_seen.is_none() {
         return super::status(h, p);
@@ -41,7 +48,14 @@ pub(super) fn status(h: &Snapshot, p: Colors) -> Option<Div> {
     super::stale_label(h).map(|s| div().text_size(dp(11.)).text_color(rgb(p.muted)).child(s))
 }
 
-pub(super) fn map(h: &Snapshot, compact: bool, detail: bool, p: Colors) -> Div {
+pub(super) enum Heatmap {
+    Cards,
+    Overview,
+    Detail,
+}
+
+pub(super) fn map(h: &Snapshot, layout: Heatmap, p: Colors) -> Div {
+    let compact = matches!(layout, Heatmap::Overview);
     let logical = &h.cpu.logical;
     if logical.is_empty() {
         return div()
@@ -51,12 +65,10 @@ pub(super) fn map(h: &Snapshot, compact: bool, detail: bool, p: Colors) -> Div {
     }
     let cells = h.cpu.peaks(if compact { 32 } else { logical.len() });
     let cols = if cells.len() > 128 { 32 } else { 16 };
-    let height = if detail {
-        24.
-    } else if compact {
-        8.
-    } else {
-        12.
+    let height = match layout {
+        Heatmap::Cards => 12.,
+        Heatmap::Overview => 8.,
+        Heatmap::Detail => 24.,
     };
     let gap = if compact { 2. } else { 3. };
     div()
@@ -138,7 +150,7 @@ pub(super) fn card(
     }
     if compact {
         return card.child(
-            body.child(map(h, true, false, p)).child(
+            body.child(map(shown, Heatmap::Overview, p)).child(
                 row()
                     .gap(dp(6.))
                     .child("RAM")
@@ -182,10 +194,7 @@ pub(super) fn card(
             .flex_1()
             .h(dp(22.))
             .child(chart::chart(&h.cpu_history, None, p.mine)),
-        h.cpu
-            .used_cores
-            .zip(h.cores)
-            .map_or_else(|| "—".into(), |(v, n)| format!("{v:.1} / {n} cores")),
+        usage(h),
     );
     let ram_pct = ram
         .used_mib
@@ -248,7 +257,7 @@ pub(super) fn card(
                 }),
         )
         .child(row().gap(dp(16.)).child(cpu).child(mem))
-        .child(map(h, false, false, p))
+        .child(map(shown, Heatmap::Cards, p))
         .child(owners),
     )
 }

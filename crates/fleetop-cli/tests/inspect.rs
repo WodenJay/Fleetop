@@ -49,6 +49,16 @@ fn cpu_subscriptions_share_the_collector_but_only_inspection_gets_processes() {
     assert_eq!(cpu.trend.last(), Some(&Some(50.)));
     assert!(cpu.processes.is_none());
     drop(cards);
+    for (text, expected) in [("compile", 1), ("H100", 0)] {
+        let mut search = client
+            .subscribe(vec!["train".into()])
+            .with_options(StatusOptions {
+                cpu: true,
+                cpu_search: Some(text.into()),
+                ..Default::default()
+            });
+        assert_eq!(search.next_status().unwrap().servers.len(), expected);
+    }
     let mut detail = client
         .subscribe(vec!["train".into()])
         .with_options(StatusOptions {

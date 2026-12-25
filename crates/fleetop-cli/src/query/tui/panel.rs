@@ -386,14 +386,7 @@ impl App {
         } else {
             filters.edit(self.view, &p.text)?;
             if self.cpu && self.view == View::Status {
-                let f = &mut filters.options.filter;
-                if f.vendor.is_some() || f.mine || f.user.is_some() {
-                    return Err("Switch to GPU to filter by device or user.".into());
-                }
-                let old = &self.filters.options.filter;
-                f.vendor = old.vendor;
-                f.mine = old.mine;
-                f.user.clone_from(&old.user);
+                filters.restore_device_constraints(&self.filters)?;
             }
             let mut errors = vec![];
             crate::hosts::validate_groups(&filters.options.scope.groups, &self.org, &mut errors);

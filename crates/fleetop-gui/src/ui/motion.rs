@@ -86,6 +86,10 @@ fn metrics(host: &Snapshot) -> Snapshot {
         destination: host.destination,
         ssh_user: host.ssh_user.clone(),
         cpu_percent: host.cpu_percent,
+        cpu: crate::model::Cpu {
+            logical: host.cpu.logical.clone(),
+            ..Default::default()
+        },
         load: host.load,
         ram: host.ram.clone(),
         gpus: host
@@ -215,6 +219,15 @@ impl Motion {
         let shown = &mut t.shown.metrics;
         let old = &t.from.metrics;
         shown.cpu_percent = percent(old.cpu_percent, host.cpu_percent);
+        for (cell, target) in shown.cpu.logical.iter_mut().zip(&host.cpu.logical) {
+            if let Ok(i) = old
+                .cpu
+                .logical
+                .binary_search_by_key(&target.id, |cpu| cpu.id)
+            {
+                cell.percent = percent(old.cpu.logical[i].percent, target.percent);
+            }
+        }
         if let Some((a, b)) = old.load.zip(host.load) {
             shown.load = Some(mix(a.into(), b.into()) as f32);
         }
@@ -274,6 +287,47 @@ mod tests {
     fn one_second_ago(mut host: Snapshot) -> Snapshot {
         host.last_seen = host.last_seen.map(|at| at - Duration::from_secs(1));
         host
+    }
+
+    #[test]
+    fn logical_cpu_heat_interpolates_by_id_without_inventing_missing_readings() {
+        use crate::model::LogicalCpu;
+        let mut host = one_second_ago(crate::test_support::training());
+        host.cpu.logical = vec![
+            LogicalCpu {
+                id: 1,
+                percent: Some(0),
+            },
+            LogicalCpu {
+                id: 3,
+                percent: Some(50),
+            },
+        ];
+        let now = Instant::now();
+        let mut motion = Motion::default();
+        motion.update(&host, now);
+        host.last_seen = host.last_seen.map(|t| t + Duration::from_secs(1));
+        host.cpu.logical = vec![
+            LogicalCpu {
+                id: 1,
+                percent: Some(100),
+            },
+            LogicalCpu {
+                id: 2,
+                percent: Some(0),
+            },
+            LogicalCpu {
+                id: 3,
+                percent: None,
+            },
+        ];
+        motion.update(&host, now);
+        motion.update(&host, now + Duration::from_millis(350));
+        let shown = &motion.display(&host).cpu.logical;
+        assert_eq!(
+            shown.iter().map(|c| c.percent).collect::<Vec<_>>(),
+            [Some(88), Some(0), None]
+        );
     }
 
     #[test]
