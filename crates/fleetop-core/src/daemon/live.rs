@@ -573,18 +573,30 @@ impl Live {
             Request(Result<Pending, async_channel::RecvError>),
         }
         let mut tasks = HashMap::new();
-        let mut checks = Vec::new();
+        let mut checks = HashMap::new();
         let mut results = async_channel::unbounded::<Resolution>();
         let mut resolved = HashMap::new();
         let mut tick = async_io::Timer::interval(Duration::from_secs(1));
         loop {
             {
                 let readings = self.readings.lock().unwrap();
-                tasks.retain(|alias, _| {
-                    !resolved.contains_key(alias)
-                        && readings.hosts.iter().any(|h| &h.alias == alias)
-                });
+                let active = |alias: &String| readings.hosts.iter().any(|h| &h.alias == alias);
+                tasks.retain(|alias, _| !resolved.contains_key(alias) && active(alias));
+                checks.retain(|alias, _| readings.checking.contains_key(alias) && active(alias));
                 for host in &readings.hosts {
+                    if readings.checking.contains_key(&host.alias) {
+                        // Existing collectors hold samples. A returning alias must validate
+                        // its parked failure before the collector can wait on its retry.
+                        checks.entry(host.alias.clone()).or_insert_with(|| {
+                            let alias = host.alias.clone();
+                            let sender = results.0.clone();
+                            executor.spawn(async move {
+                                let result = transport::resolve(&alias).await;
+                                let _ = sender.try_send((alias, result));
+                            })
+                        });
+                        continue;
+                    }
                     tasks.entry(host.alias.clone()).or_insert_with(|| {
                         executor.spawn(
                             self.clone()
@@ -623,20 +635,7 @@ impl Live {
                         // must not hold up leases, queries or a healthy peer.
                         checks.clear();
                         results = async_channel::unbounded();
-                        r.checking = r
-                            .hosts
-                            .iter()
-                            .filter(|h| sources.aliases.contains(&h.alias))
-                            .map(|h| {
-                                let alias = h.alias.clone();
-                                let sender = results.0.clone();
-                                checks.push(executor.spawn(async move {
-                                    let result = transport::resolve(&alias).await;
-                                    let _ = sender.try_send((alias, result));
-                                }));
-                                (h.alias.clone(), DestinationCheck::new(h.alias.clone()))
-                            })
-                            .collect();
+                        r.recheck_destinations();
                         if sources.aliases != r.sources.aliases {
                             r.settings_revision += 1;
                         }
@@ -799,14 +798,22 @@ impl Live {
 
     pub fn reconnect(&self, aliases: &[String], wait: bool) -> Vec<Reconnect> {
         let mut r = self.readings.lock().unwrap();
-        let Readings { hosts, retries, .. } = &mut *r;
+        let Readings {
+            hosts,
+            retries,
+            checking,
+            ..
+        } = &mut *r;
         let mut rows = Vec::new();
         let mut attempts = Vec::new();
         for host in hosts {
             if !aliases.is_empty() && !aliases.contains(&host.alias) {
                 continue;
             }
-            let outcome = if let Some(retry) = retries.get_mut(&host.alias)
+            // A pending destination check can replace the retry and its reply channel.
+            let validating = checking.contains_key(&host.alias);
+            let outcome = if !validating
+                && let Some(retry) = retries.get_mut(&host.alias)
                 && host.failure.as_mut().is_some_and(|f| f.retry_now())
             {
                 retry.reply = wait.then(|| {
@@ -818,7 +825,7 @@ impl Live {
                 Outcome::Retrying
             } else if aliases.is_empty() {
                 continue;
-            } else if host.failure.is_some() || host.last_seen.is_none() {
+            } else if validating || host.failure.is_some() || host.last_seen.is_none() {
                 Outcome::Connecting
             } else {
                 Outcome::AlreadyOnline
@@ -1153,6 +1160,16 @@ impl Readings {
         Ok(())
     }
 
+    fn recheck_destinations(&mut self) {
+        self.checking = self
+            .hosts
+            .iter()
+            .map(|host| &host.alias)
+            .chain(self.parked.keys())
+            .map(|alias| (alias.clone(), DestinationCheck::new(alias.clone())))
+            .collect();
+    }
+
     fn checked_snapshot<'a>(&'a self, host: &'a Snapshot) -> &'a Snapshot {
         self.checking
             .get(&host.alias)
@@ -1205,8 +1222,6 @@ impl Readings {
         };
         // Only the connection belongs to a lease. Reopening a hidden alias
         // must observe the same retry deadline and remaining attempts.
-        self.checking
-            .retain(|alias, _| aliases.contains(alias) && needed(alias));
         self.parked.retain(|alias, _| aliases.contains(alias));
         self.hosts.retain_mut(|h| {
             if !aliases.contains(&h.alias) {
@@ -1219,6 +1234,9 @@ impl Readings {
                 self.parked.insert(h.alias.clone(), failure);
             }
             false
+        });
+        self.checking.retain(|alias, _| {
+            aliases.contains(alias) && (needed(alias) || self.parked.contains_key(alias))
         });
         self.confirmations
             .retain(|(_, alias), _| aliases.contains(alias) && needed(alias));

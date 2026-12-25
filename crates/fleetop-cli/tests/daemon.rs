@@ -719,6 +719,44 @@ fn hidden_leases_share_one_retry_budget_until_manual_reconnect() {
 }
 
 #[test]
+fn hidden_retry_budget_follows_the_destination_across_leases() {
+    use std::fs;
+
+    let fleet = Fleet::new();
+    fleet.configure("Include *.conf", r#"{"hidden":["train"]}"#);
+    let config = fleet.0.path().join(".ssh/train.conf");
+    fs::write(&config, "Host train\nhostname old").unwrap();
+    fleet.frame("train", "failure:Connection refused");
+    fleet
+        .cli(&["daemon", "start"])
+        .env("FLEETOP_TEST_RETRY_MS", "0")
+        .output()
+        .unwrap();
+    let mut client = fleetop_core::daemon::Client::connect_isolated(fleet.0.path())
+        .unwrap()
+        .unwrap();
+    let train = ["train".into()];
+    assert!(client.status(&train).unwrap().servers[0].retries_exhausted);
+    assert_eq!(client.info().unwrap().monitored, 0);
+
+    fleet.sample("train", 2048);
+    fs::write(&config, "Host train\nhostname old\n# unchanged").unwrap();
+    assert!(client.status(&train).unwrap().servers[0].retries_exhausted);
+    assert_eq!(client.info().unwrap().monitored, 0);
+    assert_eq!(fleet.sessions("train"), 3);
+
+    fs::write(fleet.0.path().join("train.slow"), "").unwrap();
+    fs::write(&config, "Host train\nhostname new").unwrap();
+    fleet.json(&["hosts", "train"], 0);
+    fleet.json(&["unhide", "train"], 0);
+    let rows = client.reconnect_and_wait(train.to_vec()).unwrap();
+    assert!(rows[0].outcome == fleetop_core::daemon::Outcome::Connecting);
+    assert_eq!(client.status(&train).unwrap().summary.online, 1);
+    assert_eq!(fleet.sessions("train"), 4);
+    assert!(!fleet.0.path().join("train.overlap").exists());
+}
+
+#[test]
 fn simultaneous_queries_spend_one_pending_transient_retry_only() {
     let fleet = Fleet::new();
     fleet.configure("Host offline auth key", "{}");
