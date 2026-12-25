@@ -179,6 +179,18 @@ fn main() {
         .inspect_err(|err| eprintln!("Cannot listen for relaunches: {err}"))
         .ok();
     let application = gpui_kit::application();
+    #[cfg(windows)]
+    if shortcut {
+        // Match gpui-component's theme/mono_font.rs probe so DirectWrite's
+        // missing-font lookup overlaps graphics startup instead of blocking init.
+        let text = application.text_system();
+        application
+            .background_executor()
+            .spawn(async move {
+                text.prewarm_fonts(&[gpui_kit::font("gpui-kit-font-that-is-not-installed")]);
+            })
+            .detach();
+    }
     #[cfg(target_os = "macos")]
     application.on_reopen(move |_| {
         // Finder and the Dock can reopen the app without starting a second process.
