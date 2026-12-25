@@ -19,7 +19,7 @@ function Invoke-RestMethod($Uri, $OutFile) {
 }
 try {
     $env:LOCALAPPDATA = (New-Item -ItemType Directory $root).FullName
-    $bin = Join-Path $root 'Fleetop\bin'
+    $bin = Join-Path $env:LOCALAPPDATA 'Fleetop\bin'
     $installer = (Get-Content -Raw "$PSScriptRoot/install.ps1").Replace('[Environment]::', '[TestEnvironment]::')
     Add-Type -OutputAssembly "$root/fleetop.exe" -OutputType WindowsApplication -TypeDefinition @'
 using System;
