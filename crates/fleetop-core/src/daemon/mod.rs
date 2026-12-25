@@ -665,7 +665,7 @@ pub struct Subscription<'a> {
 
 impl Drop for Subscription<'_> {
     fn drop(&mut self) {
-        if !self.aliases.is_empty() && self.after.is_some() {
+        if self.after.is_some() && (self.options.watch || !self.aliases.is_empty()) {
             let _ = send(&mut self.client.conn, Request::Release);
         }
     }
@@ -827,9 +827,9 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                     return;
                 }
             };
-            if !updates.connect() {
+            let Some(mut activity) = updates.connect() else {
                 continue;
-            }
+            };
             let (updates, live, stop) = (updates.clone(), live.clone(), stop.clone());
             let changes = changes.clone();
             thread::spawn(move || {
@@ -854,7 +854,6 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                     .is_some()
                 };
                 let mut recording = false;
-                let mut watch = false;
                 while let Ok(request) = receive(&mut conn) {
                     let result = match request {
                         Request::Shortcuts => {
@@ -899,10 +898,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                             mut options,
                             wait,
                         } => {
-                            if options.watch && !watch {
-                                updates.register_watch();
-                                watch = true;
-                            }
+                            activity.set_watch(options.watch);
                             let started = Instant::now();
                             if after.is_none() {
                                 requested = options.fresh.then(time::OffsetDateTime::now_utc);
@@ -927,6 +923,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                         }
                         Request::Dashboard(after) => send(&mut conn, live.dashboard(after)),
                         Request::Release => {
+                            activity.set_watch(false);
                             lease(&[]);
                             Ok(())
                         }
@@ -969,7 +966,6 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                     shortcut::recording(Some(false));
                 }
                 lease(&[]);
-                updates.disconnect(watch);
             });
         }
     });

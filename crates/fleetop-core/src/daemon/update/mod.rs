@@ -151,6 +151,36 @@ impl Clients {
     }
 }
 
+pub(super) struct Activity {
+    updates: Arc<Updates>,
+    watching: bool,
+}
+
+impl Activity {
+    pub(super) fn set_watch(&mut self, watching: bool) {
+        if self.watching == watching {
+            return;
+        }
+        let mut state = self.updates.state.lock().unwrap();
+        if watching {
+            state.clients.watches += 1;
+        } else {
+            state.clients.watches -= 1;
+        }
+        self.watching = watching;
+    }
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        let mut state = self.updates.state.lock().unwrap();
+        if self.watching {
+            state.clients.watches -= 1;
+        }
+        state.clients.disconnect(Instant::now());
+    }
+}
+
 #[derive(Default)]
 struct State {
     clients: Clients,
@@ -260,20 +290,16 @@ impl Updates {
         }
     }
 
-    pub(super) fn connect(&self) -> bool {
-        self.state.lock().unwrap().clients.connect()
-    }
-
-    pub(super) fn register_watch(&self) {
-        self.state.lock().unwrap().clients.watches += 1;
-    }
-
-    pub(super) fn disconnect(&self, watch: bool) {
-        let mut state = self.state.lock().unwrap();
-        if watch {
-            state.clients.watches -= 1;
-        }
-        state.clients.disconnect(Instant::now());
+    pub(super) fn connect(self: &Arc<Self>) -> Option<Activity> {
+        self.state
+            .lock()
+            .unwrap()
+            .clients
+            .connect()
+            .then(|| Activity {
+                updates: self.clone(),
+                watching: false,
+            })
     }
 
     pub(super) fn clients(&self) -> usize {

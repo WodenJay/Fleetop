@@ -202,6 +202,23 @@ fn joint_update_relaunches_only_after_both_packages_are_ready() -> Result<()> {
     );
     let connect = || daemon::Client::connect_isolated(home)?.context("resident not restored");
     wait(|| connect().is_ok())?;
+
+    // An unfiltered watch has no alias lease, but its connection becomes a
+    // blocking client again as soon as the subscription ends.
+    let mut reused = connect()?;
+    let options = daemon::StatusOptions {
+        watch: true,
+        ..Default::default()
+    };
+    reused
+        .subscribe(vec![])
+        .with_options(options)
+        .next_status()?;
+    wait(|| reused.info().is_ok_and(|info| info.clients == 1))?;
+    let denied = connect()?.finish(daemon::Request::Install(root.canonicalize()?));
+    assert_eq!(denied.unwrap_err().to_string(), "Update handoff denied.");
+    drop(reused);
+
     let frames = home.join("frames");
     let size = || frames.metadata().map_or(0, |meta| meta.len());
     let watch = Owned(

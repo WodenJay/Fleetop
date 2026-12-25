@@ -146,18 +146,36 @@ fn automatic_install_needs_five_continuous_minutes_without_clients() {
 
 #[test]
 fn manual_install_waits_for_commands_but_not_watches() {
-    let now = Instant::now();
-    let mut clients = Clients::default();
-    clients.staged(now);
-    assert!(clients.connect());
-    clients.watches += 1;
-    assert!(clients.connect());
-    assert!(!clients.ready(true, 0, now));
-    clients.disconnect(now);
-    assert!(clients.ready(true, 0, now));
-    assert!(!clients.ready(false, 0, now + Duration::from_secs(301)));
-    assert!(clients.connect());
-    assert!(clients.ready(true, 1, now));
+    let updates = Updates::new(Arc::new(Fixture::default()), UpdateMode::Manual);
+    updates.request(Action::Stage);
+    assert!(finished(&updates).restart_desktop);
+    let later = Instant::now() + Duration::from_secs(301);
+    let ready = |manual, installer| {
+        updates
+            .state
+            .lock()
+            .unwrap()
+            .clients
+            .ready(manual, installer, later)
+    };
+
+    let mut activity = updates.connect().unwrap();
+    activity.set_watch(true);
+    activity.set_watch(true);
+    let command = updates.connect().unwrap();
+    assert!(!ready(true, 0));
+    drop(command);
+    assert!(ready(true, 0));
+    assert!(!ready(false, 0));
+    activity.set_watch(false);
+    assert!(!ready(true, 0));
+
+    let _installer = updates.connect().unwrap();
+    assert!(!ready(true, 1));
+    activity.set_watch(true);
+    assert!(ready(true, 1));
+    drop(activity);
+    assert!(ready(true, 1));
 }
 
 #[test]
