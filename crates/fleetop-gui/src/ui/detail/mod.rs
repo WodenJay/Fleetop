@@ -1,3 +1,4 @@
+mod cpu;
 mod gpu_chart;
 mod ignored;
 mod process_table;
@@ -100,6 +101,7 @@ impl Fleetop {
             .mb(dp(10.))
             .on_click(cx.listener(|app, _, _, cx| app.close_detail(cx)));
         let name = self.layout.display_name(&host.alias);
+        let cpu_view = self.layout.cpu_view;
         let title = row()
             .flex_wrap()
             .gap(dp(10.))
@@ -119,7 +121,7 @@ impl Fleetop {
             .when_some(
                 host.gpus
                     .first()
-                    .filter(|_| !host.vendor_labels() && !super::mixed_models(host)),
+                    .filter(|_| !cpu_view && !host.vendor_labels() && !super::mixed_models(host)),
                 |r, gpu| {
                     r.child(
                         div()
@@ -130,6 +132,7 @@ impl Fleetop {
                     )
                 },
             )
+            .when(cpu_view, |r| r.children(host.cpu.model.clone()))
             .child(section.name.clone())
             .child(div().flex_1())
             .child(super::organize::actions(self, &host.alias, true, cx))
@@ -152,27 +155,47 @@ impl Fleetop {
             .pb(dp(100.))
             .child(back)
             .child(title)
-            .children(status(host, p))
+            .children(if cpu_view {
+                super::cpu::status(host, p)
+            } else {
+                status(host, p)
+            })
             .when(host.last_seen.is_some(), |body| {
                 body.child(
                     div()
                         .opacity(if host.live() { 1. } else { 0.5 })
-                        .child(summary::summary(
-                            host,
-                            shown,
-                            &self.motion.users,
-                            content_width,
-                            p,
-                        ))
-                        .child(gpu_chart::devices(host, &self.motion, content_width, p)),
+                        .when(cpu_view, |v| {
+                            v.child(cpu::detail(host, shown, content_width, cx))
+                        })
+                        .when(!cpu_view, |v| {
+                            v.child(summary::summary(
+                                host,
+                                shown,
+                                &self.motion.users,
+                                content_width,
+                                p,
+                            ))
+                            .child(gpu_chart::devices(
+                                host,
+                                &self.motion,
+                                content_width,
+                                p,
+                            ))
+                        }),
                 )
             })
-            .when(host.last_seen.is_some() || !rules.is_empty(), |body| {
-                let table = detail
-                    .table
-                    .render(host, rules, &self.motion.users, content_width, cx);
-                body.child(table.when(!host.live() && !detail.table.ignored, |t| t.opacity(0.5)))
-            });
+            .when(
+                !cpu_view && (host.last_seen.is_some() || !rules.is_empty()),
+                |body| {
+                    let table =
+                        detail
+                            .table
+                            .render(host, rules, &self.motion.users, content_width, cx);
+                    body.child(
+                        table.when(!host.live() && !detail.table.ignored, |t| t.opacity(0.5)),
+                    )
+                },
+            );
         let mut layer = div()
             .absolute()
             .inset_0()

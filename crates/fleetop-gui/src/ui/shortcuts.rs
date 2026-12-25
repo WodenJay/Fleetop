@@ -14,6 +14,7 @@ enum Shortcut {
     SelectAll,
     FocusSearch,
     ToggleMode,
+    ToggleResource,
     ToggleSettings,
     Capture(ViewKey),
 }
@@ -75,6 +76,9 @@ impl KeyState {
             "," if primary => ToggleSettings,
             _ if self.settings => Pass,
             "o" if primary => ToggleMode,
+            "r" if stroke.modifiers == Modifiers::none() && !editing && !self.dragging => {
+                ToggleResource
+            }
             "k" if primary && !editing => FocusSearch,
             "/" if stroke.modifiers == Modifiers::none() && !editing => FocusSearch,
             _ => Pass,
@@ -101,7 +105,7 @@ impl Fleetop {
             selected: !self.selection.is_empty(),
             filtered: self.search.read(cx).text().len() > 0,
             search_focused: self.search.focus_handle(cx).is_focused(window),
-            input_focused: matches!(stroke.key.as_str(), "a" | "k" | "/")
+            input_focused: matches!(stroke.key.as_str(), "a" | "k" | "/" | "r")
                 && window.has_focused_input(cx),
         }
         .resolve(stroke)
@@ -113,7 +117,7 @@ impl Fleetop {
         cx.intercept_keystrokes(move |event, window, cx| {
             let stroke = &event.keystroke;
             if stroke.modifiers == Modifiers::none()
-                && !matches!(stroke.key.as_str(), "escape" | "/")
+                && !matches!(stroke.key.as_str(), "escape" | "/" | "r")
             {
                 return;
             }
@@ -143,6 +147,7 @@ impl Fleetop {
                     Shortcut::SelectAll => app.select_all(cx),
                     Shortcut::FocusSearch => app.focus_search(window, cx),
                     Shortcut::ToggleSettings => app.toggle_settings(window, cx),
+                    Shortcut::ToggleResource => app.set_cpu_view(!app.layout.cpu_view, cx),
                     Shortcut::ToggleMode => {
                         let mode = match app.layout.mode {
                             Mode::Cards => Mode::Overview,
@@ -195,6 +200,20 @@ mod tests {
 
     fn key(key: &'static str) -> Keystroke {
         Keystroke::parse(key).unwrap()
+    }
+
+    #[test]
+    fn resource_switch_keeps_working_in_detail_but_never_steals_typing() {
+        let mut state = KeyState {
+            detail: true,
+            ..Default::default()
+        };
+        assert_eq!(state.resolve(&key("r")), ToggleResource);
+        state.input_focused = true;
+        assert_eq!(state.resolve(&key("r")), Pass);
+        state.input_focused = false;
+        state.search_focused = true;
+        assert_eq!(state.resolve(&key("r")), Pass);
     }
 
     #[test]

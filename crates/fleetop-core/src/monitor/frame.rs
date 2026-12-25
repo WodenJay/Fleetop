@@ -6,7 +6,7 @@ pub(super) struct Decoder<'a> {
     user: &'a str,
     current: Option<Frame>,
     starts_sequence: bool,
-    previous: Option<system::Ticks>,
+    previous: system::Counters,
 }
 
 struct Frame {
@@ -32,7 +32,7 @@ impl<'a> Decoder<'a> {
             user,
             current: None,
             starts_sequence: true,
-            previous: None,
+            previous: system::Counters::default(),
         }
     }
 
@@ -430,6 +430,72 @@ args 42 19 610a40666c6565746f703a656e640aff00
         assert_eq!(
             next.gpus[0].memory_by_user().collect::<Vec<_>>(),
             [(None, 500)]
+        );
+    }
+
+    #[test]
+    fn logical_cpus_follow_ids_and_retain_peaks_without_rounding_away_busy_cores() {
+        let output = b"@fleetop:gpu
+@fleetop:system
+cpu 0 0 0 0 0 0 0 0
+cpu0 0 0 0 0 0 0 0 0
+cpu2 0 0 0 0 0 0 0 0
+@fleetop:end
+@fleetop:gpu
+@fleetop:system
+cpu 100 0 0 300 0 0 0 0
+cpu0 10 0 0 90 0 0 0 0
+cpu1 0 0 0 100 0 0 0 0
+cpu2 90 0 0 10 0 0 0 0
+cpu3 0 0 0 100 0 0 0 0
+@fleetop:end\n";
+        let (tx, rx) = async_channel::bounded(2);
+        block_on(stream("lab", "lee", &output[..], tx)).unwrap();
+        assert_eq!(rx.try_recv().unwrap().cpu.logical[0].percent, None);
+        let cpu = rx.try_recv().unwrap().cpu;
+        assert_eq!(cpu.used_cores, Some(1.0));
+        assert_eq!(
+            cpu.logical.iter().map(|c| c.percent).collect::<Vec<_>>(),
+            [Some(10), None, Some(90), None]
+        );
+        assert_eq!(cpu.peaks(2).last().unwrap().percent, Some(90));
+    }
+
+    #[test]
+    fn visible_cpu_processes_rank_by_interval_and_sum_by_login_without_gpu_jobs() {
+        let output = b"@fleetop:gpu
+@fleetop:system
+clock 100 100.00
+task 2 lee 10 40000 100 trainer
+task 3 sam 10 100 0 worker
+task 4 lee 10 100 0 helper
+task 5 bob 10 0 0 old
+@fleetop:end
+@fleetop:gpu
+@fleetop:system
+clock 100 102.00
+task 2 lee 10 40000 300 trainer
+task 3 sam 10 350 0 worker
+task 4 lee 10 200 0 helper
+task 5 bob 99 500 0 replacement
+task 6 kim 5 1000 0 unseen
+@fleetop:end\n";
+        let (tx, rx) = async_channel::bounded(2);
+        block_on(stream("lab", "lee", &output[..], tx)).unwrap();
+        assert!(rx.try_recv().unwrap().cpu.top.is_empty());
+        let host = rx.try_recv().unwrap();
+        assert!(host.processes.is_none());
+        assert_eq!(host.cpu.top, [("lee".into(), 1.5), ("sam".into(), 1.25)]);
+        let tasks = host.cpu.processes.unwrap();
+        assert_eq!(
+            tasks.iter().map(|p| (p.pid, p.percent)).collect::<Vec<_>>(),
+            [
+                (3, Some(125.)),
+                (2, Some(100.)),
+                (4, Some(50.)),
+                (5, None),
+                (6, None)
+            ]
         );
     }
 

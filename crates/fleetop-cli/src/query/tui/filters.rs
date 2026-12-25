@@ -40,10 +40,24 @@ pub(super) struct Filters {
     pub sort: Option<String>,
 }
 
+impl super::App {
+    pub(super) fn active_filters(&self, view: View) -> Filters {
+        let mut filters = self.filters.clone();
+        if self.cpu && view == View::Status {
+            let f = &mut filters.options.filter;
+            f.mine = false;
+            f.user = None;
+            f.vendor = None;
+        }
+        filters
+    }
+}
+
 impl Filters {
     pub fn query(&self, view: View) -> StatusOptions {
         let mut q = self.options.clone();
         q.watch = true;
+        q.cpu = matches!(view, View::Status | View::Inspect);
         q.inspect = view == View::Inspect;
         q.history = q.inspect;
         q.device_rows = matches!(view, View::Devices | View::Free);

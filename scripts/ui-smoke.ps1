@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|update|incompatible|notes|draft|select|alerts|accelerators|users|filters|about runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|update|incompatible|notes|draft|select|alerts|accelerators|users|filters|about|cpu runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','update','incompatible','notes','draft','select','alerts','accelerators','users','filters','about')][string]$Scenario,
+    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','update','incompatible','notes','draft','select','alerts','accelerators','users','filters','about','cpu')][string]$Scenario,
     [switch]$OwnFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -107,8 +107,30 @@ for ($n = 1; $n -le 11; $n++) {
             $rows += "job $i $(100+$i) 4000", "ps $(100+$i) $user 1 10"
         }
     }
-    $frame + '@fleetop:gpu-status 0' + '@fleetop:process' + $rows + '@fleetop:end' |
-        Set-Content "$root\$($aliases[$n-1]).sample" -Encoding ASCII
+    $sample = $frame + '@fleetop:gpu-status 0' + '@fleetop:process' + $rows
+    if ($Scenario -eq 'cpu') {
+        $threads = @(64,128,32,96,192,8)[($n-1)%6]
+        $sample = foreach ($t in 1..2) {
+            $frame + '@fleetop:gpu-status 0' + '@fleetop:process' + $rows
+            '@fleetop:system'
+            'model AMD EPYC 7543'
+            "cpu $(35*$t) 0 0 $(65*$t) 0 0 0 0"
+            for ($i=0; $i -lt $threads; $i++) {
+                $busy = ($i*17 + $n*3) % 101
+                "cpu$i $($busy*$t) 0 0 $((100-$busy)*$t) 0 0 0 0"
+            }
+            'MemTotal: 134217728 kB'
+            "MemAvailable: $($n*8000000) kB"
+            'load 4.52'
+            "clock 100 $(100+$t)"
+            "task 321 lee 20 $(250*$t) 0 python"
+            "task 322 amy 30 $(125*$t) 0 ffmpeg"
+            "task 323 lee 90 $(100*$t) 0 worker"
+            "task 324 sam 70 $(50*$t) 0 compiler"
+            '@fleetop:end'
+        }
+    } else { $sample += '@fleetop:end' }
+    $sample | Set-Content "$root\$($aliases[$n-1]).sample" -Encoding ASCII
 }
 
 if ($Scenario -eq 'accelerators') {
@@ -361,6 +383,18 @@ function Test-Interaction($process) {
         Capture filtered
     }
     switch ($Scenario) {
+        'cpu' {
+            Click 610 24
+            Capture cpu
+            Save-Window $process 460 "$shots\narrow.png"
+            Save-Window $process 1100 "$shots\restored.png"
+            Click 110 205
+            Capture detail
+            Click 597 24
+            Capture gpu-detail
+            if ((Changes before cpu 35 175 950 350) -lt 500) { throw 'CPU cards did not open' }
+            if ((Changes detail gpu-detail 35 175 950 350) -lt 500) { throw 'Resource switch in detail failed' }
+        }
         'about' {
             Click 968 24
             Capture general

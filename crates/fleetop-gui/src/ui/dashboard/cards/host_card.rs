@@ -106,6 +106,13 @@ pub(super) fn card(
         }));
     let name = app.layout.display_name(&host.alias);
     let menu = organize::menu(&host.alias, cx);
+    if app.layout.cpu_view {
+        let card = crate::ui::cpu::card(card, host, app, cx).context_menu(menu);
+        return with_checkbox(card, app, &host.alias, cx)
+            .min_w_0()
+            .when(fill, |c| c.size_full())
+            .into_any_element();
+    }
     if app.layout.mode == crate::settings::Mode::Overview {
         let card = super::overview::card(card, host, app, cx)
             .flex_grow(1.)

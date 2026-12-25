@@ -241,9 +241,6 @@ fn free(s: &Server) -> usize {
 }
 
 fn card(app: &App, status: &Status, s: &Server, width: u16, wide: bool) -> Tile {
-    let mut tile = Tile::new(Key::server(&s.alias), width);
-    let w = usize::from(width.saturating_sub(2));
-    let title = app.label(&s.alias);
     let model = s.devices.first().map_or_else(String::new, |d| {
         if s.devices
             .iter()
@@ -254,6 +251,12 @@ fn card(app: &App, status: &Status, s: &Server, width: u16, wide: bool) -> Tile 
             format!(" {} mixed", s.devices.len())
         }
     });
+    if app.cpu {
+        return cpu::card(app, s, width, model);
+    }
+    let mut tile = Tile::new(Key::server(&s.alias), width);
+    let w = usize::from(width.saturating_sub(2));
+    let title = app.label(&s.alias);
     let state = health(s);
     let space = w.saturating_sub(state.width() + 1);
     let color = if s.error.is_some() {
@@ -412,20 +415,17 @@ impl App {
                     .flat_map(|s| &s.devices)
                     .filter(|d| d.mine)
                     .count();
-                tiles.push(Tile::heading(
-                    bottom,
-                    width,
-                    format!(
-                        " {g} · {} hosts · {available}/{total} free · {mine} yours",
-                        members.len()
-                    ),
-                ));
+                let mut heading = format!(" {g} · {} hosts", members.len());
+                if !self.cpu {
+                    heading.push_str(&format!(" · {available}/{total} free · {mine} yours"));
+                }
+                tiles.push(Tile::heading(bottom, width, heading));
                 last = Some(g);
                 bottom += 1;
                 y = bottom;
                 col = 0;
             }
-            let wide = !overview && s.devices.len() == 8 && cols >= 2;
+            let wide = !overview && !self.cpu && s.devices.len() == 8 && cols >= 2;
             let span = if wide { 2 } else { 1 };
             if col + span > cols {
                 col = 0;

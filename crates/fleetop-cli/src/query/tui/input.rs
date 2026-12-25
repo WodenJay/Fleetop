@@ -206,11 +206,22 @@ impl App {
                 if let Some((key, scroll)) = self.origin.take() {
                     self.focus(Some(key));
                     self.scroll = scroll;
-                    self.reveal = false;
+                    self.reveal = self.view == View::Status;
                 }
             }
             Char('v') if self.origin.is_some() => self.prefs.split = Some(!self.split),
+            Char('r') if self.view == View::Status || self.origin.is_some() => {
+                self.cpu = !self.cpu;
+                self.hover.clear();
+                let f = &self.filters.options.filter;
+                if self.view == View::Status && (f.mine || f.user.is_some() || f.vendor.is_some()) {
+                    self.revision += 1;
+                }
+                self.tip_index = 0;
+                self.reveal = true;
+            }
             Tab if self.view == View::Status && self.origin.is_none() => {
+                self.tip_index = 0;
                 self.prefs.overview = !self.prefs.overview;
                 self.reveal = true;
             }

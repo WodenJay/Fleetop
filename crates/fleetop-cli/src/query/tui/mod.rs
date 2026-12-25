@@ -1,4 +1,5 @@
 mod cards;
+mod cpu;
 mod detail;
 mod filters;
 mod input;
@@ -119,6 +120,7 @@ struct App {
     pan: u16,
     tiles: Vec<Tile>,
     mono: bool,
+    cpu: bool,
     origin: Option<(Key, u16)>,
     detail: Option<Status>,
     detail_scroll: u16,
@@ -183,11 +185,20 @@ impl App {
             .flat_map(|s| &s.devices)
             .filter(|d| d.occupancy == fleetop_core::model::Occupancy::Free)
             .count();
+        let capacity = if self.cpu && (self.view == View::Status || self.origin.is_some()) {
+            let cpus = status.servers.iter().filter_map(|s| s.cpu.as_ref());
+            fleetop_core::model::Cpu::usage(cpus).map_or_else(
+                || "CPU —".into(),
+                |(used, cores)| format!("{used:.1}/{cores} cores"),
+            )
+        } else {
+            format!("{free}/{total} free")
+        };
         f.render_widget(
             Line::from(vec![
                 " Fleetop  ".light_cyan().bold(),
                 format!(
-                    "{}/{} online  │  {free}/{total} free",
+                    "{}/{} online  │  {capacity}",
                     status.summary.online,
                     status.servers.len()
                 )
@@ -315,9 +326,12 @@ impl App {
         }
         if let Some((key, _)) = &self.origin {
             let alias = &self.selected.as_ref().unwrap_or(key).alias;
+            let resource = if self.cpu { "CPU" } else { "GPU" };
             f.render_widget(
-                format!(" Inspect · {alias}   v Split/full   PgUp/Dn Scroll   Esc Back")
-                    .light_cyan(),
+                format!(
+                    " Inspect · {alias}   {resource}   v Split/full   PgUp/Dn Scroll   Esc Back"
+                )
+                .light_cyan(),
                 row(header),
             );
             let panel = Rect::new(list_width, list.y, w - list_width, list.height);
@@ -331,7 +345,7 @@ impl App {
                         ..
                     }
                 );
-                let lines = detail::lines(data, panel.width, full);
+                let lines = detail::lines(data, panel.width, full, self.cpu);
                 self.detail_scroll = self
                     .detail_scroll
                     .min(lines.len().saturating_sub(panel.height as usize) as u16);
@@ -343,10 +357,11 @@ impl App {
                 f.render_widget(" Loading…", panel);
             }
         } else {
-            let layout = if self.prefs.overview {
-                " OVERVIEW   ○ Free  ◆ You  ● Others  ? Unknown"
-            } else {
-                " CARDS    Device  Util  Memory  User"
+            let layout = match (self.cpu, self.prefs.overview) {
+                (true, true) => " CPU OVERVIEW   Peak by adjacent cores",
+                (true, false) => " CPU CARDS   Logical cores   ░ Low  █ High  · Unknown",
+                (false, true) => " OVERVIEW   ○ Free  ◆ You  ● Others  ? Unknown",
+                (false, false) => " CARDS    Device  Util  Memory  User",
             };
             if self.view == View::Status {
                 f.render_widget(layout.light_cyan(), row(header));
@@ -443,6 +458,7 @@ impl App {
         f.render_widget(feedback.yellow(), row(area.height - 2));
         let mut x = 0;
         for (label, key) in [
+            (" r GPU/CPU ", KeyCode::Char('r')),
             (" Ctrl+P Commands ", KeyCode::Char(':')),
             (" / Search ", KeyCode::Char('/')),
             (" f Filters ", KeyCode::Char('f')),
@@ -458,8 +474,11 @@ impl App {
             (" q Quit ", KeyCode::Char('q')),
             (" t Stats ", KeyCode::Char('t')),
             (" g Group ", KeyCode::Char('g')),
-            (" [] Device ", KeyCode::Char(']')),
+            (" [] Info ", KeyCode::Char(']')),
         ] {
+            if key == KeyCode::Char('r') && !matches!(active, View::Status | View::Inspect) {
+                continue;
+            }
             if x >= w {
                 break;
             }
@@ -507,10 +526,11 @@ Options:
 
 Keys:
   1–5               Status, Inspect, Devices, Free, PS
+  r                 Switch GPU / CPU on Status and Inspect
   Tab               Switch Cards / Overview on Status
   ↑↓ / Enter / Esc  Select, inspect, go back
   v / PgUp / PgDn   Split or full detail, scroll
-  [ ] / ← →         Cycle device details / scroll tables horizontally
+  [ ] / ← →         Cycle device or core details / scroll tables horizontally
   / f g             Search, edit filters, select group (Ctrl+U clears input)
   c R h             Clear filters, restore initial filters, toggle hidden hosts
   s S + -           Sort column, reverse, widen or narrow

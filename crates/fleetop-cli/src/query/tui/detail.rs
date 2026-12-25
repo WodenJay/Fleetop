@@ -9,7 +9,12 @@ use ratatui::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-pub(super) fn lines(status: &Status, width: u16, full_command: bool) -> Vec<Line<'static>> {
+pub(super) fn lines(
+    status: &Status,
+    width: u16,
+    full_command: bool,
+    cpu: bool,
+) -> Vec<Line<'static>> {
     let Some(server) = status.servers.first() else {
         return vec![];
     };
@@ -55,7 +60,7 @@ pub(super) fn lines(status: &Status, width: u16, full_command: bool) -> Vec<Line
         add(super::cards::bar(&server.memory, None, bar_width).into());
         add(format!(
             "{} cores   Load {}   Uptime {}",
-            value(info.cores),
+            value(info.cores.or_else(|| server.cpu.as_ref()?.cores)),
             value(info.load),
             duration(info.uptime_seconds)
         )
@@ -69,6 +74,37 @@ pub(super) fn lines(status: &Status, width: u16, full_command: bool) -> Vec<Line
         });
         add(format!("Logged in: {}", value(logins)).into());
     }
+    if cpu {
+        if live {
+            super::cpu::detail(server, width.into(), &mut add);
+        }
+    } else {
+        devices(status, width, full_command, live, &mut add);
+    }
+    if let Some(info) = info
+        && let Some(note) = &info.note
+    {
+        add(Line::from("NOTE").light_cyan().bold());
+        if let Some(at) = &info.note_updated_at {
+            add(format!("Updated {at}").into());
+        }
+        for line in note.lines() {
+            add(line.to_owned().into());
+        }
+    }
+    rows
+}
+
+fn devices(
+    status: &Status,
+    width: u16,
+    full_command: bool,
+    live: bool,
+    add: &mut impl FnMut(Line<'static>),
+) {
+    let server = &status.servers[0];
+    let info = status.inspection.as_ref();
+    let bar_width = usize::from(width.min(60));
     let diagnostics = status.device_diagnostics(&server.alias);
     for d in diagnostics.iter().filter(|d| d.code.is_failure()) {
         add(Line::from(d.message()).light_red());
@@ -201,18 +237,6 @@ pub(super) fn lines(status: &Status, width: u16, full_command: bool) -> Vec<Line
     for d in diagnostics.iter().filter(|d| !d.code.is_failure()) {
         add(Line::from(d.message()).light_yellow());
     }
-    if let Some(info) = info
-        && let Some(note) = &info.note
-    {
-        add(Line::from("NOTE").light_cyan().bold());
-        if let Some(at) = &info.note_updated_at {
-            add(format!("Updated {at}").into());
-        }
-        for line in note.lines() {
-            add(line.to_owned().into());
-        }
-    }
-    rows
 }
 
 fn user(name: &str, login: Option<&str>) -> String {
@@ -239,7 +263,7 @@ fn sensors(d: &DeviceDetails) -> String {
     text
 }
 
-fn percent(n: Option<u8>) -> String {
+pub(super) fn percent(n: Option<u8>) -> String {
     value(n.map(|n| format!("{n}%")))
 }
 
@@ -255,6 +279,12 @@ fn memory(m: &Memory) -> String {
     format!("{}/{} MiB", value(m.used_mib), value(m.total_mib))
 }
 
+pub(super) fn spark(value: Option<f32>) -> char {
+    value.map_or('·', |v| {
+        ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(v * 0.07).round().min(7.) as usize]
+    })
+}
+
 fn trend(now: OffsetDateTime, points: &[HistoryPoint], columns: usize) -> String {
     let mut bars = vec!['·'; columns];
     for point in points {
@@ -263,9 +293,7 @@ fn trend(now: OffsetDateTime, points: &[HistoryPoint], columns: usize) -> String
         };
         let age = (now - at).whole_seconds();
         if (0..60).contains(&age) {
-            bars[columns - 1 - age as usize * columns / 60] = point.value.map_or('·', |v| {
-                ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][(v * 0.07).round().min(7.) as usize]
-            });
+            bars[columns - 1 - age as usize * columns / 60] = spark(point.value);
         }
     }
     bars.into_iter().collect()
@@ -340,7 +368,7 @@ mod tests {
         status.inspection = Some(serde_json::from_value(json!({"cores":48,"logged_in":["alice"],
             "history":{"cpu_percent":[point(5,Some(0.)),point(4,None),point(2,Some(100.))],"devices":[]}
         })).unwrap());
-        let text = lines(&status, 80, false)
+        let text = lines(&status, 80, false, false)
             .iter()
             .map(Line::to_string)
             .collect::<String>();
@@ -360,7 +388,7 @@ mod tests {
             "users":{"ana":{"memory_complete":false,"memory_mib":100}},"unattributed_mib":200,
             "temperature_c":64,"diagnostics":[]}]});
         let status = serde_json::from_value(data).unwrap();
-        let text = lines(&status, 80, false)
+        let text = lines(&status, 80, false, false)
             .iter()
             .map(Line::to_string)
             .collect::<String>();
@@ -385,7 +413,7 @@ mod tests {
             "pid":456,"program":"trainer","command":"trainer --key SECRET","runtime_seconds":3670,
             "user":"ana","devices":[{"vendor":"ascend","id":"3","memory_mib":512}]
         }])).unwrap());
-        let text = lines(&status, 42, false)
+        let text = lines(&status, 42, false, false)
             .iter()
             .map(Line::to_string)
             .collect::<String>();
@@ -394,7 +422,7 @@ mod tests {
         }
         assert!(!text.contains("SECRET"));
         assert!(
-            lines(&status, 42, true)
+            lines(&status, 42, true, false)
                 .iter()
                 .any(|line| line.to_string().contains("SECRET"))
         );
@@ -410,7 +438,7 @@ mod tests {
         server.retry_in_seconds = Some(12);
         status.inspection.as_mut().unwrap().note =
             Some("予約予約予約予約予約予約予約予約予約予約\nLab".into());
-        let rows = lines(&status, 16, false);
+        let rows = lines(&status, 16, false, false);
         assert!(rows.iter().all(|row| row.width() <= 16));
         let text = rows.iter().map(Line::to_string).collect::<String>();
         assert!(text.contains("Stale") && text.contains("SSH unreachable") && text.contains("12s"));

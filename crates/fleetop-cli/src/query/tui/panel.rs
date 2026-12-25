@@ -210,7 +210,7 @@ impl App {
             f.aliases = self.selected.iter().map(|k| k.alias.clone()).collect();
             f.command(view, "")
         } else {
-            self.filters.command(view, "")
+            self.active_filters(view).command(view, "")
         }
     }
 
@@ -235,7 +235,7 @@ impl App {
                 Mode::Search
             }
             'f' => {
-                text = self.filters.args(self.view);
+                text = self.active_filters(self.view).args(self.view);
                 Mode::Filters
             }
             'g' => {
@@ -385,6 +385,16 @@ impl App {
             filters.options.filter.search = (!p.text.trim().is_empty()).then(|| p.text.clone());
         } else {
             filters.edit(self.view, &p.text)?;
+            if self.cpu && self.view == View::Status {
+                let f = &mut filters.options.filter;
+                if f.vendor.is_some() || f.mine || f.user.is_some() {
+                    return Err("Switch to GPU to filter by device or user.".into());
+                }
+                let old = &self.filters.options.filter;
+                f.vendor = old.vendor;
+                f.mine = old.mine;
+                f.user.clone_from(&old.user);
+            }
             let mut errors = vec![];
             crate::hosts::validate_groups(&filters.options.scope.groups, &self.org, &mut errors);
             if let Some(e) = errors.pop() {

@@ -85,7 +85,7 @@ impl App {
                 .cloned()
                 .collect();
         }
-        let mut options = self.filters.query(self.view);
+        let mut options = self.active_filters(self.view).query(self.view);
         if self.revision != 0 {
             options.fresh = false;
         }

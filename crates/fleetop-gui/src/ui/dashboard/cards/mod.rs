@@ -69,7 +69,8 @@ impl Cards {
         cx: &mut Context<Fleetop>,
     ) -> AnyElement {
         // Vendor groups and partial failures have independent wrapping rows.
-        if self.eager
+        if app.layout.cpu_view
+            || self.eager
             || app.filters.criteria.active()
             || (app.layout.mode == Mode::Cards && crate::ui::mixed_models(host))
             || host.vendor_labels()

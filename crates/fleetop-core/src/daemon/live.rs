@@ -22,6 +22,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub struct StatusOptions {
     #[serde(default)]
     pub watch: bool,
+    #[serde(default)]
+    pub cpu: bool,
     pub scope: GroupScope,
     pub filter: Filter,
     pub device_rows: bool,
@@ -37,6 +39,7 @@ impl Default for StatusOptions {
     fn default() -> Self {
         Self {
             watch: false,
+            cpu: false,
             scope: GroupScope::default(),
             filter: Filter::default(),
             device_rows: false,
@@ -197,6 +200,8 @@ pub struct Server {
     pub age_seconds: Option<f64>,
     pub stale: bool,
     pub cpu_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<crate::model::Cpu>,
     pub memory: Memory,
     pub devices: Vec<Device>,
     pub error: Option<String>,
@@ -261,6 +266,7 @@ impl Server {
             age_seconds: host.last_seen.map(|at| (now - at).as_seconds_f64()),
             stale: host.last_seen.is_some() && !host.live_at(now),
             cpu_percent: None,
+            cpu: None,
             memory: Memory::default(),
             devices: vec![],
             diagnostics: vec![],
@@ -1419,6 +1425,22 @@ impl Readings {
                 &selection,
                 &devices,
             );
+            if eligible && options.cpu {
+                let cpu = &host.cpu;
+                server.cpu = Some(crate::model::Cpu {
+                    model: cpu.model.clone(),
+                    cores: host.cores,
+                    used_cores: cpu.used_cores,
+                    logical: cpu.logical.clone(),
+                    top: cpu.top.clone(),
+                    processes: if options.inspect {
+                        cpu.processes.clone()
+                    } else {
+                        None
+                    },
+                    trend: host.cpu_history.iter().map(|s| s.value).collect(),
+                });
+            }
             if options.free_only {
                 server.diagnostics.retain(|d| match d.measurement {
                     Measurement::Inventory | Measurement::Processes => true,

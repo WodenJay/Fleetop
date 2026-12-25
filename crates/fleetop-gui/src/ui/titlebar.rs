@@ -55,6 +55,42 @@ pub(super) fn vendor_summary(totals: &Totals, narrow: bool) -> Div {
 }
 
 impl Fleetop {
+    pub(super) fn set_cpu_view(&mut self, cpu: bool, cx: &mut Context<Self>) {
+        if self.layout.cpu_view != cpu {
+            self.layout.cpu_view = cpu;
+            self.layout.save();
+            cx.notify();
+        }
+    }
+
+    fn resource_switch(&self, cx: &Context<Self>) -> Div {
+        let p = palette(cx);
+        row()
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(dp(8.))
+            .p(dp(2.))
+            .gap(dp(2.))
+            .children([(false, "GPU"), (true, "CPU")].map(|(cpu, label)| {
+                let selected = self.layout.cpu_view == cpu;
+                row()
+                    .id(label)
+                    .cursor_pointer()
+                    .h(dp(22.))
+                    .px(dp(7.))
+                    .rounded(dp(6.))
+                    .text_size(dp(12.))
+                    .text_color(rgb(if selected { p.text } else { p.muted }))
+                    .when(selected, |item| item.bg(rgb(p.highlight)))
+                    .hover(move |item| item.text_color(rgb(p.text)))
+                    .child(label)
+                    .tooltip(move |window, cx| {
+                        Tooltip::new("Switch GPU / CPU (R)").build(window, cx)
+                    })
+                    .on_click(cx.listener(move |app, _, _, cx| app.set_cpu_view(cpu, cx)))
+            }))
+    }
+
     fn mode_switch(&self, labels: bool, cx: &Context<Self>) -> Div {
         let p = palette(cx);
         let segment = |mode, label: &'static str| {
@@ -154,7 +190,9 @@ impl Fleetop {
             .text_size(dp(11.))
             .text_color(rgb(palette(cx).muted))
             .map(|row| {
-                if counts.nvidia_only() {
+                if self.layout.cpu_view {
+                    row.child(super::cpu::summary(self.sessions.hosts()))
+                } else if counts.nvidia_only() {
                     let c = counts.nvidia();
                     row.child(format!("{}/{} free · {} yours", c.free, c.devices, c.mine))
                 } else {
@@ -215,7 +253,7 @@ impl Fleetop {
         let totals = self.filter(cx).totals(self.sessions.hosts(), &self.layout);
         let live = self.sessions.hosts().any(|host| host.live());
         let inline = self.bar_height(width) == BAR;
-        let labels = width >= 760.;
+        let labels = width >= 850.;
         let hidden: Vec<_> = self
             .aliases
             .iter()
@@ -236,8 +274,8 @@ impl Fleetop {
             .text_size(dp(13.5))
             .font_weight(FontWeight::SEMIBOLD)
             .child(img(Arc::clone(&LOGO)).size(dp(24.)))
-            .when(width > 550., |bar| bar.child("Fleetop"))
-            .when(width > 600., |bar| {
+            .when(width > 570., |bar| bar.child("Fleetop"))
+            .when(width > 690., |bar| {
                 bar.child(
                     row()
                         .gap(dp(6.))
@@ -282,14 +320,15 @@ impl Fleetop {
             .occlude()
             .gap(dp(4.))
             .when(!settings, |bar| {
-                let reserved = if labels { 656. } else { 553. };
+                let reserved = if labels { 746. } else { 643. };
                 let full = (width - reserved).clamp(70., 260.);
                 let t = self.motion.search;
                 let search = div()
                     .w(dp(26. + (full - 26.) * t))
                     .min_w_0()
                     .overflow_hidden();
-                bar.child(self.mode_switch(labels, cx).flex_shrink_0())
+                bar.child(self.resource_switch(cx).flex_shrink_0())
+                    .child(self.mode_switch(labels, cx).flex_shrink_0())
                     .child(if t == 0. && self.motion.search_frame.is_none() {
                         search.child(
                             Button::new("search")
@@ -369,13 +408,28 @@ impl Fleetop {
                 )
             })
             .child(gear);
+        let summary = || {
+            if self.layout.cpu_view && !settings {
+                row()
+                    .text_size(dp(12.))
+                    .text_color(rgb(p.secondary))
+                    .child(format!(
+                        "{} online  ·  {}  ·  {} unreachable",
+                        totals.online,
+                        super::cpu::summary(self.sessions.hosts()),
+                        totals.unreachable
+                    ))
+            } else {
+                Self::summary(&totals, width, p)
+            }
+        };
         let content = row()
             .flex_1()
             .px(dp(10.))
             .gap(dp(if width > 550. { 16. } else { 4. }))
             .whitespace_nowrap()
             .child(brand)
-            .when(inline, |bar| bar.child(Self::summary(&totals, width, p)))
+            .when(inline, |bar| bar.child(summary()))
             .child(div().flex_1())
             .child(controls);
         let bar = if self.staged(window) {
@@ -399,7 +453,7 @@ impl Fleetop {
                 .into_any_element()
         };
         div().flex_shrink_0().child(bar).when(!inline, |view| {
-            view.child(Self::summary(&totals, width, p).justify_center().h(dp(30.)))
+            view.child(summary().justify_center().h(dp(30.)))
         })
     }
 
