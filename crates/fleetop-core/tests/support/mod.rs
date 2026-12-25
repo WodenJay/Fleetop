@@ -115,7 +115,8 @@ fn own_fixture() {
             fs::remove_dir_all(root)
         };
         match cleanup() {
-            Ok(()) => return,
+            // The runner may be gone, leaving libtest no pipe for its summary.
+            Ok(()) => std::process::exit(0),
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => panic!("cannot clean fixture {root:?}: {e}"),
         }
