@@ -105,7 +105,9 @@ mod tests {
                 }
                 drop(encoder);
                 let err = stream.read(&mut [0]).await.unwrap_err();
-                assert_eq!(crate::monitor::failure(&err), ("Connection closed.", true));
+                let failure = crate::monitor::failure(&err);
+                assert_eq!(failure.message, "Connection closed.");
+                assert!(failure.transient);
                 Ok(())
             }))
             .unwrap();
@@ -134,7 +136,7 @@ mod tests {
         }))
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(!crate::monitor::failure(&error).1);
+        assert!(!crate::monitor::failure(&error).transient);
     }
 
     #[cfg(target_os = "linux")]

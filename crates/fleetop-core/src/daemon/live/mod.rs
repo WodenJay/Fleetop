@@ -541,15 +541,16 @@ impl Live {
             let Err(error) = result else {
                 return;
             };
-            let (message, transient) = monitor::failure(&error);
-            self.update(&alias, Err((message, transient)));
+            let failure = monitor::failure(&error);
+            let message = failure.message;
+            self.update(&alias, Err(failure));
             if let Some(reply) = attempt.take() {
                 let _ = reply.send(Err(message.into()));
             }
         }
     }
 
-    fn update(&self, alias: &str, reading: Result<Box<monitor::Reading>, (&str, bool)>) {
+    fn update(&self, alias: &str, reading: Result<Box<monitor::Reading>, monitor::Failure>) {
         let mut readings = self.readings.lock().unwrap();
         let Readings {
             hosts,
@@ -574,7 +575,7 @@ impl Live {
                 sample.latest.destination = host.destination;
                 stream.apply(*sample, host)
             }
-            Err((message, transient)) => {
+            Err(monitor::Failure { message, transient }) => {
                 streams.remove(alias);
                 let delay = super::home()
                     .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
