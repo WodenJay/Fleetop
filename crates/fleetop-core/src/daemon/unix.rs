@@ -135,7 +135,13 @@ mod tests {
                 .with_socket(|path| UnixListener::bind(path))
                 .unwrap(),
         );
-        assert!(local().connect().unwrap().is_none());
+        // A concurrent fork can retain the listener until its child execs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while local().connect().unwrap().is_some() {
+            assert!(std::time::Instant::now() < deadline, "socket still live");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(path.exists());
         let (listener, owner) = local().listen().unwrap();
         assert!(local().listen().is_err());
         assert!(local().connect().unwrap().is_some());

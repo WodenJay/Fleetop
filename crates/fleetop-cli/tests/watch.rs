@@ -338,10 +338,11 @@ fn explicit_watch_keeps_hidden_alias_until_ssh_removal() {
             "--watch",
             "--json",
             "--interval",
-            "0.1",
+            "0.2",
             "--count",
             "18",
         ])
+        .env("FLEETOP_TEST_STREAM", "1")
         .stdout(Stdio::piped())
         .spawn_guarded();
     let mut frames = BufReader::new(watch.stdout.take().unwrap())
