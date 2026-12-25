@@ -6,9 +6,8 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Clone)]
 enum Choice {
     Shortcut(KeyCode),
-    Group(String),
+    Query(Box<Filters>, View),
     Action(Action),
-    Rules,
 }
 struct Entry {
     name: String,
@@ -28,6 +27,7 @@ enum Mode {
     Filters,
     Input(Action, &'static str),
     Confirm(Action, String),
+    Command(String),
 }
 
 pub(super) struct Panel {
@@ -70,6 +70,7 @@ impl Panel {
             Mode::Search => " Search · Enter apply · Esc ",
             Mode::Filters => " Filters · CLI arguments · Enter apply · Esc ",
             Mode::Input(_, label) => label,
+            Mode::Command(_) => " Command · ↑↓ scroll ",
             Mode::Confirm(..) => " Confirm · y apply · Esc cancel · ↑↓ scroll ",
         };
         let block = Block::bordered()
@@ -81,7 +82,7 @@ impl Panel {
         f.render_widget(Clear, outer);
         f.render_widget(block, outer);
         let body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 2);
-        if let Mode::Confirm(_, cmd) = &self.mode {
+        if let Mode::Confirm(_, cmd) | Mode::Command(cmd) = &self.mode {
             // Wrapping by word would collapse significant spaces in quoted values.
             let mut lines = vec![];
             for line in cmd.lines() {
@@ -101,7 +102,12 @@ impl Panel {
                 .min(lines.len().saturating_sub(body.height as usize));
             f.render_widget(Paragraph::new(lines).scroll((self.index as u16, 0)), body);
             f.render_widget(
-                " [y] Apply     [Esc] Cancel ".yellow(),
+                if matches!(self.mode, Mode::Command(_)) {
+                    " [Esc] Close "
+                } else {
+                    " [y] Apply     [Esc] Cancel "
+                }
+                .yellow(),
                 row(inner.height - 1),
             );
             return;
@@ -137,10 +143,17 @@ impl Panel {
                 f.render_widget(" No commands found", row(1));
             }
         } else {
-            let hint=match &self.mode {
-                Mode::Input(action,_)=>action.command(&self.targets,&self.text),
-                Mode::Filters=>"Alias or --group NAME · --pinned · --search TEXT · --vendor NAME\nStatus, devices, ps: --mine or --user NAME\nDevices, free: --model NAME · Devices: --state free|taken|unknown\nFree: --min-count N --min-memory 16GiB\nPS: --all or --ignored · --sort FIELD · --full-command reveals arguments".into(),
-                _=>"Match text in the current view. Empty clears search.".into()
+            let hint = match &self.mode {
+                Mode::Input(action, _) => action.command(&self.targets, &self.text),
+                Mode::Filters => concat!(
+                    "Alias or --group NAME · --pinned · --search TEXT · --vendor NAME\n",
+                    "Status, devices, ps: --mine or --user NAME\n",
+                    "Devices, free: --model NAME · Devices: --state free|taken|unknown\n",
+                    "Free: --min-count N --min-memory 16GiB\n",
+                    "PS: --all or --ignored · --sort FIELD · --full-command reveals arguments"
+                )
+                .into(),
+                _ => "Match text in the current view. Empty clears search.".into(),
             };
             f.render_widget(
                 Paragraph::new(hint).wrap(Wrap { trim: false }).light_blue(),
@@ -163,6 +176,7 @@ impl Panel {
         }
         let y = y - self.area.y;
         match &self.mode {
+            Mode::Command(_) => Some(KeyCode::Esc),
             Mode::Confirm(..) if y == self.area.height - 1 => Some(if x < self.area.x + 12 {
                 KeyCode::Char('y')
             } else {
@@ -191,19 +205,13 @@ impl App {
     }
 
     pub(super) fn command(&self, view: View) -> String {
-        let args = if view == View::Inspect {
+        if view == View::Inspect {
             let mut f = self.filters.clone();
             f.aliases = self.selected.iter().map(|k| k.alias.clone()).collect();
-            f.args(view)
+            f.command(view, "")
         } else {
-            self.filters.args(view)
-        };
-        format!(
-            "fleetop {}{}{} --tui",
-            view.name(),
-            if args.is_empty() { "" } else { " " },
-            args
-        )
+            self.filters.command(view, "")
+        }
     }
 
     pub(super) fn open(&mut self, key: char) {
@@ -211,6 +219,11 @@ impl App {
         let mut entries = vec![];
         let mut text = String::new();
         let mode = match key {
+            '?' => Mode::Command(self.command(if self.origin.is_some() {
+                View::Inspect
+            } else {
+                self.view
+            })),
             '/' => {
                 text = self
                     .filters
@@ -240,12 +253,8 @@ impl App {
                         } else {
                             name.into()
                         },
-                        command: format!(
-                            "fleetop {} {} --tui",
-                            self.view.name(),
-                            filters.args(self.view)
-                        ),
-                        choice: Choice::Group(name.to_owned()),
+                        command: filters.command(self.view, ""),
+                        choice: Choice::Query(Box::new(filters), self.view),
                     });
                 }
                 Mode::Menu(entries)
@@ -273,11 +282,19 @@ impl App {
                             && &k.alias == alias
                         {
                             match &k.item {
-                                Item::Job(pid) => action(
-                                    &format!("Ignore command · PID {pid}"),
-                                    Action::Ignore(*pid),
-                                    "",
-                                ),
+                                Item::Job(pid) => {
+                                    if let Some(target) = self
+                                        .status
+                                        .as_ref()
+                                        .and_then(|s| s.ignore_target(alias, *pid))
+                                    {
+                                        action(
+                                            &format!("Ignore command · PID {pid}"),
+                                            Action::Ignore(target),
+                                            "",
+                                        );
+                                    }
+                                }
                                 Item::Rule(id) => {
                                     action("Unignore", Action::Unignore(id.clone()), "")
                                 }
@@ -289,26 +306,25 @@ impl App {
                 action("Create group", Action::CreateGroup, "NAME");
                 action("Rename group", Action::RenameGroup, "OLD NEW");
                 action("Remove group", Action::RemoveGroup, "NAME");
+                action("Add alert · All visible hosts", Action::AlertAll, "");
                 for a in &self.alerts {
-                    let state = a
-                        .triggered
-                        .as_ref()
-                        .map_or("armed".into(), |t| format!("triggered {}", t.alias));
                     action(
-                        &format!(
-                            "Remove alert · {state} · {} · {}",
-                            a.targets.label(),
-                            a.condition.label()
-                        ),
+                        &format!("Remove alert · {}", manage::alert_label(a)),
                         Action::RemoveAlert(a.id.clone()),
                         "",
                     );
                 }
+                let mut rules = self.filters.clone();
+                rules.options.jobs = fleetop_core::daemon::Jobs::Rules {
+                    full_command: false,
+                };
+                rules.sort = None;
                 entries.push(Entry {
                     name: "Ignore rules".into(),
-                    command: "fleetop ps --ignored --tui".into(),
-                    choice: Choice::Rules,
+                    command: rules.command(View::Ps, ""),
+                    choice: Choice::Query(Box::new(rules), View::Ps),
                 });
+                let stats = self.filters.command(View::Status, "--by-user --by-group");
                 for (i, v) in View::ALL.into_iter().enumerate() {
                     if v == View::Inspect && self.selected.is_none() {
                         continue;
@@ -331,7 +347,7 @@ impl App {
                         "Temporarily include hidden aliases",
                     ),
                     ("Clear marks", 'x', "Selection"),
-                    ("Statistics", 't', "fleetop status --by-user --tui"),
+                    ("Statistics", 't', stats.as_str()),
                     ("Sort by next column", 's', "Table sort"),
                     ("Cards / Overview", '\t', "Tab"),
                     ("Split / full", 'v', "Inspect"),
@@ -394,7 +410,7 @@ impl App {
             Esc => return,
             Down => p.index = p.index.saturating_add(1),
             Up => p.index = p.index.saturating_sub(1),
-            Char('y') if matches!(p.mode, Mode::Confirm(..)) => {
+            Char('y') if !p.area.is_empty() && matches!(p.mode, Mode::Confirm(..)) => {
                 if let Mode::Confirm(action, _) = p.mode {
                     self.pending = Some(Request {
                         action,
@@ -404,7 +420,7 @@ impl App {
                 }
                 return;
             }
-            _ if matches!(p.mode, Mode::Confirm(..)) => (),
+            _ if matches!(p.mode, Mode::Confirm(..) | Mode::Command(_)) => (),
             Enter => {
                 let action = match &p.mode {
                     Mode::Search | Mode::Filters => {
@@ -425,50 +441,14 @@ impl App {
                                 self.press(k);
                                 return;
                             }
-                            Choice::Group(name) => {
-                                self.filters.aliases.clear();
-                                self.filters.options.scope.groups =
-                                    if name.is_empty() { vec![] } else { vec![name] };
-                                self.change(self.view);
-                                return;
-                            }
-                            Choice::Rules => {
-                                self.filters.options.jobs = fleetop_core::daemon::Jobs::Rules {
-                                    full_command: false,
-                                };
-                                self.filters.sort = None;
-                                self.change(View::Ps);
+                            Choice::Query(filters, view) => {
+                                self.filters = *filters;
+                                self.change(view);
                                 return;
                             }
                             Choice::Action(a) => {
                                 p.text.clear();
-                                let title = match &a {
-                                    Action::Rename => {
-                                        let alias = &p.targets[0];
-                                        let name = self.org.display_name(alias);
-                                        if name != alias {
-                                            p.text = name.into();
-                                        }
-                                        Some(" Display name · empty clears ")
-                                    }
-                                    Action::Note => {
-                                        if let Some(note) = self.org.note(&p.targets[0]) {
-                                            p.text = note.text.clone();
-                                        }
-                                        Some(" Note · empty clears ")
-                                    }
-                                    Action::Move => Some(" Move to group · name "),
-                                    Action::CreateGroup => Some(" Create group · name "),
-                                    Action::RenameGroup => {
-                                        Some(" Rename group · OLD NEW · quote spaces ")
-                                    }
-                                    Action::RemoveGroup => Some(" Remove group · name "),
-                                    Action::AddAlert => Some(
-                                        " Alert · --vendor --model --min-count --min-memory · --group replaces selection ",
-                                    ),
-                                    _ => None,
-                                };
-                                if let Some(title) = title {
+                                if let Some(title) = a.prompt(&p.targets, &self.org, &mut p.text) {
                                     p.mode = Mode::Input(a, title);
                                     p.index = 0;
                                     self.panel = Some(p);
@@ -479,34 +459,15 @@ impl App {
                         }
                     }
                     Mode::Input(a, _) => a.clone(),
-                    Mode::Confirm(..) => unreachable!(),
+                    Mode::Confirm(..) | Mode::Command(_) => unreachable!(),
                 };
-                match action.preview(&p.targets, &p.text) {
-                    Ok(mut cmd) => {
-                        if matches!(action, Action::RemoveGroup | Action::RenameGroup) {
-                            let name = if matches!(action, Action::RemoveGroup) {
-                                p.text.clone()
-                            } else {
-                                shlex::split(&p.text).unwrap()[0].clone()
-                            };
-                            let affected = self
-                                .inventory
-                                .iter()
-                                .filter(|a| self.org.original_group(a) == name)
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            cmd.push_str(&format!("\nAffected hosts: {}", affected.join(", ")));
-                        }
-                        match &action {
-                            Action::Hide=>cmd.push_str("\nHiding permanently removes these hosts from fixed waiting alerts. Empty alerts are canceled."),
-                            Action::RemoveGroup=>cmd.push_str("\nRemoving this group cancels its waiting alerts."),
-                            Action::Ignore(_)=>cmd.push_str("\nIgnores the login and exact command on this host, including future matches."),
-                            Action::RemoveAlert(id)=>if let Some(a)=self.alerts.iter().find(|a|&a.id==id){
-                                cmd.push_str(&format!("\n{} · {}",a.targets.label(),a.condition.label()));
-                            }
-                            _=>()
-                        }
+                let preview = action.preview(&p.targets, &p.text).and_then(|cmd| {
+                    Ok(cmd + &action.impact(&p.text, &self.inventory, &self.org, &self.alerts)?)
+                });
+                match preview {
+                    Ok(cmd) => {
                         p.mode = Mode::Confirm(action, cmd);
+                        p.area = Rect::default();
                         p.index = 0;
                     }
                     Err(e) => p.error = e.to_string(),

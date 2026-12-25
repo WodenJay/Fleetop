@@ -47,15 +47,21 @@ impl App {
         self.view == View::Ps && matches!(self.filters.options.jobs, Jobs::Rules { .. })
     }
 
-    pub(super) fn sort_column(&mut self, name: &'static str) {
-        if self.sort == Some(name) {
-            self.reverse = !self.reverse;
+    pub(super) fn sort_key(&self) -> Option<&str> {
+        if self.view == View::Ps && !self.rules() {
+            self.filters.sort.as_deref().or(self.local_sort)
         } else {
-            self.reverse = false;
-            self.sort = Some(name);
+            self.local_sort
         }
+    }
+
+    pub(super) fn sort_column(&mut self, name: &'static str) {
+        self.reverse = self.sort_key() == Some(name) && !self.reverse;
         if self.view == View::Ps && !self.rules() {
             self.filters.sort = (name != "host").then(|| name.to_owned());
+            self.local_sort = (name == "host").then_some(name);
+        } else {
+            self.local_sort = Some(name);
         }
         self.reveal = true;
     }
@@ -64,7 +70,7 @@ impl App {
         let mut spans = vec![" ".into()];
         for (name, n) in self.columns(w) {
             let label = name.to_uppercase();
-            spans.push(if self.sort == Some(name) {
+            spans.push(if self.sort_key() == Some(name) {
                 let desc = matches!(name, "util" | "memory" | "cpu" | "runtime") != self.reverse;
                 fit(
                     &format!("{label}{}", if desc { "↓" } else { "↑" }),
@@ -116,7 +122,7 @@ impl App {
                 RuleStatus::Unknown => "unknown",
             };
             rules.sort_by(|a, b| {
-                order(match self.sort {
+                order(match self.sort_key() {
                     Some("rule") => a.id.cmp(&b.id),
                     Some("user") => a.user.cmp(&b.user),
                     Some("state") => label(a.status).cmp(label(b.status)),
@@ -143,7 +149,7 @@ impl App {
                 .flat_map(|s| s.jobs.iter().flatten().map(|j| (&s.alias, j)))
                 .collect();
             jobs.sort_by(|(left, a), (right, b)| {
-                order(if self.sort == Some("host") {
+                order(if self.sort_key() == Some("host") {
                     left.cmp(right)
                 } else {
                     ps::compare(a, b, self.filters.sort.as_deref()).then_with(|| left.cmp(right))
@@ -204,7 +210,7 @@ impl App {
                 .devices()
                 .map(|(s, d, info)| (s, d, info, owner(d, Some(info), status.ssh_user(&s.alias))))
                 .collect();
-            if let Some(sort) = self.sort {
+            if let Some(sort) = self.sort_key() {
                 devices.sort_by(|(s, a, _, u), (t, b, _, v)| {
                     order(match sort {
                         "model" => a.model.cmp(&b.model),
@@ -261,11 +267,7 @@ impl App {
             }
         }
         for s in &status.servers {
-            if s.error.is_some()
-                || s.diagnostics.iter().any(|d| {
-                    d.code.is_failure() || d.code == fleetop_core::model::Cause::Incomplete
-                })
-            {
+            if s.error.is_some() || cards::partial(s) {
                 rows.push(Tile::heading(
                     rows.len() as u16,
                     w,

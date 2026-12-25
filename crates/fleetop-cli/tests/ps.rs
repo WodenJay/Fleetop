@@ -62,6 +62,48 @@ args 5 987 736c65657000
 }
 
 #[test]
+fn confirming_an_old_selection_cannot_ignore_a_reused_pid() {
+    use fleetop_core::daemon::{Client, Jobs, StatusOptions};
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    let frame = |args| {
+        fleet.frame("train", &format!("@fleetop:gpu\n0,T4,0,80,16000\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\njob 0 7 50\nps 7 lee 1 30\nargs 7 1 {args}\n@fleetop:end"))
+    };
+    frame("78006100");
+    fleet.json(&["ps"], 0);
+    let mut client = Client::connect_isolated(fleet.0.path()).unwrap().unwrap();
+    let mut feed = client
+        .subscribe(vec!["train".into()])
+        .with_options(StatusOptions {
+            jobs: Jobs::List {
+                all: false,
+                full_command: false,
+            },
+            watch: true,
+            ..Default::default()
+        });
+    let old = feed
+        .next_status()
+        .unwrap()
+        .ignore_target("train", 7)
+        .unwrap();
+    frame("78006200");
+    let new = feed
+        .next_status()
+        .unwrap()
+        .ignore_target("train", 7)
+        .unwrap();
+    drop(feed);
+    assert!(client.ignore_selected(old).is_err());
+    assert_eq!(
+        fleet.json(&["ps", "--ignored"], 0)["data"]["rules"],
+        json!([])
+    );
+    client.ignore_selected(new).unwrap();
+    assert_eq!(fleet.json(&["ps"], 0)["data"]["jobs"], json!([]));
+}
+
+#[test]
 fn exact_rules_reclassify_all_instances_and_outlive_the_pid() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");

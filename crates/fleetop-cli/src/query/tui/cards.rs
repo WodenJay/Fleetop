@@ -357,14 +357,17 @@ fn card(app: &App, status: &Status, s: &Server, width: u16, wide: bool) -> Tile 
         tile.lines
             .push(Line::from("No device readings").dark_gray());
     }
-    if s.diagnostics
-        .iter()
-        .any(|d| d.code.is_failure() || d.code == fleetop_core::model::Cause::Incomplete)
-    {
+    if partial(s) {
         tile.lines
             .push(Line::from("! Partial data · Enter for details").yellow());
     }
     tile
+}
+
+pub(super) fn partial(s: &Server) -> bool {
+    s.diagnostics
+        .iter()
+        .any(|d| d.code.is_failure() || d.code == fleetop_core::model::Cause::Incomplete)
 }
 
 impl App {

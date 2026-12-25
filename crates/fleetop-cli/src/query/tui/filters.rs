@@ -142,6 +142,15 @@ impl Filters {
         Ok(())
     }
 
+    pub fn command(&self, view: View, flags: &str) -> String {
+        let args = self.args(view);
+        ["fleetop", view.name(), &args, flags, "--tui"]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     pub fn args(&self, view: View) -> String {
         let q = self.query(view);
         let mut args = self.aliases.clone();

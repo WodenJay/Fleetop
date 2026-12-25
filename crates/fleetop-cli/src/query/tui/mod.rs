@@ -126,7 +126,7 @@ struct App {
     reveal: bool,
     split: bool,
     hover: String,
-    sort: Option<&'static str>,
+    local_sort: Option<&'static str>,
     reverse: bool,
     revision: u64,
     inventory: Vec<String>,
@@ -166,11 +166,13 @@ impl App {
         let area = f.area();
         let w = area.width;
         if w < 20 || area.height < 7 {
+            self.panel = None;
             f.render_widget("Resize terminal", area);
             return;
         }
         let row = |y| Rect::new(0, y, w, 1);
         let Some(status) = &self.status else {
+            self.panel = None;
             f.render_widget(" Fleetop · Connecting…", row(0));
             return;
         };
@@ -238,8 +240,13 @@ impl App {
         let lines = command.len().min((area.height - 6) as usize) as u16;
         let header = 2 + lines;
         let banner = Rect::new(0, 2, w, lines);
+        let clipped = command.len() > usize::from(lines);
         f.render_widget(ratatui::widgets::Paragraph::new(command), banner);
-        self.buttons.push((banner, KeyCode::Char('f')));
+        if clipped {
+            f.render_widget("… ? More".reversed(), Rect::new(w - 8, header - 1, 8, 1));
+        }
+        self.buttons
+            .push((banner, KeyCode::Char(if clipped { '?' } else { 'f' })));
         let inspecting = self.origin.is_some();
         self.split = inspecting && self.prefs.split.unwrap_or(w >= 110) && w >= 53;
         let list_width = if !inspecting {
@@ -269,7 +276,24 @@ impl App {
         } else if self.view == View::Status {
             self.cards(status, w)
         } else {
-            self.table(status, w)
+            let rows = self.table(status, w);
+            // Follow live reordering, but don't undo an intentional scroll away.
+            if !self.reveal
+                && let Some(key) = &self.selected
+            {
+                let position = |rows: &[Tile]| {
+                    rows.iter()
+                        .find(|t| t.key.as_ref() == Some(key))
+                        .map(|t| t.area.y)
+                };
+                if let Some(offset) = position(&self.tiles).and_then(|y| y.checked_sub(self.scroll))
+                    && offset < list.height
+                    && let Some(y) = position(&rows)
+                {
+                    self.scroll = y.saturating_sub(offset);
+                }
+            }
+            rows
         };
         if !self
             .tiles
@@ -492,6 +516,7 @@ Keys:
   s S + -           Sort column, reverse, widen or narrow
   Space / x         Mark or unmark host / clear marks
   Ctrl+P            Commands for the selected or marked hosts
+  ?                 Show the full active command
   t p q             Statistics, pause or resume, quit
 
 Examples:

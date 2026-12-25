@@ -19,9 +19,10 @@ pub(super) enum Action {
     RemoveGroup,
     Move,
     Reconnect,
-    Ignore(u32),
+    Ignore(fleetop_core::daemon::IgnoreTarget),
     Unignore(String),
     AddAlert,
+    AlertAll,
     RemoveAlert(String),
 }
 
@@ -57,7 +58,11 @@ fn selection(aliases: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-fn alert(aliases: &[String], flags: Vec<String>) -> io::Result<(AlertTarget, Condition)> {
+fn alert(
+    aliases: &[String],
+    flags: Vec<String>,
+    all: bool,
+) -> io::Result<(AlertTarget, Condition)> {
     let mut scope = GroupScope::default();
     let mut filter = Filter::default();
     let mut errors = vec![];
@@ -78,6 +83,8 @@ fn alert(aliases: &[String], flags: Vec<String>) -> io::Result<(AlertTarget, Con
         }
     }
     let target = match scope.groups.as_slice() {
+        [] if all => AlertTarget::AllVisible,
+        _ if all => return Err(invalid("Choose Add alert for a single group.")),
         [] => {
             selection(aliases)?;
             AlertTarget::Fixed(aliases.to_vec())
@@ -95,7 +102,93 @@ fn check_inventory(aliases: &[String], inventory: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn alert_label(a: &fleetop_core::daemon::Alert) -> String {
+    let state = a.triggered.as_ref().map_or("armed".into(), |t| {
+        format!("triggered {} · {} · {}", t.alias, t.at, t.device_labels())
+    });
+    format!("{state} · {} · {}", a.targets.label(), a.condition.label())
+}
+
 impl Action {
+    pub(super) fn prompt(
+        &self,
+        aliases: &[String],
+        org: &fleetop_core::settings::Organization,
+        text: &mut String,
+    ) -> Option<&'static str> {
+        match self {
+            Self::Rename => {
+                let alias = &aliases[0];
+                let name = org.display_name(alias);
+                if name != alias {
+                    *text = name.into();
+                }
+                Some(" Display name · empty clears ")
+            }
+            Self::Note => {
+                if let Some(note) = org.note(&aliases[0]) {
+                    *text = note.text.clone();
+                }
+                Some(" Note · empty clears ")
+            }
+            Self::Move => Some(" Move to group · name "),
+            Self::CreateGroup => Some(" Create group · name "),
+            Self::RenameGroup => Some(" Rename group · OLD NEW · quote spaces "),
+            Self::RemoveGroup => Some(" Remove group · name "),
+            Self::AlertAll => {
+                Some(" All visible hosts · --vendor --model --min-count --min-memory ")
+            }
+            Self::AddAlert => Some(
+                " Alert · --vendor --model --min-count --min-memory · --group replaces selection ",
+            ),
+            _ => None,
+        }
+    }
+
+    pub(super) fn impact(
+        &self,
+        input: &str,
+        inventory: &[String],
+        org: &fleetop_core::settings::Organization,
+        alerts: &[fleetop_core::daemon::Alert],
+    ) -> io::Result<String> {
+        let mut info = String::new();
+        match self {
+            Self::RemoveGroup | Self::RenameGroup => {
+                let name = if matches!(self, Self::RemoveGroup) {
+                    input.to_owned()
+                } else {
+                    let [old, _] = group_names(input)?;
+                    old
+                };
+                let affected = inventory
+                    .iter()
+                    .filter(|a| org.original_group(a) == name)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                info.push_str(&format!("\nAffected hosts: {}", affected.join(", ")));
+                if matches!(self, Self::RemoveGroup) {
+                    info.push_str("\nRemoving this group cancels its waiting alerts.");
+                }
+            }
+            Self::Hide => info.push_str(concat!(
+                "\nHiding permanently removes these hosts from fixed waiting alerts. ",
+                "Empty alerts are canceled."
+            )),
+            Self::Ignore(_) => info.push_str(
+                "\nIgnores the login and exact command on this host, including future matches.",
+            ),
+            Self::AlertAll => info.push_str("\nAll visible hosts, including future additions."),
+            Self::RemoveAlert(id) => {
+                if let Some(a) = alerts.iter().find(|a| &a.id == id) {
+                    info.push_str(&format!("\n{}", alert_label(a)));
+                }
+            }
+            _ => (),
+        }
+        Ok(info)
+    }
+
     fn validate(&self, aliases: &[String], input: &str) -> io::Result<()> {
         if input.contains('\0') {
             return Err(invalid("Unexpected null character."));
@@ -109,12 +202,15 @@ impl Action {
             {
                 return Err(invalid("Specify a valid group name."));
             }
-            Self::AddAlert | Self::CreateGroup | Self::RemoveGroup | Self::RenameGroup => {
+            Self::AddAlert
+            | Self::AlertAll
+            | Self::CreateGroup
+            | Self::RemoveGroup
+            | Self::RenameGroup => {
                 return Ok(());
             }
             Self::Move | Self::Rename | Self::Note => (),
             _ if !input.is_empty() => return Err(invalid("Unexpected input.")),
-            Self::Ignore(0) => return Err(invalid("Specify a positive PID.")),
             Self::Unignore(id) | Self::RemoveAlert(id)
                 if id.trim().is_empty() || id.starts_with('-') || id.contains('\0') =>
             {
@@ -163,7 +259,7 @@ impl Action {
                 if input.is_empty() { "--clear" } else { input },
             ]),
             Self::Ignore(value) => {
-                pid = value.to_string();
+                pid = value.pid().to_string();
                 words.extend(["ignore", &aliases[0], &pid]);
             }
             Self::Unignore(id) => words.extend(["unignore", &aliases[0], id]),
@@ -180,9 +276,9 @@ impl Action {
             Self::Hide => words.push("hide"),
             Self::Unhide => words.push("unhide"),
             Self::Reconnect => words.push("reconnect"),
-            Self::AddAlert => {
+            Self::AddAlert | Self::AlertAll => {
                 args = split(input)?;
-                let (target, _) = alert(aliases, args.clone())?;
+                let (target, _) = alert(aliases, args.clone(), matches!(self, Self::AlertAll))?;
                 words.extend(["alert", "add"]);
                 if matches!(target, AlertTarget::Fixed(_)) {
                     words.extend(aliases.iter().map(String::as_str));
@@ -251,9 +347,8 @@ impl Action {
                     aliases.len()
                 ))
             }
-            Self::Ignore(pid) => {
-                check_inventory(aliases, &Client::inventory()?.0)?;
-                Client::ignore(aliases[0].clone(), *pid)?;
+            Self::Ignore(target) => {
+                Client::start()?.ignore_selected(target.clone())?;
                 Ok("Command ignored.".into())
             }
             Self::Unignore(id) => {
@@ -261,11 +356,14 @@ impl Action {
                 Client::unignore(aliases[0].clone(), id.clone())?;
                 Ok("Rule removed.".into())
             }
-            Self::AddAlert => {
-                let (target, condition) = alert(aliases, split(input)?)?;
+            Self::AddAlert | Self::AlertAll => {
+                let (target, condition) =
+                    alert(aliases, split(input)?, matches!(self, Self::AlertAll))?;
                 let alert = Client::start()?
                     .add_alert(target, condition)?
-                    .ok_or_else(|| io::Error::other("Missing alert record."))?;
+                    .ok_or_else(|| {
+                        io::Error::other("Alert was not saved. Check existing alerts.")
+                    })?;
                 Ok(format!(
                     "Waiting for {}: {}.",
                     alert.targets.label(),
@@ -321,7 +419,7 @@ mod tests {
         }
         let aliases = ["train".into(), "eval".into()];
         assert!(Action::Rename.apply(&aliases, "test").is_err());
-        assert!(Action::Ignore(123).apply(&aliases, "").is_err());
+        assert!(Action::Unignore("id".into()).apply(&aliases, "").is_err());
     }
 
     #[test]

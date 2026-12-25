@@ -12,7 +12,7 @@ use std::{
 
 pub(super) struct Query {
     pub aliases: Vec<String>,
-    options: StatusOptions,
+    pub options: StatusOptions,
 }
 
 struct Metadata {
@@ -92,6 +92,16 @@ impl App {
         Query { aliases, options }
     }
 
+    pub(super) fn detail_subscription(&self, alias: &str) -> Query {
+        let mut options = self.filters.query(View::Inspect);
+        options.fresh &=
+            self.revision == 0 && self.filters.options.inspect && self.status.is_none();
+        Query {
+            aliases: vec![alias.to_owned()],
+            options,
+        }
+    }
+
     fn event(&mut self, event: Event) -> bool {
         match event {
             Event::Key(k) if k.kind != KeyEventKind::Release => {
@@ -164,14 +174,9 @@ impl App {
             if alias != target {
                 self.detail = None;
                 target = alias;
-                detail = target.as_ref().map(|a| {
-                    let mut options = self.filters.query(View::Inspect);
-                    options.fresh = false;
-                    monitor(Query {
-                        aliases: vec![a.clone()],
-                        options,
-                    })
-                });
+                detail = target
+                    .as_ref()
+                    .map(|a| monitor(self.detail_subscription(a)));
             }
             if let Ok(frame) = list.try_recv() {
                 let frame = frame?;
@@ -214,7 +219,17 @@ impl App {
                 if result.is_ok() {
                     self.marked.clear();
                 }
-                self.message = result.unwrap_or_else(|e| e.to_string());
+                self.message = result.unwrap_or_else(|e| match e.kind() {
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Other
+                        if e.raw_os_error().is_none() =>
+                    {
+                        e.to_string()
+                    }
+                    io::ErrorKind::PermissionDenied => {
+                        "Permission denied. Check access to Fleetop settings.".into()
+                    }
+                    _ => "Command failed. Check the connection and try again.".into(),
+                });
                 self.revision += 1;
                 dirty = true;
             }

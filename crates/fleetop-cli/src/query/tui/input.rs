@@ -104,14 +104,7 @@ impl App {
         self.paused = false;
         self.view = view;
         self.pan = 0;
-        self.sort = if view == View::Ps {
-            self.columns(100)
-                .into_iter()
-                .find(|(k, _)| Some(*k) == self.filters.sort.as_deref())
-                .map(|(k, _)| k)
-        } else {
-            None
-        };
+        self.local_sort = None;
         self.reverse = false;
         self.scroll = 0;
         self.reveal = true;
@@ -198,7 +191,7 @@ impl App {
                 let columns = self.columns(self.list.width);
                 let i = columns
                     .iter()
-                    .position(|(k, _)| Some(*k) == self.sort)
+                    .position(|(k, _)| Some(*k) == self.sort_key())
                     .map_or(0, |n| (n + 1) % columns.len());
                 self.sort_column(columns[i].0);
             }
@@ -206,7 +199,7 @@ impl App {
                 self.reverse = !self.reverse;
                 self.reveal = true;
             }
-            Char(c @ (':' | '/' | 'f' | 'g')) => self.open(c),
+            Char(c @ (':' | '/' | 'f' | 'g' | '?')) => self.open(c),
             Enter => self.inspect(),
             Char(c @ '1'..='5') => self.change(View::ALL[c as usize - '1' as usize]),
             Esc => {

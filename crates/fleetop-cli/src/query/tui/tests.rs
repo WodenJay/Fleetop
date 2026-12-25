@@ -201,11 +201,16 @@ fn keyboard_and_hover_show_the_same_overview_reading_and_statistics() {
 #[test]
 fn direct_inspect_keeps_following_its_alias_across_refreshes() {
     let mut app = App {
-        status: Some(mixed()),
         selected: Some(Key::server("train")),
         ..Default::default()
     };
+    app.filters.options.inspect = true;
+    app.filters.options.fresh = true;
     app.inspect();
+    assert!(app.detail_subscription("train").options.fresh);
+    app.update(mixed(), std::time::Instant::now());
+    screen(&mut app, 125, 30);
+    app.update(mixed(), std::time::Instant::now());
     let frame = screen(&mut app, 125, 30);
     assert_eq!(app.selected, Some(Key::server("train")), "{frame}");
     assert!(frame.contains("$ fleetop inspect train --tui"));
@@ -290,4 +295,133 @@ fn live_bars_ease_but_numbers_and_missing_readings_change_immediately() {
             .count()
             > row.matches('█').count()
     );
+}
+
+#[test]
+fn invisible_confirmation_cannot_apply_a_change() {
+    let mut app = App {
+        status: Some(mixed()),
+        ..Default::default()
+    };
+    screen(&mut app, 90, 20);
+    app.press(KeyCode::Char(':'));
+    app.press(KeyCode::Enter);
+    assert!(screen(&mut app, 90, 20).contains("Confirm"));
+    screen(&mut app, 18, 6);
+    app.press(KeyCode::Char('y'));
+    assert!(app.pending.is_none());
+}
+
+#[test]
+fn live_sort_keeps_the_focused_reading_in_place() {
+    let mut app = App {
+        view: View::Devices,
+        status: Some(mixed()),
+        ..Default::default()
+    };
+    screen(&mut app, 110, 10);
+    app.sort_column("util");
+    let before = screen(&mut app, 110, 10);
+    let selected = app.selected.clone();
+    let mut next = mixed();
+    for d in &mut next.servers[1].devices {
+        d.utilization_percent = Some(90);
+    }
+    app.update(next, std::time::Instant::now());
+    let after = screen(&mut app, 110, 10);
+    assert_eq!(
+        after.lines().position(|l| l.contains('▶')),
+        before.lines().position(|l| l.contains('▶')),
+        "{after}"
+    );
+    assert_eq!(app.selected, selected);
+}
+
+#[test]
+fn all_visible_alert_requires_explicit_scope_and_shows_trigger_evidence() {
+    let mut app = App { status: Some(mixed()), alerts: vec![serde_json::from_value(json!({
+        "id":"a1","targets":"all_visible","condition":"any_free",
+        "triggered":{"alias":"train","at":"2026-12-20T12:34:56Z","devices":[{"vendor":"nvidia","id":"7"}]}
+    })).unwrap()], ..Default::default() };
+    screen(&mut app, 100, 24);
+    app.press(KeyCode::Char(':'));
+    for c in "add alert".chars() {
+        app.press(KeyCode::Char(c));
+    }
+    let frame = screen(&mut app, 100, 24);
+    assert!(
+        frame.contains("fleetop alert add train") && frame.contains("All visible hosts"),
+        "{frame}"
+    );
+    app.press(KeyCode::Down);
+    app.press(KeyCode::Enter);
+    app.press(KeyCode::Enter);
+    let frame = screen(&mut app, 100, 24);
+    assert!(
+        frame.contains("All visible hosts") && !frame.contains("alert add train"),
+        "{frame}"
+    );
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Char(':'));
+    for c in "remove alert".chars() {
+        app.press(KeyCode::Char(c));
+    }
+    let frame = screen(&mut app, 100, 24);
+    assert!(
+        frame.contains("12:34:56") && frame.contains("NVIDIA 7"),
+        "{frame}"
+    );
+}
+
+#[test]
+fn palette_keeps_active_scope_in_rule_and_statistics_commands() {
+    let mut app = App {
+        status: Some(mixed()),
+        ..Default::default()
+    };
+    app.filters
+        .edit(View::Status, "--group Lab --mine")
+        .unwrap();
+    screen(&mut app, 100, 24);
+    for (name, expected) in [
+        (
+            "ignore rules",
+            "fleetop ps --group Lab --mine --ignored --tui",
+        ),
+        (
+            "statistics",
+            "fleetop status --group Lab --mine --by-user --by-group --tui",
+        ),
+    ] {
+        app.press(KeyCode::Char(':'));
+        for c in name.chars() {
+            app.press(KeyCode::Char(c));
+        }
+        let frame = screen(&mut app, 100, 24);
+        assert!(frame.contains(expected), "{frame}");
+        app.press(KeyCode::Esc);
+    }
+}
+
+#[test]
+fn truncated_command_can_be_read_to_the_end_without_editing() {
+    let mut app = App {
+        view: View::Free,
+        status: Some(mixed()),
+        ..Default::default()
+    };
+    app.filters
+        .edit(
+            View::Free,
+            "--group LongResearchGroup --model H100 --min-count 42",
+        )
+        .unwrap();
+    let frame = screen(&mut app, 28, 7);
+    assert!(frame.contains("? More"), "{frame}");
+    app.press(KeyCode::Char('?'));
+    for _ in 0..10 {
+        app.press(KeyCode::Down);
+    }
+    let frame = screen(&mut app, 28, 7);
+    assert!(frame.contains("42 --tui"), "{frame}");
 }
