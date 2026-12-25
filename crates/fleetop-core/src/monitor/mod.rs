@@ -55,7 +55,7 @@ pub(crate) fn failure(error: &io::Error) -> (&'static str, bool) {
     (message, false)
 }
 
-type Demand = async_channel::Receiver<Option<i128>>;
+pub(crate) type Demand = async_channel::Receiver<Option<time::OffsetDateTime>>;
 
 struct Control<'a> {
     input: &'a mut (dyn AsyncWrite + Unpin),
@@ -63,15 +63,18 @@ struct Control<'a> {
 }
 
 impl Control<'_> {
-    async fn send(&mut self, ticket: Option<i128>) -> io::Result<()> {
-        let command = ticket.map_or_else(|| "-\n".into(), |id| format!("+{id}\n"));
+    async fn send(&mut self, ticket: Option<time::OffsetDateTime>) -> io::Result<()> {
+        let command = ticket.map_or_else(
+            || "-\n".into(),
+            |id| format!("+{}\n", id.unix_timestamp_nanos()),
+        );
         self.input.write_all(command.as_bytes()).await?;
         self.input.flush().await
     }
 }
 
 pub(crate) enum Update {
-    Ready(i128),
+    Ready(time::OffsetDateTime),
     Sample(Box<Reading>),
 }
 
@@ -129,6 +132,9 @@ pub async fn stream(
         user,
         output,
         async |event| match event {
+            Update::Sample(sample) if sample.trends.is_empty() => {
+                updates.send(sample.latest).await.is_ok()
+            }
             Update::Sample(sample) => {
                 let mut host = Snapshot::default();
                 sample.apply(&mut host);
@@ -151,7 +157,7 @@ async fn read_frames(
     timeout: Duration,
 ) -> io::Result<()> {
     enum Input {
-        Demand(Option<i128>),
+        Demand(Option<time::OffsetDateTime>),
         Line(String),
     }
 
@@ -195,9 +201,15 @@ async fn read_frames(
                 continue;
             }
         };
+        if line == "@fleetop:stalled" {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "remote collector stalled",
+            ));
+        }
         let event = if let Some(id) = line
             .strip_prefix("@fleetop:ready ")
-            .and_then(|id| id.parse().ok())
+            .and_then(|id| time::OffsetDateTime::from_unix_timestamp_nanos(id.parse().ok()?).ok())
         {
             Update::Ready(id)
         } else if let Some(snapshot) = decoder.read(&line) {
@@ -246,6 +258,27 @@ mod tests {
     }
 
     #[test]
+    fn a_stalled_sampler_is_a_retryable_failure_even_while_paused() {
+        let (send, demand) = async_channel::bounded(1);
+        send.try_send(None).unwrap();
+        let mut commands = Vec::new();
+        let error = block_on(read_frames(
+            "lab",
+            "lee",
+            &b"@fleetop:stalled\n"[..],
+            async |_| panic!("no samples"),
+            Some(Control {
+                input: &mut commands,
+                demand,
+            }),
+            Duration::from_secs(15),
+        ))
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(failure(&error).1);
+    }
+
+    #[test]
     fn silence_has_no_frame_deadline_until_a_viewer_returns() {
         let (send, demand) = async_channel::bounded(1);
         let (output, _open) = piper::pipe(256);
@@ -266,7 +299,11 @@ mod tests {
             async {
                 send.send(None).await.unwrap();
                 Timer::after(timeout * 2).await;
-                send.send(Some(42)).await.unwrap();
+                send.send(Some(
+                    time::OffsetDateTime::from_unix_timestamp_nanos(42).unwrap(),
+                ))
+                .await
+                .unwrap();
             },
         ));
         assert_eq!(error.unwrap_err().kind(), io::ErrorKind::TimedOut);

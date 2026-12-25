@@ -41,11 +41,11 @@ pub(super) fn page(
         move |cx| {
             shown
                 .upgrade()
-                .is_some_and(|app| app.read(cx).layout.shared.lazy_stream)
+                .is_some_and(|app| app.read(cx).layout.shared.lazy_stream())
         },
         move |on, cx| {
             let _ = switch.update(cx, |app, cx| {
-                app.edit_preferences(|layout| layout.shared.lazy_stream = on, cx)
+                app.edit_preferences(|layout| layout.shared.lazy_stream = Some(on), cx)
             });
         },
     );

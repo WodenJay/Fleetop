@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 static MONITOR: OnceLock<Weak<Live>> = OnceLock::new();
 
-pub(super) fn monitor(live: &Arc<Live>) {
+pub(super) fn register_monitor(live: &Arc<Live>) {
     let _ = MONITOR.set(Arc::downgrade(live));
 }
 

@@ -7,8 +7,7 @@ fn login_monitors_without_a_gui_and_shares_the_resident() {
     fleet.configure("Host train", r#"{"close":"quit"}"#);
     fleet.sample("train", 1024);
     let mut login = fleet.cli(&["--autostart"]).spawn_guarded();
-    fleet.wait_for("train-1024");
-    assert!(!fleet.0.path().join("train-1024.sent").exists());
+    fleet.wait_deferred("train-1024");
     assert_eq!(fleet.json(&["daemon", "status"], 0)["data"]["connected"], 1);
     assert_eq!(
         fleet.json(&["daemon", "start"], 0)["data"]["pid"],

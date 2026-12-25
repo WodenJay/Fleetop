@@ -258,6 +258,10 @@ impl Live {
         let commit = |r: &mut Readings, settings: Settings, preferences| -> io::Result<()> {
             let mut next = r.document.clone();
             next.settings = settings;
+            next.settings.lazy_stream = next
+                .settings
+                .lazy_stream
+                .or(r.document.settings.lazy_stream);
             next.reconcile_alerts(Some(&r.document.settings.organization));
             next.merge_preferences(preferences)?;
             r.save(next)?;
@@ -527,12 +531,19 @@ impl Live {
                         let Some(resume) = pending else { break };
                         let _ = resume.recv().await;
                     }
-                    self.update(&alias, !sample.deferred, |host, settings| {
+                    self.update(&alias, |host, settings, cutoff| {
+                        let evidence = !sample.deferred && cutoff.is_none();
+                        if !sample.deferred
+                            && let Some(at) = cutoff
+                        {
+                            sample.latest.last_seen = sample.latest.last_seen.min(Some(at));
+                        }
                         if let Some(rules) = settings.ignored.get(&alias) {
                             sample.latest.apply_rules(rules);
                         }
                         sample.latest.destination = host.destination;
                         sample.apply(host);
+                        evidence
                     });
                     if let Some(reply) = attempt.take() {
                         let _ = reply.send(Ok(()));
@@ -548,8 +559,9 @@ impl Live {
                 .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
                 .and_then(|ms| ms.parse::<u32>().ok())
                 .map(|ms| Duration::from_millis(ms.into()));
-            self.update(&alias, true, |host, _| {
+            self.update(&alias, |host, _, _| {
                 host.connection_failed_at(message.into(), transient, Instant::now(), delay);
+                true
             });
             if let Some(reply) = attempt.take() {
                 let _ = reply.send(Err(message.into()));
@@ -557,8 +569,13 @@ impl Live {
         }
     }
 
-    fn update(&self, alias: &str, evidence: bool, change: impl FnOnce(&mut Snapshot, &Settings)) {
+    fn update(
+        &self,
+        alias: &str,
+        change: impl FnOnce(&mut Snapshot, &Settings, Option<OffsetDateTime>) -> bool,
+    ) {
         let mut readings = self.readings.lock().unwrap();
+        let cutoff = readings.streams.get(alias).and_then(demand::Stream::cutoff);
         let Readings {
             hosts,
             document,
@@ -570,7 +587,7 @@ impl Live {
         let Some(host) = hosts.iter_mut().find(|h| h.alias == alias) else {
             return;
         };
-        change(host, &document.settings);
+        let evidence = change(host, &document.settings, cutoff);
         if let Some(failure) = &host.failure {
             retries.insert(alias.to_owned(), Retry::new(failure.retry_at));
         }

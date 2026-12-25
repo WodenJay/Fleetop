@@ -351,7 +351,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
     shortcut::configure(&document.preferences);
     let executor = async_executor::LocalExecutor::new();
     let live = live::Live::start(sources, file, document);
-    tray::monitor(&live);
+    tray::register_monitor(&live);
     let (changes, pending) = async_channel::unbounded();
     let resident = live.clone();
     let updates = live.updates();

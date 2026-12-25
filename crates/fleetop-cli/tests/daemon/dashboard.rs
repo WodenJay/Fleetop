@@ -98,19 +98,26 @@ fn disabling_lazy_stream_keeps_the_existing_session_streaming() {
     let change = |enabled| {
         let mut client = fleet.client();
         let mut frame = client.dashboard().next_frame().unwrap();
-        frame.settings.lazy_stream = enabled;
+        frame.settings.lazy_stream = Some(enabled);
         client
             .commit(frame.settings_revision, frame.settings)
             .unwrap();
     };
     change(false);
+    {
+        let mut client = fleet.client();
+        let revision = client.dashboard().next_frame().unwrap().settings_revision;
+        // A compatible older desktop does not know this field.
+        client
+            .commit_layout(revision, &serde_json::json!({"theme":"light"}))
+            .unwrap();
+    }
     fleet.sample("train", 2048);
     fleet.wait_for("train-2048.sent");
     change(true);
     fleet.wait_for("train.stream-paused");
     fleet.sample("train", 4096);
-    fleet.wait_for("train-4096");
-    assert!(!fleet.0.path().join("train-4096.sent").exists());
+    fleet.wait_deferred("train-4096");
     assert_eq!(fleet.sessions("train"), 1);
 }
 

@@ -76,6 +76,11 @@ index($0, "\001") {
     prefix = prefix substr($0, 1, pos - 1)
     command = substr($0, pos + 1)
     if (command == "quit") exit
+    if (command == "stalled") {
+        print "@fleetop:stalled"
+        fflush()
+        exit
+    }
     active = substr(command, 1, 1) == "+"
     if (active) {
         ticket = substr(command, 2)
@@ -88,6 +93,23 @@ index($0, "\001") {
 {
     line = prefix $0
     prefix = ""
+    if (sub(/\002$/, "", line)) {
+        part[++parts] = line
+        next
+    }
+    if (parts) {
+        part[++parts] = line
+        # Join pairwise so unusually long command lines stay cheap to rebuild.
+        while (parts > 1) {
+            for (i = 1; i < parts; i += 2)
+                part[(i + 1) / 2] = part[i] part[i + 1]
+            if (parts % 2) part[(parts + 1) / 2] = part[parts]
+            parts = int((parts + 1) / 2)
+        }
+        line = part[1]
+        delete part
+        parts = 0
+    }
     row[1 - latest, ++length_in] = line
     if (line != "@fleetop:end") next
     if (size) remember()

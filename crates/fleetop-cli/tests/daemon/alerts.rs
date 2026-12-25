@@ -294,8 +294,7 @@ fn background_streams_only_armed_targets_and_skips_cached_evidence() {
     fleet.wait_for("train-1001.sent");
     fleet.wait_for("other.stream-paused");
     fleet.sample("other", 1002);
-    fleet.wait_for("other-1002");
-    assert!(!fleet.0.path().join("other-1002.sent").exists());
+    fleet.wait_deferred("other-1002");
     fleet.sample("train", 1002);
     fleet.wait_for("train-1002.sent");
     {

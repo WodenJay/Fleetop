@@ -469,18 +469,18 @@ args 42 1 {args}
 
     #[test]
     fn lazy_stream_edits_survive_reload_and_roll_back_on_conflict() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
         fs::write(&path, "{}").unwrap();
         let mut layout = Layout::open(Some(path.clone()));
-        assert!(layout.shared.lazy_stream);
-        layout.commit(|layout| layout.shared.lazy_stream = false);
-        assert!(!Layout::open(Some(path.clone())).shared.lazy_stream);
+        assert!(layout.shared.lazy_stream());
+        layout.commit(|layout| layout.shared.lazy_stream = Some(false));
+        assert!(!Layout::open(Some(path.clone())).shared.lazy_stream());
 
         fs::write(path, "{}").unwrap();
-        layout.commit(|layout| layout.shared.lazy_stream = true);
+        layout.commit(|layout| layout.shared.lazy_stream = Some(true));
         assert!(layout.error.is_some());
-        assert!(!layout.shared.lazy_stream);
+        assert!(!layout.shared.lazy_stream());
     }
 
     #[test]

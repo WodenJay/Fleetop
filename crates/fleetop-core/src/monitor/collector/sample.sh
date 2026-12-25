@@ -71,26 +71,20 @@ cpu_tasks() {
 
 hz=$(getconf CLK_TCK)
 model=$(awk -F ': ' '/^model name[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo 2>/dev/null | tr -cd '\40-\176')
-while :; do
-    # Start the timer with the work so slow rounds never overlap or accumulate delay.
-    sleep "$interval" &
-    tick=$!
-    printf '%s\n' '@fleetop:gpu'
-    readings=$(sources)
-    printf '%s\n' "$readings"
-    processes "$readings"
-    printf '%s\n' '@fleetop:system'
-    grep -E '^cpu[0-9]* ' /proc/stat
-    [ -z "$model" ] || printf 'model %s\n' "$model"
-    cores=$(getconf _NPROCESSORS_ONLN) && printf 'cores %s\n' "$cores"
-    read -r load < /proc/loadavg && printf 'load %s\n' "$load"
-    read -r uptime < /proc/uptime && printf 'uptime %s\n' "$uptime"
-    [ -z "$hz" ] || printf 'clock %s %s\n' "$hz" "${uptime%% *}"
-    cpu_tasks
-    grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
-    if [ -r /var/run/utmp ] && sessions=$(users /var/run/utmp); then
-        printf 'users %s\n' "$sessions"
-    fi
-    printf '%s\n' '@fleetop:end' || exit
-    wait "$tick" || exit 1
-done
+printf '%s\n' '@fleetop:gpu'
+readings=$(sources)
+printf '%s\n' "$readings"
+processes "$readings"
+printf '%s\n' '@fleetop:system'
+grep -E '^cpu[0-9]* ' /proc/stat
+[ -z "$model" ] || printf 'model %s\n' "$model"
+cores=$(getconf _NPROCESSORS_ONLN) && printf 'cores %s\n' "$cores"
+read -r load < /proc/loadavg && printf 'load %s\n' "$load"
+read -r uptime < /proc/uptime && printf 'uptime %s\n' "$uptime"
+[ -z "$hz" ] || printf 'clock %s %s\n' "$hz" "${uptime%% *}"
+cpu_tasks
+grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
+if [ -r /var/run/utmp ] && sessions=$(users /var/run/utmp); then
+    printf 'users %s\n' "$sessions"
+fi
+printf '%s\n' '@fleetop:end' || exit

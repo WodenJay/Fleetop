@@ -151,15 +151,28 @@ fn status_reports_only_failures_that_affect_the_overview() {
     assert!(text.contains("H100") && text.contains("1 free") && text.contains("Online"));
 }
 
-#[test]
-fn deferred_samples_keep_their_age_and_cannot_satisfy_fresh() {
+fn paused_with_sample() -> Fleet {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
     fleet.sample("train", 1024);
     fleet.json(&["status"], 0);
     fleet.wait_for("train.stream-paused");
     fleet.sample("train", 2048);
-    fleet.wait_for("train-2048");
+    fleet.wait_deferred("train-2048");
+    fleet
+}
+
+#[test]
+fn fresh_ignores_an_in_flight_sample_from_before_the_pause() {
+    let fleet = paused_with_sample();
+    std::fs::write(fleet.0.path().join("train.in-flight"), "").unwrap();
+    let result = fleet.json(&["status", "--fresh", "--timeout", "0.3"], 1);
+    assert_eq!(result["errors"][0]["code"], "timeout");
+}
+
+#[test]
+fn deferred_samples_keep_their_age_and_cannot_satisfy_fresh() {
+    let fleet = paused_with_sample();
     let result = fleet.json(&["status", "--fresh", "--timeout", "0.2"], 1);
     assert_eq!(result["errors"][0]["code"], "timeout");
     let normal = fleet.json(&["status"], 0);
@@ -172,14 +185,7 @@ fn deferred_samples_keep_their_age_and_cannot_satisfy_fresh() {
 
 #[test]
 fn lazy_stream_resumes_the_latest_reading_without_reconnecting() {
-    let fleet = Fleet::new();
-    fleet.configure("Host train", "{}");
-    fleet.sample("train", 1024);
-    fleet.json(&["status"], 0);
-    fleet.wait_for("train.stream-paused");
-    fleet.sample("train", 2048);
-    fleet.wait_for("train-2048");
-    assert!(!fleet.0.path().join("train-2048.sent").exists());
+    let fleet = paused_with_sample();
 
     let mut a = fleet.client();
     let mut b = fleet.client();

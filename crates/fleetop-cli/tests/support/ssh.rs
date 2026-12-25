@@ -62,7 +62,11 @@ fn main() {
             if sending {
                 let _ = fs::remove_file(&paused);
                 if let Some((at, frame)) = cached.take() {
-                    println!("@fleetop:deferred {} {}", &command[1..], std::time::Instant::now().duration_since(at).as_millis());
+                    if root.join(format!("{alias}.in-flight")).exists() {
+                        thread::sleep(Duration::from_millis(100));
+                    } else {
+                        println!("@fleetop:deferred {} {}", &command[1..], std::time::Instant::now().duration_since(at).as_millis());
+                    }
                     emit(frame);
                 }
                 println!("@fleetop:ready {}", &command[1..]);
@@ -88,10 +92,11 @@ fn main() {
             let Ok(mib) = last.parse::<u64>() else { continue; };
             tick += 1;
             let frame = format!("@fleetop:gpu\n0,H100,0,0,81920\n1,H100,90,100,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\ngpu 1\njob 1 1 100\nps 1 lee 0 30\n@fleetop:system\ncpu {0} 0 0 {0} 0 0 0 0\nMemTotal: {1}\nMemAvailable: 1024\n@fleetop:end", tick, mib * 1024);
-            fs::write(root.join(format!("{alias}-{mib}")), "").unwrap();
             (frame, Some(root.join(format!("{alias}-{mib}.sent"))))
         };
+        let collected = sample.1.as_ref().map(|path| path.with_extension(""));
         if sending { emit(sample); } else { cached = Some((std::time::Instant::now(), sample)); }
+        if let Some(path) = collected { fs::write(path, "").unwrap(); }
         if smoke { thread::sleep(Duration::from_secs(1)); }
     }
 }
