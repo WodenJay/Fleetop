@@ -116,7 +116,7 @@ fn reopen_desktop(desktop: &Staged) -> Result<()> {
 fn launch(target: &Staged, version: &str, rollback: bool, reopen: bool) -> Result<()> {
     // A failed update of an older client must not roll back a newer resident.
     let previous = if rollback {
-        Installed::newest_registered()?
+        Installed::newest_registered()
     } else {
         None
     };

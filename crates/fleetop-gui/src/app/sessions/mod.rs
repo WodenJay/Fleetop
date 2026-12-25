@@ -48,10 +48,13 @@ impl Sessions {
 }
 
 impl Fleetop {
-    pub(super) fn subscribe(cx: &mut Context<Self>) {
+    pub(super) fn subscribe(attached: bool, cx: &mut Context<Self>) {
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let run = || -> std::io::Result<()> {
+                if !attached {
+                    return Client::check_compatibility();
+                }
                 // CI owns a foreground resident. Never start a detached replacement.
                 let mut ready = crate::UI_SMOKE.get().filter(|_| crate::ci_smoke());
                 let mut client = if let Some(root) = ready {

@@ -137,19 +137,15 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     match (action, value) {
         ("remove", None) => errors.push(Error::input("Missing alert ID.")),
         ("add", _) => {
-            let (aliases, settings) = match Client::inventory() {
-                Ok(current) => current,
-                Err(ref e)
-                    if errors.is_empty()
-                        && let Some(code) = options.mismatch(command, e) =>
-                {
-                    return code;
-                }
-                Err(e) => return failure(e),
-            };
             if scope.groups.len() > 1 || (!scope.groups.is_empty() && value.is_some()) {
                 errors.push(Error::input("Choose one --group or SSH aliases, not both."));
             }
+            let (aliases, settings) = match Client::inventory() {
+                Ok(current) => current,
+                Err(_) if !errors.is_empty() => return output::failure(command, json, 2, &errors),
+                Err(ref e) if let Some(code) = options.mismatch(command, e) => return code,
+                Err(e) => return failure(e),
+            };
             for name in &scope.groups {
                 if name != "Hosts" && !settings.groups().any(|group| group == name) {
                     errors.push(Error::input(format!("Unknown group: {name}")));

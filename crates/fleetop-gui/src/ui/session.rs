@@ -90,6 +90,13 @@ impl Fleetop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<bool> {
+        if self.layout.incompatible.is_some()
+            && !self.sessions.connected()
+            && self.layout.error.is_some()
+        {
+            // No session was loaded. Leave the original file for the new desktop.
+            return Ok(true);
+        }
         let dialog = if self.layout.incompatible.is_some() {
             self.suspended_dialog.clone()
         } else if window.has_active_dialog(cx) {

@@ -70,9 +70,7 @@ impl Fleetop {
             std::future::ready(())
         })
         .detach();
-        if attached {
-            Self::subscribe(cx);
-        }
+        Self::subscribe(attached, cx);
         crate::ui::theme::restyle(&layout, window, cx);
         let mut app = Self {
             sessions: Sessions::default(),

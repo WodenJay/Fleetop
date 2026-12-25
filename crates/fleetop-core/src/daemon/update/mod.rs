@@ -16,6 +16,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A watch can outlive a CLI replacement in another terminal.
+pub fn newer_cli() -> std::io::Result<Option<std::path::PathBuf>> {
+    if !DISTRIBUTION || super::home().is_some() {
+        return Ok(None);
+    }
+    let _lock = super::startup_lock()?;
+    Ok(Component::Cli
+        .installed()?
+        .filter(|cli| {
+            semver::Version::parse(&cli.version)
+                .is_ok_and(|version| version > semver::Version::parse(crate::VERSION).unwrap())
+        })
+        .map(|cli| cli.path))
+}
+
 /// Registration is updated before startup probes. Only return the installed
 /// executable once the installer has released its rollback lock.
 pub fn wait_for_cli(tag: &str) -> std::io::Result<std::path::PathBuf> {

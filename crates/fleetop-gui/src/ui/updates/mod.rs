@@ -140,10 +140,14 @@ impl Updates {
     pub fn new(rolled_back: bool, attached: bool, cx: &mut Context<Self>) -> Self {
         let (requests, rx) = async_channel::bounded(1);
         cx.spawn(async move |this, cx| {
-            if !attached {
-                return;
-            }
-            let mut action = Action::Status;
+            let mut action = if attached {
+                Action::Status
+            } else {
+                // No regular polling on a damaged layout. Recovery can still
+                // explicitly start an update through the control channel.
+                let Ok(action) = rx.recv().await else { return };
+                action
+            };
             let mut held = None;
             loop {
                 let (status, client) = cx

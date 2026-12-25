@@ -1,6 +1,12 @@
 use super::*;
 
 #[test]
+fn pre_protocol_updates_are_recognized_without_guessing_the_target() {
+    let request = serde_json::from_str::<Request>(r#"{"Update":"Stage"}"#).unwrap();
+    assert!(matches!(request, Request::LegacyUpdate(_)));
+}
+
+#[test]
 fn clients_require_matching_protocol_not_matching_release() -> io::Result<()> {
     for (protocol, compatible) in [(1, true), (2, false)] {
         let dir = crate::support::Home::new();

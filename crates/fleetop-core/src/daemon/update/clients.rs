@@ -23,6 +23,13 @@ impl Clients {
         self.quiet_since = Some(now);
     }
 
+    fn streams(&mut self, client: Component) -> &mut usize {
+        match client {
+            Component::Gui => &mut self.dashboards,
+            Component::Cli => &mut self.watches,
+        }
+    }
+
     pub(super) fn staged(&mut self, now: Instant) {
         self.quiet_since = Some(now);
     }
@@ -68,15 +75,11 @@ impl Activity {
             return;
         }
         let mut clients = self.clients.lock().unwrap();
-        match self.stream {
-            Some(Component::Cli) => clients.watches -= 1,
-            Some(Component::Gui) => clients.dashboards -= 1,
-            None => (),
+        if let Some(previous) = self.stream {
+            *clients.streams(previous) -= 1;
         }
-        match stream {
-            Some(Component::Cli) => clients.watches += 1,
-            Some(Component::Gui) => clients.dashboards += 1,
-            None => (),
+        if let Some(current) = stream {
+            *clients.streams(current) += 1;
         }
         self.stream = stream;
     }

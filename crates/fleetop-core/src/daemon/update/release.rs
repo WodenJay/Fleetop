@@ -77,16 +77,23 @@ fn due_at(path: &Path, now: u64) -> bool {
         .is_some_and(|last| last <= now && now - last < CHECK_INTERVAL)
 }
 
+fn last_check(component: Component) -> Option<PathBuf> {
+    cache(&format!("last-check-{component:?}"))
+}
+
+fn attempt_marker(component: Component) -> Option<PathBuf> {
+    cache(&format!("attempted-update-{component:?}"))
+}
+
 /// Whether the last successful check was a day ago.
 pub fn due(component: Component) -> bool {
-    cache(&format!("last-check-{component:?}")).is_none_or(|path| due_at(&path, now()))
+    last_check(component).is_none_or(|path| due_at(&path, now()))
 }
 
 /// Whether installing `tag` was already tried. Still running an older version then
 /// means that it failed.
 pub fn attempted(component: Component, tag: &str) -> bool {
-    cache(&format!("attempted-update-{component:?}"))
-        .is_some_and(|path| fs::read_to_string(path).is_ok_and(|t| t == tag))
+    attempt_marker(component).is_some_and(|path| fs::read_to_string(path).is_ok_and(|t| t == tag))
 }
 
 // Only explicitly marked advice may reach the UI through an error chain.
@@ -129,7 +136,7 @@ pub fn check(component: Component) -> Result<Option<Release>> {
     // Another client's install can restart the resident before this download
     // reaches handoff. Do not postpone an outstanding update for a whole day.
     if release.is_none()
-        && let Some(path) = cache(&format!("last-check-{component:?}"))
+        && let Some(path) = last_check(component)
     {
         let _ = remember(&path, &now().to_string());
     }
@@ -146,7 +153,7 @@ fn latest(installed: &str) -> Result<Option<Release>> {
 }
 
 pub(super) fn record_attempt(component: Component, tag: &str) -> Result<()> {
-    let path = cache(&format!("attempted-update-{component:?}")).context("No update cache")?;
+    let path = attempt_marker(component).context("No update cache")?;
     remember(&path, tag)?;
     Ok(())
 }

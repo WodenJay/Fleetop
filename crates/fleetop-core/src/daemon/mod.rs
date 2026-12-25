@@ -71,8 +71,11 @@ fn launch_command(exe: PathBuf) -> io::Result<process::Command> {
             return Ok(appimage_command(&image));
         }
         if Component::Gui
-            .installed()?
+            .installed()
+            .ok()
+            .flatten()
             .is_some_and(|gui| gui.path == exe)
+            || Component::Gui.resident().is_some_and(|gui| gui.path == exe)
         {
             return Ok(appimage_command(&exe));
         }
@@ -144,7 +147,9 @@ enum AlertEdit {
 #[derive(Serialize, Deserialize)]
 enum Request {
     Info,
-    Update(Component, update::Action),
+    #[serde(rename = "Update")]
+    LegacyUpdate(String),
+    ClientUpdate(Component, update::Action),
     Install(PathBuf),
     Autostart(Option<bool>),
     ShowGui,
@@ -303,6 +308,16 @@ impl Client {
         Self::start_for_update()?.negotiate()
     }
 
+    /// Even when this desktop cannot read the layout, a newer resident may
+    /// understand it and offer a way to update the desktop.
+    pub fn check_compatibility() -> io::Result<()> {
+        if installation::Installed::newer_resident().is_some() {
+            Self::start().map(drop)
+        } else {
+            Self::connect().map(drop)
+        }
+    }
+
     pub fn start_for_update() -> io::Result<Self> {
         let generation = match env::var(LAUNCH_GENERATION) {
             Ok(value) => value.parse().map_err(io::Error::other)?,
@@ -321,7 +336,9 @@ impl Client {
         if let Some(client) = attach()? {
             return Ok(client);
         }
-        crate::inventory::current::<live::Settings>()?;
+        if installation::Installed::newer_resident().is_none() {
+            crate::inventory::current::<live::Settings>()?;
+        }
         #[cfg(windows)]
         local::launch(generation)?;
         #[cfg(unix)]
@@ -365,7 +382,7 @@ impl Client {
         component: Component,
         action: update::Action,
     ) -> io::Result<update::Status> {
-        send(&mut self.conn, Request::Update(component, action))?;
+        send(&mut self.conn, Request::ClientUpdate(component, action))?;
         receive(&mut self.conn)
     }
 
@@ -750,7 +767,7 @@ pub fn entry(component: Component) {
         if env::args_os()
             .nth(1)
             .is_some_and(|arg| arg == "--autostart")
-            && installation::Installed::newer_resident().is_ok_and(|path| path.is_some())
+            && installation::Installed::newer_resident().is_some()
         {
             process::exit(if Client::start_for_update().is_ok() {
                 0
@@ -778,7 +795,7 @@ pub fn entry(component: Component) {
     {
         // CLI installation is explicit. Ordinary queries, including update --check,
         // must never start monitoring or stage an upgrade as a side effect.
-        if let Err(error) = component.register() {
+        if let Err(error) = component.register(register) {
             eprintln!("Cannot register Fleetop: {error}");
             if register {
                 process::exit(1);
@@ -914,7 +931,15 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
                             &mut conn,
                             autostart::preference(change).map_err(|e| e.to_string()),
                         ),
-                        Request::Update(component, action) => {
+                        // Releases through 1.0.3 don't identify the requesting client.
+                        Request::LegacyUpdate(_) => send(
+                            &mut conn,
+                            update::Status::failed(format!(
+                                "Reinstall just the CLI or desktop app you are using from {} to enable independent updates.",
+                                update::RELEASES
+                            )),
+                        ),
+                        Request::ClientUpdate(component, action) => {
                             if let update::Action::SetMode(mode) = action {
                                 let fields =
                                     [(component.preference().to_owned(), serde_json::json!(mode))]

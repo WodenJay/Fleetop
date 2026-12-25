@@ -25,6 +25,8 @@ Options:
 If the daemon is stopped, this command starts monitoring all unhidden servers.
 Without --check or --auto, install after active commands finish. The daemon restarts
 and compatible watches reconnect. The desktop stays open and is not updated.
+Automatic installation waits for 5 minutes with no desktop or commands open.
+Cargo installations cannot self-update. Use cargo install fleetop-cli --locked --force.
 
 Examples:
   fleetop update --auto off
@@ -203,7 +205,10 @@ pub fn mismatch(command: &str, json: bool, version: &str) -> ExitCode {
     }
 }
 
-fn update_and_rerun() -> Result<ExitCode, String> {
+fn updated_cli() -> Result<std::path::PathBuf, String> {
+    if let Some(path) = fleetop_core::daemon::update::newer_cli().map_err(|e| e.to_string())? {
+        return Ok(path);
+    }
     let status = request(Action::Stage)?;
     let Some(version) = status.version.filter(|_| status.phase == Phase::Staged) else {
         return Err(
@@ -211,8 +216,11 @@ fn update_and_rerun() -> Result<ExitCode, String> {
         );
     };
     // The installer waits for command connections, including the staging request, to close.
-    let path = fleetop_core::daemon::update::wait_for_cli(&version).map_err(|e| e.to_string())?;
-    let mut command = Command::new(path);
+    fleetop_core::daemon::update::wait_for_cli(&version).map_err(|e| e.to_string())
+}
+
+fn update_and_rerun() -> Result<ExitCode, String> {
+    let mut command = Command::new(updated_cli()?);
     command.args(env::args_os().skip(1)).env(RETRIED, "1");
     #[cfg(unix)]
     {

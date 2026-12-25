@@ -106,6 +106,7 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     };
     let (aliases, organization) = match Client::inventory() {
         Ok(current) => current,
+        Err(_) if !errors.is_empty() => return output::failure(command, options.json, 2, &errors),
         Err(e) => return failure(e),
     };
     let target = std::slice::from_ref(alias);

@@ -79,6 +79,28 @@ fn incompatible_cli_can_update_but_cannot_modify_shared_settings() {
     assert!(!fleet.json(&["hosts"], 0).to_string().contains("changed"));
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn invalid_commands_report_local_errors_before_offering_an_update() {
+    let fleet = support::Fleet::new();
+    fleet.configure("Host lab", "{}");
+    fleet.json(&["daemon", "start"], 0);
+    std::fs::write(fleet.0.path().join("incompatible"), "2.0.0").unwrap();
+    for args in [
+        &["note", "set", "lab", "--bad", "--json"][..],
+        &["alert", "add", "lab", "--group", "Lab", "--bad", "--json"][..],
+    ] {
+        let result = fleet
+            .cli(args)
+            .env("FLEETOP_TEST_OLD_CLIENT", "1")
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["errors"].as_array().unwrap().len(), 2, "{report}");
+    }
+}
+
 #[test]
 fn auto_reports_all_invalid_options_without_starting_monitoring() {
     let fleet = support::Fleet::new();
