@@ -257,6 +257,18 @@ fn hosts_help_scopes_and_validation() {
         ],
         2,
     );
+    for flag in ["--vendor", "--model", "--state", "--user", "--bogus"] {
+        let unsupported = query(&["hosts", flag, "ghost", "--json"], 2);
+        let errors = &unsupported["errors"];
+        assert_eq!(errors[0]["message"], format!("Unknown option: {flag}"));
+        assert_eq!(errors[1]["code"], "unknown_alias");
+        assert_eq!(errors[1]["alias"], "ghost");
+    }
+    let unsupported = query(&["hosts", "--vendor", "--json"], 2);
+    assert_eq!(
+        unsupported["errors"][0]["message"],
+        "Unknown option: --vendor"
+    );
     let missing = query(&["hosts", "--group", "--json", "Lab"], 2);
     assert_eq!(missing["errors"].as_array().unwrap().len(), 2);
     let errors = bad["errors"].to_string();

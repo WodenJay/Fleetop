@@ -80,12 +80,8 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             values.push(arg);
         } else if !options.flag(&arg)
             && !(values.first().is_some_and(|action| action == "add")
-                && matches!(
-                    arg.as_str(),
-                    "--group" | "--vendor" | "--model" | "--min-count" | "--min-memory"
-                )
                 && crate::filters::flag(
-                    "free",
+                    "alert add",
                     &arg,
                     &mut args,
                     &mut scope,

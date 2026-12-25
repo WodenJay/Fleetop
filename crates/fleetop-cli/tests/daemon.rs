@@ -103,6 +103,16 @@ fn alert_help_and_invalid_targets_do_not_start_monitoring() {
         2,
     );
     assert_eq!(invalid["errors"].as_array().unwrap().len(), 4);
+    let unsupported = fleet.json(&["alert", "add", "--search", "missing", "--pinned"], 2);
+    assert_eq!(
+        unsupported["errors"][0]["message"],
+        "Unexpected option: --search"
+    );
+    assert_eq!(
+        unsupported["errors"][1]["message"],
+        "Unexpected option: --pinned"
+    );
+    assert_eq!(unsupported["errors"][2]["alias"], "missing");
     let hidden = fleet.json(&["alert", "add", "secret"], 2);
     assert!(
         hidden["errors"][0]["message"]
