@@ -1101,6 +1101,11 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                         Wait-Frames $peek 400
                         foreach ($ch in 'lab-01'.ToCharArray()) { Send-Input $peek 0x102 ([int]$ch) 1 }
                         Capture searched
+                        if ($Mode -eq 'overview') {
+                            $null = Move-Pointer 271 192
+                            Capture preview
+                            if ((Changes searched preview 140 210 130 85) -lt 100) { throw 'Note preview missing before release' }
+                        }
                         Show-FromTray '--release'
                         Wait-Frames $peek 650
                         if ([Shot]::IsWindowVisible($peek) -or (Test-Path "$root\activations.txt")) { throw 'Cold Peek remained visible or requested focus' }
@@ -1111,6 +1116,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                         Set-Content "$root\clock" 120 -Encoding ASCII
                         Capture warm
                         if ($p.HasExited -or ![Shot]::IsWindowVisible($peek) -or (Get-Content "$root\gui.pid") -ne $p.Id) { throw 'Peek did not reuse the window and process' }
+                        if ($Mode -eq 'overview' -and (Changes searched warm 140 210 130 85) -gt 30) { throw 'Warm Peek retained the note preview without pointer input' }
                         if ((Changes cold searched 140 175 720 250) -lt 100 -or (Changes searched warm 140 175 720 250) -gt 50) { throw 'Warm Peek lost search' }
                         Edit-PeekNote 'X'
                         Capture editing

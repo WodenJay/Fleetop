@@ -179,21 +179,7 @@ pub async fn handle(event: Event, view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     let result = match event {
         Event::Press => press(view, cx).await,
         Event::Release(reason) => {
-            let stage = cx.update(|cx| {
-                view.update(cx, |app, cx| {
-                    if !app.peek.gesture.release(reason) {
-                        return None;
-                    }
-                    cx.notify();
-                    app.peek.stage.clone()
-                })
-            });
-            if let Some((handle, native)) = stage {
-                native.accept(None);
-                let _ = handle.update(cx, |_, window, cx| {
-                    view.update(cx, |app, cx| app.let_go(window, cx));
-                });
-            }
+            release(view, reason, cx);
             Ok(())
         }
         Event::Settle => {
@@ -210,8 +196,37 @@ pub async fn handle(event: Event, view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     }
 }
 
+fn release(view: &Entity<Fleetop>, reason: Release, cx: &mut AsyncApp) {
+    let stage = cx.update(|cx| {
+        view.update(cx, |app, cx| {
+            if !app.peek.gesture.release(reason) {
+                return None;
+            }
+            cx.notify();
+            app.peek.stage.clone()
+        })
+    });
+    if let Some((handle, native)) = stage {
+        native.accept(None);
+        let _ = handle.update(cx, |_, window, cx| {
+            view.update(cx, |app, cx| app.let_go(window, cx));
+            // GPUI keeps the last pointer position even on MouseExited. Move it
+            // outside the reused stage so the next peek can't hover old targets.
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(-1.), px(-1.)),
+                    pressed_button: None,
+                    modifiers: window.modifiers(),
+                }),
+                cx,
+            );
+        });
+    }
+}
+
 /// Ends any peek at once.
 pub async fn dismiss(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
+    release(view, Release::Interrupted, cx);
     cx.update(|cx| view.update(cx, |app, _| app.peek.reset()));
     clear_stage(view, cx).await;
 }
