@@ -58,7 +58,7 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
     *-q*) exit 1 ;;
     *) echo "$JOB_PID 25 60" ;;
 esac"#;
-    for &(name, body) in tools.iter().chain(&[("ps", Some(ps))]) {
+    for &(name, body) in [("ps", Some(ps))].iter().chain(tools) {
         if let Some(body) = body {
             let path = dir.path().join(name);
             fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -134,20 +134,24 @@ done"#
 mod tests {
     use super::*;
 
-    #[test]
-    fn full_task_list_survives_multiline_names_and_long_job_arguments() {
-        let extra = r#"
-    printf '%s (a) b\nc) S ' 42 > metrics/42/stat
-    printf '0 %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 >> metrics/42/stat
-    echo 654 >> metrics/42/stat
-    printf '%04096d\000two words\000' 1 > "metrics/$JOB_PID/cmdline"
-    collect amd <<'AMD'
+    const AMD_JOB: &str = r#"    collect amd <<'AMD'
 echo '0, MI250X, 42, -, 64000, -, die-a'
 echo '@fleetop:process'
 echo "job 0 $JOB_PID -"
 AMD
 "#;
-        let host = sample_tools(&assemble(extra), &[], 1).pop().unwrap();
+
+    #[test]
+    fn full_task_list_survives_multiline_names_and_long_job_arguments() {
+        let extra = format!(
+            r#"
+    printf '%s (a) b\nc) S ' 42 > metrics/42/stat
+    printf '0 %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 >> metrics/42/stat
+    echo 654 >> metrics/42/stat
+    printf '%04096d\000two words\000' 1 > "metrics/$JOB_PID/cmdline"
+{AMD_JOB}"#
+        );
+        let host = sample_tools(&assemble(&extra), &[], 1).pop().unwrap();
         let tasks = host.cpu.processes.unwrap();
         assert_eq!(tasks.len(), 2);
         let other = tasks.iter().find(|p| p.pid == 42).unwrap();
@@ -160,17 +164,31 @@ AMD
     }
 
     #[test]
-    fn unavailable_reader_falls_back_without_mixing_partial_identity() {
-        let script = assemble(
-            r#"echo '@fleetop:source amd'
-echo '0, MI250X, 42, -, 64000, -, die-a'
-echo '@fleetop:gpu-status 0'
-echo '@fleetop:process'
-echo "job 0 $JOB_PID -""#,
+    fn pid_reuse_during_ps_cannot_attach_the_replacement_command() {
+        let ps = r#"
+            /bin/mv "metrics/$JOB_PID" metrics/original
+            /bin/mv metrics/42 "metrics/$JOB_PID"
+            echo "$JOB_PID 25 60"
+        "#;
+        let script = assemble(&format!(
+            r#"
+    cat "metrics/$JOB_PID/stat" > metrics/42/stat
+    printf 'replacement\000' > metrics/42/cmdline
+{AMD_JOB}"#
+        ));
+        let host = sample_tools(&script, &[("ps", Some(ps))], 1).pop().unwrap();
+        assert_eq!(
+            host.processes.unwrap()[0].command_text(),
+            Some("python train.py")
         );
+    }
+
+    #[test]
+    fn unavailable_reader_falls_back_without_mixing_partial_identity() {
+        let script = assemble(AMD_JOB);
         let broken =
             "cat <&3 >/dev/null; echo '@fleetop:process'; echo \"ps $JOB_PID wrong 1 1\"; exit 1";
-        for python in [None, Some(broken)] {
+        for python in [None, Some(broken), Some("sleep 5")] {
             let host = sample_tools(&script, &[("python3", python)], 1)
                 .pop()
                 .unwrap();
@@ -203,21 +221,16 @@ echo "job 0 $JOB_PID -""#,
         if [ "$FRAME" = 2 ]; then exit 1; fi ;;
     *) exit 2 ;;
 esac"#;
-        let script = assemble(
-            r#"
-    collect amd <<'AMD'
-echo '0, MI250X, 42, -, 64000, -, die-a'
-echo '@fleetop:process'
-echo "job 0 $JOB_PID -"
-AMD
+        let script = assemble(&format!(
+            r#"{AMD_JOB}
     collect ascend <<'ASCEND'
 echo '0:0, 910B, 0, -, -'
 if [ "$FRAME" = 1 ]; then sleep 10; fi
 echo '@fleetop:process'
 echo 'gpu 0:0'
 ASCEND
-"#,
-        );
+"#
+        ));
         let mut frames = sample_tools(&script, &[("nvidia-smi", Some(nvidia))], 2).into_iter();
         let mut host = Snapshot::default();
         host.observe(frames.next().unwrap());

@@ -1,14 +1,16 @@
 sample() {
+    # Reconnects may see a different driver. Only the query format survives
+    # between rounds, passed back by the segmenter without a remote file.
     export fleetop_nvidia=auto
+    xml=41 split=42
     while :; do
         # Slow rounds never overlap. A stalled round must fail even when SSH
         # is intentionally quiet, so the watchdog runs beside the collector.
         sleep "$interval" &
         tick=$!
-        timeout -s KILL 15 sh -c "$round" | awk '
-            # Remember unsupported query formats only for this connection.
-            /^nvidia-compat xml$/ { mode = 41; next }
-            /^nvidia-compat split$/ { mode = 42; next }
+        timeout -s KILL 15 sh -c "$round" | awk -v xml="$xml" -v split_mode="$split" '
+            /^nvidia-compat xml$/ { mode = xml; next }
+            /^nvidia-compat split$/ { mode = split_mode; next }
             {
                 # Interactive mawk grows its input buffer on every long line.
                 # Keep records short without limiting the sample or argv size.
@@ -21,8 +23,8 @@ sample() {
         '
         case $? in
             0) ;;
-            41) fleetop_nvidia=xml ;;
-            42) fleetop_nvidia=split ;;
+            "$xml") fleetop_nvidia=xml ;;
+            "$split") fleetop_nvidia=split ;;
             *) break ;;
         esac
         wait "$tick" || break

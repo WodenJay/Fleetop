@@ -18,6 +18,10 @@ collect() {
     case "$status" in
         0) ;;
         124|137)
+            # A stalled probe never gets to request its own fallback.
+            if [ "$1" = nvidia ] && [ -n "$fleetop_nvidia" ]; then
+                echo 'nvidia-compat split'
+            fi
             section=$(printf '%s\n' "$rows" | awk '/^@fleetop:(process|conditions)$/ { section=$0 } END { print section }')
             if [ -z "$section" ]; then printf '@fleetop:gpu-status %s\n' "$status"; return; fi
             rows="${rows%"$section"*}$section
@@ -55,17 +59,15 @@ fi
 # A slow name service must not cost the device and system readings. Commit
 # only a finished scan; in particular never hash a truncated command line.
 pids=$(printf '%s\n' "$readings" | awk '$1 == "job" && $3 ~ /^[0-9]+$/ && !seen[$3]++ { print $3 }')
-if details=$(printf '%s\n' "$pids" | timeout -s KILL 2 sh -s 3<&0 2>/dev/null <<'DETAILS'
-pids=$(cat <&3)
-if command -v python3 >/dev/null && rows=$(printf '%s\n' "$pids" | python3 -ISB - 3<&0 <<'PY'
+if command -v python3 >/dev/null &&
+    details=$(printf '%s\n' "$pids" | timeout -s KILL 1 python3 -ISB - 3<&0 2>/dev/null <<'PY'
 # PROCESS_READER
 PY
 ); then
-    printf '%s\n' "$rows"
-    exit 0
-fi
-
+    printf '%s\n' "$details"
+elif details=$(printf '%s\n' "$pids" | timeout -s KILL 1 sh -s 3<&0 2>/dev/null <<'DETAILS'
 processes() {
+    pids=$(cat <&3)
     [ -n "$pids" ] || return 0
     printf '%s\n' '@fleetop:process'
     ps -ww -p "$(printf '%s' "$pids" | tr '\n' ',')" -o pid=,user:256=,pcpu=,etimes= |
