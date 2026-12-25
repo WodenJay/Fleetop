@@ -5,7 +5,7 @@ use crate::{
         Colors, MONO, dp,
         metrics::{memory, percent},
         motion::GpuDisplay,
-        organize, palette, row, status, status_dot,
+        organize, palette, row, stale_label, status, status_dot,
     },
 };
 use gpui_kit::{component::tooltip::Tooltip, prelude::*, *};
@@ -193,7 +193,10 @@ pub(super) fn card(
         .truncate()
         .child(app.layout.display_name(&host.alias).to_owned())
         .when(!empty, |name| {
-            let tip = models.join(", ");
+            let mut tip = models.join(", ");
+            if qualified && let Some(stale) = stale_label(host) {
+                tip.push_str(&format!("\n{stale}"));
+            }
             name.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         });
     let header = row()
@@ -220,6 +223,10 @@ pub(super) fn card(
         .when(!empty && !qualified, |r| {
             r.child(
                 div()
+                    .id("free-count")
+                    .when_some(stale_label(host), |badge, tip| {
+                        badge.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    })
                     .flex_shrink_0()
                     .rounded_full()
                     .bg(rgb(p.raised))
@@ -235,9 +242,15 @@ pub(super) fn card(
             )
         })
         .child(organize::actions(app, &host.alias, false, cx).ml_auto());
-    let body = body();
-    let body = if !empty && qualified {
-        body.children(status(host, p)).child(
+    // A late sample already has a stale label. Keep its timestamp out of the row layout.
+    let body = body().when(
+        empty || host.failure.is_some() || !host.vendor_errors.is_empty(),
+        |body| body.children(status(host, p)),
+    );
+    let body = if empty {
+        body
+    } else if qualified {
+        body.child(
             super::groups(
                 host,
                 app,
@@ -246,11 +259,8 @@ pub(super) fn card(
             )
             .opacity(if live { 1. } else { 0.4 }),
         )
-    } else if !empty {
-        body.when(!live || !host.vendor_errors.is_empty(), |d| {
-            d.children(status(host, p))
-        })
-        .child(
+    } else {
+        body.child(
             div()
                 .mx(dp(-4.))
                 .grid()
@@ -258,8 +268,6 @@ pub(super) fn card(
                 .opacity(if live { 1. } else { 0.4 })
                 .children(super::rows(host, app).map(|view| slot(view, host, app, cx))),
         )
-    } else {
-        body.children(status(host, p))
     };
     frame(card).rounded(dp(12.)).child(header).child(body)
 }
