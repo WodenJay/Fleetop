@@ -234,14 +234,8 @@ impl App {
             }
             Char('v') if self.origin.is_some() => self.prefs.split = Some(!self.split),
             Char('r') if self.view == View::Status || self.origin.is_some() => {
-                self.cpu = !self.cpu;
+                self.toggle_resource();
                 self.reflow();
-                if self.view == View::Status
-                    && (self.filters.device_constraints()
-                        || self.filters.options.filter.search.is_some())
-                {
-                    self.revision += 1;
-                }
             }
             Tab if self.view == View::Status && self.origin.is_none() => {
                 self.reflow();

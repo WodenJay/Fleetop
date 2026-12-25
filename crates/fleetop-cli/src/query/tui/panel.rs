@@ -208,9 +208,9 @@ impl App {
         if view == View::Inspect {
             let mut f = self.filters.clone();
             f.aliases = self.selected.iter().map(|k| k.alias.clone()).collect();
-            f.command(view, "")
+            f.command(view, self.cpu, "")
         } else {
-            self.active_filters(view).command(view, "")
+            self.filters.command(view, self.cpu, "")
         }
     }
 
@@ -235,7 +235,7 @@ impl App {
                 Mode::Search
             }
             'f' => {
-                text = self.active_filters(self.view).args(self.view);
+                text = self.filters.args(self.view, self.cpu);
                 Mode::Filters
             }
             'g' => {
@@ -253,7 +253,7 @@ impl App {
                         } else {
                             name.into()
                         },
-                        command: filters.command(self.view, ""),
+                        command: filters.command(self.view, self.cpu, ""),
                         choice: Choice::Query(Box::new(filters), self.view),
                     });
                 }
@@ -321,10 +321,12 @@ impl App {
                 rules.sort = None;
                 entries.push(Entry {
                     name: "Ignore rules".into(),
-                    command: rules.command(View::Ps, ""),
+                    command: rules.command(View::Ps, self.cpu, ""),
                     choice: Choice::Query(Box::new(rules), View::Ps),
                 });
-                let stats = self.filters.command(View::Status, "--by-user --by-group");
+                let stats = self
+                    .filters
+                    .command(View::Status, self.cpu, "--by-user --by-group");
                 for (i, v) in View::ALL.into_iter().enumerate() {
                     if v == View::Inspect && self.selected.is_none() {
                         continue;
@@ -380,14 +382,11 @@ impl App {
     }
 
     fn apply_edit(&mut self, p: &Panel) -> Result<(), String> {
-        let mut filters = self.filters.clone();
         if matches!(p.mode, Mode::Search) {
-            filters.options.filter.search = (!p.text.trim().is_empty()).then(|| p.text.clone());
+            self.filters.options.filter.search =
+                (!p.text.trim().is_empty()).then(|| p.text.clone());
         } else {
-            filters.edit(self.view, &p.text)?;
-            if self.cpu && self.view == View::Status {
-                filters.restore_device_constraints(&self.filters)?;
-            }
+            let filters = self.edited_filters(&p.text)?;
             let mut errors = vec![];
             crate::hosts::validate_groups(&filters.options.scope.groups, &self.org, &mut errors);
             if let Some(e) = errors.pop() {
@@ -400,8 +399,8 @@ impl App {
             {
                 return Err(format!("Unknown alias: {a}"));
             }
+            self.filters = filters;
         }
-        self.filters = filters;
         self.change(self.view);
         Ok(())
     }

@@ -41,34 +41,42 @@ pub(super) struct Filters {
 }
 
 impl super::App {
-    pub(super) fn active_filters(&self, view: View) -> Filters {
+    pub(super) fn toggle_resource(&mut self) {
+        self.cpu = !self.cpu;
+        if self.view == View::Status
+            && (self.filters.device_constraints() || self.filters.options.filter.search.is_some())
+        {
+            self.revision += 1;
+        }
+    }
+
+    pub(super) fn edited_filters(&self, text: &str) -> Result<Filters, String> {
         let mut filters = self.filters.clone();
-        if self.cpu && view == View::Status {
+        filters.edit(self.view, text)?;
+        if self.cpu && self.view == View::Status {
+            if filters.device_constraints() {
+                return Err("Switch to GPU to filter by device or user.".into());
+            }
             let search = filters.options.filter.search.take();
-            filters.options.filter = Default::default();
+            filters.options.filter = self.filters.options.filter.clone();
             filters.options.filter.search = search;
         }
-        filters
+        Ok(filters)
     }
 }
 
 impl Filters {
-    pub fn device_constraints(&self) -> bool {
+    fn device_constraints(&self) -> bool {
         let f = &self.options.filter;
         f.mine || f.user.is_some() || f.vendor.is_some()
     }
-    pub fn restore_device_constraints(&mut self, previous: &Self) -> Result<(), String> {
-        if self.device_constraints() {
-            return Err("Switch to GPU to filter by device or user.".into());
-        }
-        let search = self.options.filter.search.take();
-        self.options.filter = previous.options.filter.clone();
-        self.options.filter.search = search;
-        Ok(())
-    }
 
-    pub fn query(&self, view: View) -> StatusOptions {
+    pub fn query(&self, view: View, cpu: bool) -> StatusOptions {
         let mut q = self.options.clone();
+        if cpu && view == View::Status {
+            q.cpu_search = q.filter.search.take();
+            q.filter = Default::default();
+        }
         q.watch = true;
         q.cpu = matches!(view, View::Status | View::Inspect);
         q.inspect = view == View::Inspect;
@@ -169,8 +177,8 @@ impl Filters {
         Ok(())
     }
 
-    pub fn command(&self, view: View, flags: &str) -> String {
-        let args = self.args(view);
+    pub fn command(&self, view: View, cpu: bool, flags: &str) -> String {
+        let args = self.args(view, cpu);
         ["fleetop", view.name(), &args, flags, "--tui"]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -178,8 +186,8 @@ impl Filters {
             .join(" ")
     }
 
-    pub fn args(&self, view: View) -> String {
-        let q = self.query(view);
+    pub fn args(&self, view: View, cpu: bool) -> String {
+        let q = self.query(view, cpu);
         let mut args = self.aliases.clone();
         for group in q.scope.groups {
             args.extend(["--group".into(), group]);
@@ -192,7 +200,7 @@ impl Filters {
             args.push("--mine".into());
         }
         for (key, value) in [
-            ("--search", f.search),
+            ("--search", q.cpu_search.or(f.search)),
             ("--user", f.user),
             ("--vendor", f.vendor.map(|v| v.label().to_lowercase())),
             ("--model", f.model),
@@ -248,20 +256,28 @@ mod tests {
         filters
             .edit(View::Free, "--group 'Lab 1' --model H100 --min-count 4")
             .unwrap();
-        assert_eq!(filters.args(View::Ps), "--group 'Lab 1'");
+        assert_eq!(filters.args(View::Ps, false), "--group 'Lab 1'");
         filters
             .edit(View::Ps, "--mine --ignored --search 'abc xyz'")
             .unwrap();
-        let query = filters.query(View::Free);
+        let query = filters.query(View::Free, false);
         assert!(query.scope.groups.is_empty());
         assert!(!query.filter.mine);
         assert_eq!(query.filter.search.as_deref(), Some("abc xyz"));
         assert_eq!(query.filter.min_count.unwrap().get(), 4);
         assert_eq!(query.filter.model.as_deref(), Some("H100"));
         assert!(filters.edit(View::Free, "--min-count 0").is_err());
-        assert_eq!(filters.query(View::Free).filter.min_count.unwrap().get(), 4);
+        assert_eq!(
+            filters
+                .query(View::Free, false)
+                .filter
+                .min_count
+                .unwrap()
+                .get(),
+            4
+        );
         assert!(matches!(
-            filters.query(View::Ps).jobs,
+            filters.query(View::Ps, false).jobs,
             Jobs::Rules {
                 full_command: false
             }

@@ -340,7 +340,7 @@ impl App {
                 && data.servers.first().is_some_and(|s| &s.alias == alias)
             {
                 let full = matches!(
-                    self.filters.query(View::Inspect).jobs,
+                    self.filters.query(View::Inspect, self.cpu).jobs,
                     fleetop_core::daemon::Jobs::List {
                         full_command: true,
                         ..
