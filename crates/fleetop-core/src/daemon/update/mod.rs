@@ -271,7 +271,7 @@ impl Updates {
                 thread::sleep(Duration::from_secs(1));
                 let scheduled = Instant::now() >= next;
                 if scheduled {
-                    next = Instant::now() + Duration::from_secs(3600);
+                    next = Instant::now() + release::CHECK_INTERVAL;
                 }
                 for target in [&updates.cli, &updates.gui] {
                     if scheduled {

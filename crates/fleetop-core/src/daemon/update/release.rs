@@ -66,15 +66,17 @@ fn now() -> u64 {
         .as_secs()
 }
 
-/// A little under a day. The hourly timer would otherwise just miss it, and wait
-/// for the next hour.
-const CHECK_INTERVAL: u64 = 24 * 60 * 60 - 10 * 60;
+pub(super) const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+// Results are saved after the request finishes. Leave a minute of slack so
+// network latency doesn't push the next check back another hour.
+const CACHE_TTL: u64 = CHECK_INTERVAL.as_secs() - 60;
 
 fn due_at(path: &Path, now: u64) -> bool {
     !fs::read_to_string(path)
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
-        .is_some_and(|last| last <= now && now - last < CHECK_INTERVAL)
+        .is_some_and(|last| last <= now && now - last < CACHE_TTL)
 }
 
 fn last_check(component: Component) -> Option<PathBuf> {
@@ -85,7 +87,6 @@ fn attempt_marker(component: Component) -> Option<PathBuf> {
     cache(&format!("attempted-update-{component:?}"))
 }
 
-/// Whether the last successful check was a day ago.
 pub fn due(component: Component) -> bool {
     last_check(component).is_none_or(|path| due_at(&path, now()))
 }
@@ -134,7 +135,7 @@ pub fn check(component: Component) -> Result<Option<Release>> {
     };
     let release = latest(&version)?;
     // Another client's install can restart the resident before this download
-    // reaches handoff. Do not postpone an outstanding update for a whole day.
+    // reaches handoff. Only cache checks that found no outstanding update.
     if release.is_none()
         && let Some(path) = last_check(component)
     {
@@ -359,14 +360,14 @@ mod tests {
     }
 
     #[test]
-    fn a_successful_check_lasts_a_day() {
+    fn a_successful_check_allows_the_next_hourly_poll() {
         let dir = crate::support::Home::new();
         let path = dir.path().join("Fleetop/check");
         assert!(due_at(&path, 10));
         remember(&path, "100").unwrap();
-        assert!(!due_at(&path, 100 + 23 * 3600));
-        // The timer started just before the last check finished.
-        assert!(due_at(&path, 95 + 24 * 3600));
+        assert!(!due_at(&path, 100 + 58 * 60));
+        // The previous poll started five seconds before its result was saved.
+        assert!(due_at(&path, 95 + 3600));
         assert!(due_at(&path, 1));
     }
     #[test]
