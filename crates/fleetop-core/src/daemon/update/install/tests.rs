@@ -262,7 +262,9 @@ fn adding_a_desktop_after_staging_requires_a_fresh_download() -> Result<()> {
 #[test]
 fn missing_second_component_restores_the_first() -> Result<()> {
     let fleet = Fleet::new();
-    let bin = fleet.0.path();
+    // On case-insensitive volumes, the CLI name collides with the Fleetop data directory.
+    let terminal = tempfile::tempdir_in(fleet.0.path())?;
+    let bin = terminal.path();
     let desktop = tempfile::tempdir_in(bin)?;
     let cli = installed(bin, false);
     let gui = installed(desktop.path(), true);
