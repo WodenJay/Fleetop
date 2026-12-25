@@ -185,9 +185,15 @@ fn installer_reopens_only_a_desktop_that_saved_its_session() {
     updates.request(Action::Reopen);
     updates.request(Action::Stage);
     assert!(finished(&updates).restart_desktop);
-    assert!(!updates.state.lock().unwrap().reopen);
+    assert_eq!(
+        updates.state.lock().unwrap().trigger(),
+        install::Trigger::Manual
+    );
     assert!(updates.request(Action::Reopen).restart_desktop);
-    assert!(updates.state.lock().unwrap().reopen);
+    assert_eq!(
+        updates.state.lock().unwrap().trigger(),
+        install::Trigger::Reopen
+    );
 }
 
 #[test]
@@ -212,6 +218,7 @@ fn automatic_handoff_requires_background_and_rechecks_preference() {
     assert!(!staged.requested);
     {
         let state = updates.state.lock().unwrap();
+        assert_eq!(state.trigger(), install::Trigger::Automatic);
         assert!(state.handoff(true).is_none());
         let package = state.handoff(false).unwrap();
         let mut bytes = Vec::new();

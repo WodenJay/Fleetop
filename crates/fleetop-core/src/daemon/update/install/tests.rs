@@ -58,6 +58,11 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
         let connect = || daemon::Client::connect_isolated(home)?.context("resident not restored");
         wait(|| connect().is_ok())?;
         let mut pid = connect()?.info()?.pid;
+        let history = home.join("Fleetop/update-history.jsonl");
+        fs::write(
+            &history,
+            r#"{"updated":1,"previous":null,"version":"0.8.0","automatic":false}"#,
+        )?;
         let messages = || fs::read_to_string(home.join("notifications")).unwrap_or_default();
         let arm = |alias: &str| -> Result<()> {
             connect()?.set_alert(alias, true)?;
@@ -119,7 +124,11 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
                     work: work.path().to_owned(),
                 },
                 version,
-                desktop && reject,
+                if desktop && reject {
+                    Trigger::Reopen
+                } else {
+                    Trigger::Automatic
+                },
             )?;
             let mut helper = Owned(
                 command
@@ -163,6 +172,14 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
         }
         assert!(old.0.wait()?.success());
         connect()?.shutdown()?;
+        let entries = super::super::history::read(&history)?;
+        assert_eq!(entries.len(), if desktop { 2 } else { 1 });
+        assert_eq!(entries.last().unwrap().version, "0.8.0");
+        if desktop {
+            assert!(entries[0].automatic);
+            assert_eq!(entries[0].previous.as_deref(), Some(set.version.as_str()));
+            assert_eq!(entries[0].version, crate::VERSION);
+        }
     }
     Ok(())
 }
@@ -238,7 +255,7 @@ fn updating_the_desktop_leaves_a_running_cli_watch_installed_and_connected() -> 
         clients.pop().unwrap(),
         package.unwrap(),
         &format!("v{}", crate::VERSION),
-        true,
+        Trigger::Reopen,
     )?;
     let mut helper = Owned(
         command
@@ -253,10 +270,9 @@ fn updating_the_desktop_leaves_a_running_cli_watch_installed_and_connected() -> 
     drop(watch);
     assert!(helper.0.wait()?.success());
     assert!(home.join("desktop.ready").exists());
-    assert!(
-        home.join("update-history").is_file(),
-        "installer did not await the restored window"
-    );
+    let entries = super::super::history::read(&home.join("Fleetop/update-history.jsonl"))?;
+    assert_eq!(entries.len(), 1);
+    assert!(!entries[0].automatic);
     assert!(!work.path().exists());
     assert_eq!(clients[0].path.metadata()?.modified()?, cli_modified);
     assert_eq!(connect()?.info()?.version, crate::VERSION);

@@ -1,3 +1,4 @@
+use super::super::history;
 use super::*;
 use std::{
     env,
@@ -33,7 +34,7 @@ pub(super) fn wait(mut ready: impl FnMut() -> bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn command(target: &Staged, version: &str, reopen: bool) -> Result<Command> {
+pub(super) fn command(target: &Staged, version: &str, trigger: Trigger) -> Result<Command> {
     let work = &target.work;
     // The running resident owns the plan format. The client being repaired
     // may not even understand this generation of the installer.
@@ -43,7 +44,7 @@ pub(super) fn command(target: &Staged, version: &str, reopen: bool) -> Result<Co
     let source = &target.client.path;
     serde_json::to_writer(
         fs::File::create_new(work.join("plan"))?,
-        &(target, version, reopen),
+        &(target, version, trigger),
     )?;
     #[cfg(windows)]
     let mut cmd = {
@@ -190,8 +191,9 @@ pub(crate) fn run() -> Result<()> {
     #[cfg(unix)]
     let work =
         PathBuf::from(env::args_os().nth(2).context("Missing staged update")?).canonicalize()?;
-    let (target, version, reopen): (Staged, String, bool) =
+    let (target, version, trigger): (Staged, String, Trigger) =
         serde_json::from_reader(fs::File::open(work.join("plan"))?)?;
+    let reopen = trigger == Trigger::Reopen;
     let client = &target.client;
     ensure!(
         target.work.canonicalize()? == work.canonicalize()?
@@ -231,6 +233,16 @@ pub(crate) fn run() -> Result<()> {
         client.check(target.work.parent().unwrap(), &client.version)?;
         client.save()?;
         launch(&target, &client.version, true, false)?;
+    } else if client.component == Component::Gui && !reopen {
+        // A reopened desktop records its own update after the window is accepted.
+        if let Err(err) = history::record(
+            &history::path(),
+            Some(client.version.clone()),
+            &version,
+            trigger == Trigger::Automatic,
+        ) {
+            eprintln!("Cannot save update history: {err}");
+        }
     }
     drop(lock);
     let desktop = (reopen && result.is_err()).then(daemon::tray::show);

@@ -14,14 +14,22 @@ pub struct Entry {
 }
 
 pub fn path() -> PathBuf {
-    crate::instance::directory().join("update-history.jsonl")
+    super::super::home()
+        .or_else(dirs::data_local_dir)
+        .expect("locate local data directory")
+        .join("Fleetop/update-history.jsonl")
 }
 
-pub(super) fn record(path: &Path, previous: Option<String>, automatic: bool) -> io::Result<()> {
+pub fn record(
+    path: &Path,
+    previous: Option<String>,
+    version: &str,
+    automatic: bool,
+) -> io::Result<()> {
     let entry = Entry {
         updated: time::OffsetDateTime::now_utc().unix_timestamp(),
         previous,
-        version: super::VERSION.into(),
+        version: version.into(),
         automatic,
     };
     let mut file = fs::File::options().create(true).append(true).open(path)?;
@@ -57,7 +65,7 @@ mod tests {
         let dir = crate::support::Home::new();
         let path = dir.path().join("history");
         fs::write(&path, b"{\"updated\":")?;
-        record(&path, None, true)?;
+        record(&path, None, "0.8.0", true)?;
         assert_eq!(read(&path)?.len(), 1);
         Ok(())
     }
@@ -68,13 +76,13 @@ mod tests {
         let path = dir.path().join("history");
         assert!(read(&path)?.is_empty());
 
-        record(&path, None, false)?;
-        record(&path, Some("0.7.1".into()), true)?;
+        record(&path, None, "0.7.1", false)?;
+        record(&path, Some("0.7.1".into()), "0.8.0", true)?;
 
         let entries = read(&path)?;
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].previous.as_deref(), Some("0.7.1"));
-        assert_eq!(entries[0].version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(entries[0].version, "0.8.0");
         assert!(entries[0].automatic);
         assert!(entries[0].updated > 0);
         assert_eq!(entries[1].previous, None);

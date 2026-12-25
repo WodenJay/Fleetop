@@ -1,4 +1,5 @@
 mod clients;
+pub mod history;
 mod install;
 pub(super) use install::run as install;
 mod release;
@@ -361,7 +362,7 @@ impl Target {
     }
 
     fn install(&self) -> anyhow::Result<()> {
-        let (package, tag, reopen) = {
+        let (package, tag, trigger) = {
             let state = self.state.lock().unwrap();
             if !self.ready(&state, 0) {
                 return Ok(());
@@ -375,7 +376,7 @@ impl Target {
                     name: package.name.clone(),
                 },
                 state.status.version.clone().unwrap(),
-                state.reopen,
+                state.trigger(),
             )
         };
         let (work, mut command) = install::prepare(
@@ -384,14 +385,14 @@ impl Target {
                 .ok_or_else(|| anyhow::anyhow!("Client no longer installed"))?,
             package,
             &tag,
-            reopen,
+            trigger,
         )?;
         {
             let mut state = self.state.lock().unwrap();
             if !self.ready(&state, 0)
                 || state.handoff(false).is_none()
                 || state.status.version.as_ref() != Some(&tag)
-                || state.reopen != reopen
+                || state.trigger() != trigger
             {
                 return Ok(());
             }
@@ -459,8 +460,9 @@ impl Target {
         if action == Action::Status || state.disabled {
             return state.snapshot(self.component);
         }
-        if action == Action::Stage {
+        if action == Action::Stage && !state.requested {
             state.requested = true;
+            state.helper = None;
         }
         if state.status.busy() || state.staged.is_some() {
             return state.snapshot(self.component);
@@ -539,6 +541,16 @@ impl Target {
 }
 
 impl State {
+    fn trigger(&self) -> install::Trigger {
+        if self.reopen {
+            install::Trigger::Reopen
+        } else if self.requested {
+            install::Trigger::Manual
+        } else {
+            install::Trigger::Automatic
+        }
+    }
+
     // The installer must recheck eligibility at the point of handoff, not when
     // a scheduled check or a potentially long download began.
     fn handoff(&self, foreground: bool) -> Option<&release::Verified> {

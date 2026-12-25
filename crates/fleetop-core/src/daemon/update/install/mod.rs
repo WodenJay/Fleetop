@@ -18,11 +18,18 @@ mod swap;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) enum Trigger {
+    Automatic,
+    Manual,
+    Reopen,
+}
+
 pub(super) fn prepare(
     client: Installed,
     mut package: super::release::Verified,
     tag: &str,
-    reopen: bool,
+    trigger: Trigger,
 ) -> Result<(tempfile::TempDir, Command)> {
     use std::io::Seek;
     ensure!(
@@ -51,7 +58,7 @@ pub(super) fn prepare(
         client,
         work: work.path().to_owned(),
     };
-    Ok((work, helper::command(&staged, version, reopen)?))
+    Ok((work, helper::command(&staged, version, trigger)?))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

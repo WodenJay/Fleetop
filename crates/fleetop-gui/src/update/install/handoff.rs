@@ -92,7 +92,12 @@ impl Handoff {
             async_io::Timer::after(Duration::from_millis(50)).await;
         }
         accepted();
-        if let Err(err) = crate::update::history::record(history, self.previous, self.automatic) {
+        if let Err(err) = crate::update::history::record(
+            history,
+            self.previous,
+            fleetop_core::VERSION,
+            self.automatic,
+        ) {
             eprintln!("Cannot save update history: {err}");
         }
         // v0.1.2 and earlier have no helper to remove the backup.

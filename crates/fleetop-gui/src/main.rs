@@ -95,7 +95,7 @@ fn main() {
                 std::fs::write(root.join("desktop.ready"), b"").unwrap();
                 if let Some(handoff) = handoff {
                     futures_lite::future::block_on(
-                        handoff.window_opened(&root.join("update-history"), || {}),
+                        handoff.window_opened(&update::history::path(), || {}),
                     );
                 }
                 return;
