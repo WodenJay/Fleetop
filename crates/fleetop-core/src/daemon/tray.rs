@@ -78,12 +78,14 @@ pub(super) fn run(
         let _icon = create().ok();
         // Even if the tray fails, establish the message queue for shortcut registration.
         let mut message = MSG::default();
+        // SAFETY: message is writable and a null HWND selects this thread's queue.
         unsafe {
             PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         }
-        // Keep monitoring independent of the native menu's modal loop.
+        // SAFETY: GetCurrentThreadId takes no arguments and has no preconditions.
         let owner = unsafe { GetCurrentThreadId() };
         let mut shortcuts = super::shortcut::windows(owner);
+        // Keep monitoring independent of the native menu's modal loop.
         let worker = thread::spawn(move || {
             let result = monitor();
             // SAFETY: the tray owner stays alive until this worker returns.

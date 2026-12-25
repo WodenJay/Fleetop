@@ -10,7 +10,8 @@ impl Drop for Owned {
     fn drop(&mut self) {
         if !matches!(self.0.try_wait(), Ok(Some(_))) {
             #[cfg(unix)]
-            // The AppImage runtime may have forked the resident. Never signal our own group.
+            // The AppImage runtime may have forked the resident.
+            // SAFETY: only signal the child's group if its PID is the group ID.
             unsafe {
                 let pid = self.0.id() as libc::pid_t;
                 if libc::getpgid(pid) == pid {

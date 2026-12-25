@@ -14,7 +14,10 @@ impl SpawnGuarded for Command {
 pub struct Guard(Option<Child>);
 
 impl Guard {
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "Only the watch suite collects output from guarded children"
+    )]
     pub fn wait_with_output(mut self) -> std::io::Result<std::process::Output> {
         self.0.take().unwrap().wait_with_output()
     }

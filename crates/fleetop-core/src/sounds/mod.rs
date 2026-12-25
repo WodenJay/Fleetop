@@ -28,8 +28,8 @@ fn playback(wav: Option<&'static [u8]>) {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 
-    // SND_MEMORY reads raw WAV bytes, which remain valid throughout async playback.
-    // PlaySoundW replaces the previous sound; a null pointer stops it.
+    // SAFETY: SND_MEMORY reads embedded WAV bytes with static lifetime, even during
+    // asynchronous playback. A null pointer with no flags stops the sound.
     unsafe {
         PlaySoundW(
             wav.map_or(null(), |bytes| bytes.as_ptr().cast()),

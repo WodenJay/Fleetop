@@ -1,6 +1,9 @@
 // The packaged updater and CLI suites share one interrupt-safe fixture owner.
 #[cfg(test)]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Updater tests use only part of the shared CLI fixture"
+)]
 mod support {
     use crate::daemon::Client;
     include!("../tests/support/mod.rs");

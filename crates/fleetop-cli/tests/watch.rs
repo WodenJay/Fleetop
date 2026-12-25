@@ -1,6 +1,9 @@
 #[path = "support/child.rs"]
 mod child;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each integration test binary uses a subset of the shared fixtures"
+)]
 mod support;
 use child::SpawnGuarded;
 use serde_json::Value;

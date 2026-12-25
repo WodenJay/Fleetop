@@ -218,7 +218,7 @@ impl Owner {
         #[cfg(windows)]
         if pressed && super::home().is_none() {
             use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
-            // The shortcut recipient can delegate foreground activation to the GUI.
+            // SAFETY: ASFW_ANY is valid even when the GUI has not started yet.
             unsafe {
                 AllowSetForegroundWindow(ASFW_ANY);
             }
@@ -270,7 +270,7 @@ pub(super) fn windows(thread: u32) -> impl FnMut() {
     let (tx, rx) = mpsc::channel::<Work>();
     install(move |work| {
         if tx.send(work).is_ok() {
-            // The tray's message loop owns the registration window.
+            // SAFETY: WM_APP only wakes the tray thread; the channel owns the work.
             unsafe {
                 PostThreadMessageW(thread, WM_APP, 0, 0);
             }

@@ -32,8 +32,6 @@ use windows_sys::Win32::{
 #[derive(Clone)]
 pub struct Native(HWND);
 
-// SAFETY, for every block below: plain Win32 calls with valid out pointers. A window
-// that is already gone makes them fail without side effects.
 impl Native {
     pub fn of(window: &Window) -> anyhow::Result<Self> {
         match raw(window)? {
@@ -50,6 +48,7 @@ impl Native {
                 state.trim() != "inactive" && !state.is_empty(),
             )
         } else {
+            // SAFETY: Win32 queries the GPUI handle; the foreground HWND is only compared.
             unsafe { (IsIconic(self.0) != 0, GetForegroundWindow() == self.0) }
         };
         !minimized && foreground
@@ -68,6 +67,7 @@ impl Native {
             writeln!(log, "{}", self.0 as usize).unwrap();
             return;
         }
+        // SAFETY: These calls use the GPUI window's HWND on its owning UI thread.
         unsafe {
             if IsIconic(self.0) != 0 {
                 ShowWindow(self.0, SW_RESTORE);
@@ -81,6 +81,7 @@ impl Native {
     // A system fade on either window would leave a second copy behind the move.
     fn disable_transitions(&self) {
         let disabled = 1i32;
+        // SAFETY: The attribute takes a Win32 BOOL; disabled is a live 32-bit value.
         unsafe {
             DwmSetWindowAttribute(
                 self.0,
@@ -96,6 +97,7 @@ impl Native {
         self.disable_transitions();
         // Only a layered window passes the pointer on to other processes.
         let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        // SAFETY: The style indices take integer flags; SWP_NOZORDER ignores the null HWND.
         unsafe {
             let old = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
             SetWindowLongPtrW(self.0, GWL_EXSTYLE, old | style as isize);
@@ -143,6 +145,7 @@ impl Native {
     fn client(&self) -> Option<RECT> {
         let mut client = RECT::default();
         let mut origin = POINT::default();
+        // SAFETY: Both output buffers are writable and read only after both calls succeed.
         unsafe {
             (GetClientRect(self.0, &mut client) != 0 && ClientToScreen(self.0, &mut origin) != 0)
                 .then(|| RECT {
@@ -156,6 +159,7 @@ impl Native {
 
     /// Occlusion is fine, but a minimized window has no on-screen starting point.
     pub fn prepare_handoff(&self) -> Option<Bounds<DevicePixels>> {
+        // SAFETY: Both queries take GPUI's opaque HWND by value.
         if unsafe { IsIconic(self.0) != 0 || IsWindowVisible(self.0) == 0 } {
             return None;
         }
@@ -172,6 +176,7 @@ impl Native {
     /// Shows the window at `at` without focusing it.
     pub fn show(&self, at: Bounds<DevicePixels>) {
         self.place(at);
+        // SAFETY: The UI thread shows its own GPUI window with a valid show command.
         unsafe { ShowWindow(self.0, SW_SHOWNA) };
     }
 
@@ -180,6 +185,7 @@ impl Native {
         for _ in 0..2 {
             let mut outer = RECT::default();
             let Some(client) = self.client() else { return };
+            // SAFETY: outer is writable; SWP_NOZORDER makes the insert-after HWND unused.
             unsafe {
                 GetWindowRect(self.0, &mut outer);
                 let left = client.left - outer.left;
@@ -200,6 +206,7 @@ impl Native {
     /// Shows a UI harness window off every display, without a taskbar button, so it
     /// never disturbs the desktop. The harness drives it by window messages.
     pub fn park(&self, size: Size<DevicePixels>) {
+        // SAFETY: GWL_EXSTYLE reads and writes flags, not a pointer or window procedure.
         unsafe {
             let old = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
             let style = old & !(WS_EX_APPWINDOW as isize) | WS_EX_NOACTIVATE as isize;
@@ -209,6 +216,7 @@ impl Native {
     }
 
     pub fn hide(&self) {
+        // SAFETY: The UI thread hides its own GPUI window with a valid show command.
         unsafe { ShowWindow(self.0, SW_HIDE) };
     }
 }
@@ -251,6 +259,7 @@ pub fn run_due_timers() {
 }
 
 fn parked_left() -> i32 {
+    // SAFETY: SM_XVIRTUALSCREEN is a valid metric index; no pointers are required.
     unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) - 8000 }
 }
 

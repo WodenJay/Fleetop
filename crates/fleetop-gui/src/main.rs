@@ -15,7 +15,10 @@ mod ssh;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "GUI tests use only part of the shared core fixture"
+)]
 mod support {
     use fleetop_core::daemon::Client;
     include!("../../fleetop-core/tests/support/mod.rs");
@@ -160,8 +163,8 @@ fn main() {
         }
         // Only another desktop launch can own the GUI instance lock.
         #[cfg(windows)]
-        // SAFETY: plain Win32 call; lets the running instance take the foreground.
         if UI_SMOKE.get().is_none() {
+            // SAFETY: ASFW_ANY is the Win32 sentinel for granting foreground access without a PID.
             unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
                     windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
