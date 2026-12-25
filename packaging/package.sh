@@ -18,7 +18,7 @@ output="$work/fleetop-$1-$target"
 
 case "$target" in
     windows-x86_64) ext=exe; python packaging/windows.py "$binary.exe" "$output.exe" ;;
-    macos-aarch64|macos-x86_64) ext=zip; source packaging/macos.sh >&2 ;;
+    macos-aarch64) ext=zip; source packaging/macos.sh >&2 ;;
     linux-aarch64|linux-x86_64) ext=AppImage; source packaging/linux.sh >&2 ;;
     *) echo "Unsupported target: $target" >&2; exit 2 ;;
 esac
