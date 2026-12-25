@@ -84,6 +84,9 @@
             esac
             printf '%s\n' 'Open a new terminal to use fleetop.' ;;
     esac
-    "$exe" --register-install
+    # The first standalone CLI release predates installation registration.
+    if [ "$tag" != v1.0.0 ] || [ "${current:-1.0.0}" != 1.0.0 ]; then
+        "$exe" --register-install
+    fi
     printf 'Fleetop CLI installed at %s\n' "$exe"
 )

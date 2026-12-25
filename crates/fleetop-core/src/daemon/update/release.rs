@@ -1,3 +1,4 @@
+use crate::daemon::Component;
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, blocking::Client};
 use ring::{digest, signature};
@@ -172,16 +173,13 @@ pub(super) fn record_attempt(tag: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn filename(tag: &str, full: bool) -> String {
-    let name = if full { "fleetop" } else { "fleetop-cli" };
-    let ext = if full && cfg!(windows) {
-        "exe"
-    } else if !full && cfg!(unix) {
-        "tar.gz"
-    } else if cfg!(target_os = "linux") {
-        "AppImage"
-    } else {
-        "zip"
+pub(super) fn filename(tag: &str, component: Component) -> String {
+    let (name, ext) = match component {
+        Component::Gui if cfg!(windows) => ("fleetop", "exe"),
+        Component::Gui if cfg!(target_os = "linux") => ("fleetop", "AppImage"),
+        Component::Gui => ("fleetop", "zip"),
+        Component::Cli if cfg!(windows) => ("fleetop-cli", "zip"),
+        Component::Cli => ("fleetop-cli", "tar.gz"),
     };
     format!(
         "{name}-{tag}-{}-{}.{ext}",
@@ -234,7 +232,7 @@ pub fn download(tag: &str, progress: impl Fn(u64, Option<u64>)) -> Result<Vec<Ve
         .into_iter()
         .enumerate()
         .map(|(i, client)| {
-            let name = filename(tag, client.component == super::super::Component::Gui);
+            let name = filename(tag, client.component);
             let package = verify(
                 include_bytes!("public.key"),
                 &sums,
@@ -307,11 +305,11 @@ fn receive_verified_package(
 }
 
 #[cfg(test)]
-pub(super) fn signed_fixture(path: &Path, full: bool) -> Result<Verified> {
+pub(super) fn signed_fixture(path: &Path, component: Component) -> Result<Verified> {
     use signature::{Ed25519KeyPair, KeyPair};
     use std::fmt::Write as _;
     let key = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
-    let name = filename(&format!("v{VERSION}"), full);
+    let name = filename(&format!("v{VERSION}"), component);
     let mut hash = String::new();
     for byte in digest::digest(&digest::SHA256, &fs::read(path)?).as_ref() {
         write!(hash, "{byte:02x}")?;
@@ -336,8 +334,15 @@ pub(super) fn fixture(
 ) -> Result<Verified> {
     use signature::{Ed25519KeyPair, KeyPair};
     let pair = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
-    let name = filename(tag, false);
-    let advertised = filename(tag, full_only);
+    let name = filename(tag, Component::Cli);
+    let advertised = filename(
+        tag,
+        if full_only {
+            Component::Gui
+        } else {
+            Component::Cli
+        },
+    );
     let sums =
         format!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  {advertised}\n");
     let sums = sums.as_bytes();
@@ -428,7 +433,7 @@ mod tests {
     fn standalone_package_matches_cli_distribution() {
         let ext = if cfg!(windows) { "zip" } else { "tar.gz" };
         assert_eq!(
-            filename("v1.2.3", false),
+            filename("v1.2.3", Component::Cli),
             format!(
                 "fleetop-cli-v1.2.3-{}-{}.{ext}",
                 std::env::consts::OS,
@@ -437,24 +442,27 @@ mod tests {
         );
         #[cfg(windows)]
         assert_eq!(
-            filename("v1.2.3", true),
+            filename("v1.2.3", Component::Gui),
             "fleetop-v1.2.3-windows-x86_64.exe"
         );
-        assert_ne!(filename("v1.2.3", true), filename("v1.2.3", false));
+        assert_ne!(
+            filename("v1.2.3", Component::Gui),
+            filename("v1.2.3", Component::Cli)
+        );
     }
 
     #[test]
     fn signature_binds_digest_version_and_platform() {
         let pair = Ed25519KeyPair::from_seed_unchecked(&[1; 32]).unwrap();
         let key = pair.public_key().as_ref();
-        let name = filename("v1.2.3", true);
+        let name = filename("v1.2.3", Component::Gui);
         let sums = format!("abc  {name}\n");
         let sums = sums.as_bytes();
         let sig = pair.sign(sums);
         let verify = |sums: &[u8], name: &str| authenticate(key, sums, sig.as_ref(), name);
         assert_eq!(verify(sums, &name).unwrap(), "abc");
         assert!(verify(b"changed", &name).is_err());
-        assert!(verify(sums, &filename("v1.2.4", true)).is_err());
+        assert!(verify(sums, &filename("v1.2.4", Component::Gui)).is_err());
         assert!(verify(sums, &name.replace(std::env::consts::ARCH, "other")).is_err());
     }
 }

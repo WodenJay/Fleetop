@@ -22,20 +22,20 @@ pub(super) fn prepare(
     installed: Vec<Installed>,
     packages: Vec<super::release::Verified>,
     tag: &str,
-) -> Result<(Vec<tempfile::TempDir>, Command)> {
+) -> Result<Option<(Vec<tempfile::TempDir>, Command)>> {
     use std::io::Seek;
-    ensure!(
-        !installed.is_empty() && installed.len() == packages.len(),
-        "Installation changed during download"
-    );
+    ensure!(!installed.is_empty(), "No installations remaining");
+    if !installed
+        .iter()
+        .map(|c| super::release::filename(tag, c.component))
+        .eq(packages.iter().map(|p| &p.name).cloned())
+    {
+        return Ok(None);
+    }
     let version = tag.strip_prefix('v').context("Invalid release tag")?;
     let mut dirs = Vec::new();
     let mut targets = Vec::new();
     for (client, mut package) in installed.into_iter().zip(packages) {
-        ensure!(
-            package.name == super::release::filename(tag, client.component == Component::Gui),
-            "Installation changed during download"
-        );
         ensure!(
             semver::Version::parse(&client.version)? <= semver::Version::parse(version)?,
             "Cannot downgrade Fleetop"
@@ -57,7 +57,7 @@ pub(super) fn prepare(
         });
         dirs.push(work);
     }
-    Ok((dirs, helper::command(&targets, version)?))
+    Ok(Some((dirs, helper::command(&targets, version)?)))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

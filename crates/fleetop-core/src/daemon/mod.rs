@@ -43,6 +43,13 @@ use std::{
 const ENTRY: &str = "--fleetop-resident";
 const LAUNCH_GENERATION: &str = "FLEETOP_LAUNCH_GENERATION";
 
+fn missing_desktop() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        "Fleetop desktop is not installed. Download and run the desktop app once.",
+    )
+}
+
 fn gui_executable() -> io::Result<PathBuf> {
     if (update::DISTRIBUTION || home().is_some())
         && let Some(gui) = Component::Gui.installed()?
@@ -50,10 +57,7 @@ fn gui_executable() -> io::Result<PathBuf> {
         return Ok(gui.path);
     }
     if update::DISTRIBUTION && home().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "Fleetop desktop is not installed. Install the desktop client to open a window.",
-        ));
+        return Err(missing_desktop());
     }
     let name = format!("fleetop-gui{}", env::consts::EXE_SUFFIX);
     Ok(env::current_exe()?.with_file_name(name))
@@ -63,25 +67,29 @@ fn gui_executable() -> io::Result<PathBuf> {
 fn launch_command(exe: PathBuf) -> io::Result<process::Command> {
     // A temporary AppImage mount goes away with the launching client.
     #[cfg(target_os = "linux")]
-    if let Some(image) = appimage(&exe)? {
-        let mut command = process::Command::new(image);
-        command.arg("--appimage-extract-and-run");
-        return Ok(command);
-    }
-    #[cfg(target_os = "linux")]
-    if Component::Gui
-        .installed()?
-        .is_some_and(|gui| gui.path == exe)
     {
-        let mut command = process::Command::new(exe);
-        command
-            .env_remove("APPDIR")
-            .env_remove("APPIMAGE")
-            .env_remove("ARGV0")
-            .arg("--appimage-extract-and-run");
-        return Ok(command);
+        if let Some(image) = appimage(&exe)? {
+            return Ok(appimage_command(&image));
+        }
+        if Component::Gui
+            .installed()?
+            .is_some_and(|gui| gui.path == exe)
+        {
+            return Ok(appimage_command(&exe));
+        }
     }
     Ok(process::Command::new(exe))
+}
+
+#[cfg(target_os = "linux")]
+fn appimage_command(path: &Path) -> process::Command {
+    let mut command = process::Command::new(path);
+    command
+        .env_remove("APPDIR")
+        .env_remove("APPIMAGE")
+        .env_remove("ARGV0")
+        .arg("--appimage-extract-and-run");
+    command
 }
 
 #[cfg(target_os = "linux")]
@@ -723,17 +731,22 @@ pub fn entry(component: Component) {
         let result = serve();
         process::exit(if result.is_ok() { 0 } else { 1 });
     }
-    let arg = env::args_os().nth(1);
-    let register = arg.as_deref().is_some_and(|s| s == "--register-install");
+    let register = env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--register-install");
     if register
         || (update::DISTRIBUTION
             && home().is_none()
-            && !matches!(
-                arg.as_deref().and_then(|s| s.to_str()),
-                Some("--version" | "-V" | "--help" | "-h")
-            ))
+            && !env::args_os().skip(1).any(|arg| {
+                matches!(
+                    arg.to_str(),
+                    Some("--version" | "-V" | "--help" | "-h" | "help")
+                )
+            }))
     {
-        if let Err(error) = component.register() {
+        // CLI installation is explicit. Ordinary queries, including update --check,
+        // must never start monitoring or stage an upgrade as a side effect.
+        if let Err(error) = component.register(register || component == Component::Gui) {
             eprintln!("Cannot register Fleetop: {error}");
             if register {
                 process::exit(1);

@@ -171,10 +171,7 @@ pub fn show() -> io::Result<()> {
 pub(super) fn launch(shortcut: bool) -> io::Result<()> {
     let exe = super::gui_executable()?;
     if !exe.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "Fleetop desktop is not installed. Install the desktop client to open a window.",
-        ));
+        return Err(super::missing_desktop());
     }
     #[cfg(unix)]
     let mut command = super::launch_command(exe)?;

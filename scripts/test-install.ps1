@@ -7,11 +7,12 @@ class TestEnvironment {
 }
 $root = Join-Path $env:TEMP ([guid]::NewGuid())
 $original = $env:LOCALAPPDATA, $env:Path
+$latest = 'v1.10.0'
 $asset = 'fleetop-cli-v1.10.0-windows-x86_64.zip'
 $base = 'https://github.com/WodenJay/Fleetop/releases/download/v1.10.0'
 function Invoke-RestMethod($Uri, $OutFile) {
     if ($Uri -ceq 'https://api.github.com/repos/WodenJay/Fleetop/releases/latest') {
-        return @{ tag_name = 'v1.10.0' }
+        return @{ tag_name = $latest }
     }
     if ($Uri -cne "$base/$asset" -and $Uri -cne "$base/SHA256SUMS") { throw "Unexpected URL $Uri" }
     Copy-Item (Join-Path $root ($Uri.Split('/')[-1])) $OutFile
@@ -70,6 +71,9 @@ class Stub {
         Set-Content "$bin/version" $version -Encoding Ascii
         $installer | Invoke-Expression
     }
+    $latest = 'v1.0.0'
+    Set-Content "$bin/version" '1.0.0' -Encoding Ascii
+    $installer | Invoke-Expression
     if ((Get-Content "$bin/calls") -ne 'xxxx' -or [TestEnvironment]::Path -ne "$bin;C:\existing") {
         throw 'Expected registration without reinstalling or duplicating PATH'
     }

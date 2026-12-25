@@ -180,7 +180,7 @@ fn main() -> ExitCode {
     if command == "gui" {
         if options.help {
             println!(
-                "Open or activate the Fleetop desktop.\n\nUsage: fleetop gui [OPTIONS]\n\nOptions:\n  --json      Print results as JSON\n  -h, --help  Show this guide\n\nExamples:\n  fleetop gui"
+                "Open or activate the Fleetop desktop.\n\nUsage: fleetop gui [OPTIONS]\n\nRun the desktop app once after downloading or moving it.\n\nOptions:\n  --json      Print results as JSON\n  -h, --help  Show this guide\n\nExamples:\n  fleetop gui"
             );
         } else if let Err(error) = fleetop_core::daemon::open_gui() {
             return output::failure(

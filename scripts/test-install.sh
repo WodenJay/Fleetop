@@ -5,18 +5,19 @@ cd "$(dirname "$0")"
 HOME=$(mktemp -d)
 export HOME
 trap 'rm -rf "$HOME"' EXIT
-export SHELL=/bin/zsh PATH="$HOME:$PATH"
+export SHELL=/bin/zsh ZDOTDIR="$HOME" PATH="$HOME:$PATH"
 case $(uname -s) in Darwin) os=macos ;; Linux) os=linux ;; esac
 case $(uname -m) in arm64|aarch64) arch=aarch64 ;; x86_64) arch=x86_64 ;; esac
-asset=fleetop-cli-v1.10.0-$os-$arch.tar.gz
+export tag=v1.10.0
+asset=fleetop-cli-$tag-$os-$arch.tar.gz
 cat > "$HOME/curl" <<'EOF'
 #!/bin/sh
 set -eu
 base=https://github.com/WodenJay/Fleetop/releases
 for url do :; done
 case $url in
-    "$base/latest") printf '%s/tag/v1.10.0' "$base" ;;
-    "$base/download/v1.10.0/"*) cat "$HOME/${url##*/}" ;;
+    "$base/latest") printf '%s/tag/%s' "$base" "$tag" ;;
+    "$base/download/$tag/"*) cat "$HOME/${url##*/}" ;;
     *) exit 1 ;;
 esac
 EOF
@@ -52,3 +53,7 @@ done
 [ "$(grep -c '.local/bin' "$HOME/.zshrc")" = 1 ]
 . "$HOME/.zshrc"
 [ "$(command -v fleetop)" = "$exe" ]
+tag=v1.0.0
+echo 1.0.0 > "$HOME/version"
+install_cli
+[ "$(cat "$exe.calls")" = xxxx ]

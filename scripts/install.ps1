@@ -69,6 +69,9 @@
         [Environment]::SetEnvironmentVariable('Path', "$bin;$userPath".TrimEnd(';'), 'User')
     }
     if (($env:Path -split ';') -notcontains $bin) { $env:Path = "$bin;$env:Path" }
-    Invoke-Fleetop '--register-install'
+    # The first standalone CLI release predates installation registration.
+    if ($tag -ne 'v1.0.0' -or $installed -gt [version]'1.0.0') {
+        Invoke-Fleetop '--register-install'
+    }
     Write-Host "Fleetop CLI installed at $exe"
 }

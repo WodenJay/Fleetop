@@ -65,7 +65,7 @@ impl Installed {
                 );
                 fs::remove_file(zip)?;
                 if path != work.join("Fleetop.app") {
-                    fs::rename(work.join("Fleetop.app"), path)?;
+                    fs::rename(work.join("Fleetop.app"), &path)?;
                 }
             }
         }
@@ -86,18 +86,18 @@ impl Installed {
     }
 
     pub(super) fn command(&self, path: &Path) -> Command {
+        #[cfg(target_os = "linux")]
+        let mut cmd = if self.component == Component::Gui {
+            daemon::appimage_command(path)
+        } else {
+            Command::new(path)
+        };
+        #[cfg(not(target_os = "linux"))]
         let mut cmd = Command::new(path);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        }
-        #[cfg(target_os = "linux")]
-        if self.component == Component::Gui {
-            cmd.env_remove("APPDIR")
-                .env_remove("APPIMAGE")
-                .env_remove("ARGV0")
-                .arg("--appimage-extract-and-run");
         }
         cmd.stdin(std::process::Stdio::null());
         cmd

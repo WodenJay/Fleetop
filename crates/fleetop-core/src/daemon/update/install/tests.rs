@@ -21,8 +21,8 @@ fn installed(bin: &Path, gui: bool) -> Installed {
 
 #[test]
 fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> {
-    for full in [false, true] {
-        let Some(path) = std::env::var_os(if full {
+    for desktop in [false, true] {
+        let Some(path) = std::env::var_os(if desktop {
             "FLEETOP_TEST_GUI"
         } else {
             "FLEETOP_TEST_CLI"
@@ -34,7 +34,7 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
         let target = home.join("test-install");
         fs::create_dir(&target)?;
         let bin = target.as_path();
-        let set = installed(bin, full);
+        let set = installed(bin, desktop);
         set.stage(fs::File::open(&path)?, bin)?;
         #[cfg(windows)]
         fs::OpenOptions::new()
@@ -77,7 +77,7 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             let work = tempfile::Builder::new()
                 .prefix(".fleetop-")
                 .tempdir_in(bin)?;
-            let verified = super::super::release::signed_fixture(Path::new(&path), full)?;
+            let verified = super::super::release::signed_fixture(Path::new(&path), set.component)?;
             set.stage(verified.file, work.path())?;
             set.check(work.path(), crate::VERSION)?;
             #[cfg(unix)]
@@ -96,7 +96,7 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             // On an interactive Windows station, reject a version-correct GUI
             // after resident readiness, not merely a mismatched resident.
             #[cfg(windows)]
-            let reject_gui = reject && full && daemon::tray::desktop_available();
+            let reject_gui = reject && desktop && daemon::tray::desktop_available();
             #[cfg(unix)]
             let reject_gui = false;
             #[cfg(windows)]
@@ -186,7 +186,7 @@ fn joint_update_relaunches_only_after_both_packages_are_ready() -> Result<()> {
         client.stage(fs::File::open(&archive)?, &bin)?;
         packages.push(super::super::release::signed_fixture(
             Path::new(&archive),
-            desktop,
+            client.component,
         )?);
         clients.push(client);
     }
@@ -200,7 +200,7 @@ fn joint_update_relaunches_only_after_both_packages_are_ready() -> Result<()> {
     );
     let connect = || daemon::Client::connect_isolated(home)?.context("resident not restored");
     wait(|| connect().is_ok())?;
-    let (work, mut command) = prepare(clients, packages, &format!("v{}", crate::VERSION))?;
+    let (work, mut command) = prepare(clients, packages, &format!("v{}", crate::VERSION))?.unwrap();
     let mut helper = Owned(
         command
             .env("FLEETOP_HOME", home)
@@ -243,9 +243,19 @@ fn version_only_gui_cannot_acknowledge_startup() -> Result<()> {
     version_stub(bin, "fleetop.exe")?;
     fs::copy(bin.join("fleetop.exe"), bin.join("fleetop-gui.exe"))?;
     installed(bin, false).verify(bin, crate::VERSION, true)?;
-    let full = installed(bin, true);
-    full.verify(bin, crate::VERSION, false)?;
-    assert!(full.verify(bin, crate::VERSION, true).is_err());
+    let gui = installed(bin, true);
+    gui.verify(bin, crate::VERSION, false)?;
+    assert!(gui.verify(bin, crate::VERSION, true).is_err());
+    Ok(())
+}
+
+#[test]
+fn adding_a_desktop_after_staging_requires_a_fresh_download() -> Result<()> {
+    let fleet = Fleet::new();
+    let cli = installed(fleet.0.path(), false);
+    let gui = installed(fleet.0.path(), true);
+    let package = super::super::release::fixture("v99.0.0", false, false, &|_, _| {})?;
+    assert!(prepare(vec![cli, gui], vec![package], "v99.0.0")?.is_none());
     Ok(())
 }
 

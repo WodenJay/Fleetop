@@ -60,7 +60,7 @@ impl Component {
         Ok(Some(installed))
     }
 
-    pub(super) fn register(self) -> io::Result<()> {
+    pub(super) fn register(self, align: bool) -> io::Result<()> {
         let path = env::current_exe()?;
         #[cfg(target_os = "linux")]
         let path = super::appimage(&path)?.unwrap_or(path);
@@ -71,9 +71,9 @@ impl Component {
         };
         if self.installed()?.as_ref() != Some(&current) {
             current.save()?;
-            if super::update::DISTRIBUTION && home().is_none() {
-                super::update::align_installation()?;
-            }
+        }
+        if align && super::update::DISTRIBUTION && home().is_none() {
+            super::update::align_installation()?;
         }
         Ok(())
     }

@@ -270,16 +270,27 @@ impl Updates {
                 state.status.version.clone().unwrap(),
             )
         };
-        release::record_attempt(&tag)?;
-        let (work, mut command) =
-            install::prepare(super::installation::Installed::all()?, package, &tag)?;
-        {
+        let prepared = install::prepare(super::installation::Installed::all()?, package, &tag)?;
+        let (work, mut command) = {
             let mut state = self.state.lock().unwrap();
-            if clients.load(Ordering::SeqCst) != 0 || state.handoff(false).is_none() {
+            if clients.load(Ordering::SeqCst) != 0
+                || state.handoff(false).is_none()
+                || state.status.version.as_ref() != Some(&tag)
+            {
                 return Ok(());
             }
+            let Some((work, command)) = prepared else {
+                // A client was added or removed after verification. Fetch the new
+                // set without consuming the rollback marker for this version.
+                state.staged = None;
+                state.downloading();
+                drop(state);
+                self.download(tag);
+                return Ok(());
+            };
             state.helper = Some(work[0].path().canonicalize()?);
-        }
+            (work, command)
+        };
         command.stderr(std::process::Stdio::null());
         #[cfg(windows)]
         let mut helper = crate::process::spawn(&mut command)?;
@@ -287,6 +298,7 @@ impl Updates {
         let mut helper = command.spawn()?;
         // The helper outlives this process on success. Otherwise we still own the staging directory.
         helper.wait()?;
+        drop(work);
         anyhow::ensure!(
             self.state.lock().unwrap().helper.take().is_none(),
             "Installer did not acquire the handoff"
@@ -305,8 +317,20 @@ impl Updates {
         if state.helper.as_deref() != Some(work) {
             return false;
         }
+        if busy || state.handoff(false).is_none() {
+            state.helper = None;
+            return false;
+        }
+        if !state
+            .status
+            .version
+            .as_deref()
+            .is_some_and(|tag| release::record_attempt(tag).is_ok())
+        {
+            return false;
+        }
         state.helper = None;
-        !busy && state.handoff(false).is_some()
+        true
     }
 
     fn scheduled(self: &Arc<Self>) {
@@ -330,6 +354,10 @@ impl Updates {
         let mut state = self.state.lock().unwrap();
         if state.status.busy() || state.helper.is_some() {
             state.pending_alignment = true;
+            return;
+        }
+        if state.staged.is_some() && state.status.version.as_ref() == Some(&tag) {
+            state.requested = true;
             return;
         }
         state.requested = true;

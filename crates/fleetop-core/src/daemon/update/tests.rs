@@ -167,6 +167,17 @@ fn adding_a_client_aligns_to_the_newer_version_even_in_manual_mode() {
 }
 
 #[test]
+fn reopening_a_client_keeps_an_already_verified_alignment() {
+    let source = Arc::new(Fixture::default());
+    let updates = Updates::new(source.clone(), UpdateMode::Manual);
+    updates.align("v1.10.0".into());
+    assert_eq!(finished(&updates).phase, Phase::Staged);
+    updates.align("v1.10.0".into());
+    assert_eq!(finished(&updates).phase, Phase::Staged);
+    assert_eq!(source.downloads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn manual_background_and_explicit_checks_only_report_availability() {
     let source = Arc::new(Fixture::default());
     let updates = Updates::new(source.clone(), UpdateMode::Manual);
