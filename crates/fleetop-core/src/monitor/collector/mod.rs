@@ -11,11 +11,15 @@ mod tpu_tests;
 use crate::model::{Snapshot, Vendor};
 
 pub(super) fn streaming_script() -> String {
-    let interval = super::SAMPLE_INTERVAL.as_secs();
+    let schedule = scheduled_script(super::SAMPLE_INTERVAL.as_secs());
+    let gate = include_str!("stream.sh");
+    format!("{schedule}\n{gate}")
+}
+
+fn scheduled_script(interval: u64) -> String {
     let round = script().replace('\'', r#"'\''"#);
     let schedule = include_str!("schedule.sh");
-    let gate = include_str!("stream.sh");
-    format!("interval={interval}\nround='{round}'\n{schedule}\n{gate}")
+    format!("interval={interval}\nround='{round}'\n{schedule}")
 }
 
 fn script() -> String {

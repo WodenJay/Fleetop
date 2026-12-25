@@ -1,5 +1,6 @@
 if command -v nvidia-smi >/dev/null; then
-        collect nvidia <<'NVIDIA'
+        export nvidia_xml=41 nvidia_split=42
+        collect nvidia "$nvidia_split" <<'NVIDIA'
 fields=index,name,utilization.gpu,memory.used,memory.total
 sensors=temperature.gpu,power.draw,power.limit,fan.speed,clocks.current.sm,clocks.current.memory
 
@@ -75,21 +76,21 @@ pids() {
     '
 }
 
-if [ "$fleetop_nvidia" != split ] &&
+if [ "$fleetop_format" != "$nvidia_split" ] &&
     csv=$(nvidia-smi --query-gpu="$fields,mig.mode.current,uuid,pci.bus_id,$sensors" --format=csv,noheader,nounits 2>&1) &&
     sections=$(combined); then
     printf '%s\n' "$sections" '@fleetop:process'
     # MIG instances need the XML hierarchy. Recheck the mode every round.
-    if [ "$fleetop_nvidia" != xml ] &&
+    if [ "$fleetop_format" != "$nvidia_xml" ] &&
         printf '%s\n' "$csv" | awk -F ', *' '$6 !~ /^(Disabled|N\/A|\[N\/A\]|\[Not Supported\])$/ { exit 1 }'; then
         if jobs=$(pids); then
             printf '%s\n' "$jobs"
             exit 0
         fi
-        [ "$fleetop_nvidia" != auto ] || echo 'nvidia-compat xml'
+        [ "$fleetop_format" != 0 ] || echo "fleetop-format $nvidia_xml"
     fi
 else
-    [ -z "$fleetop_nvidia" ] || echo 'nvidia-compat split'
+    [ -z "$fleetop_format" ] || echo "fleetop-format $nvidia_split"
     sections=
     inventory=$(nvidia-smi --query-gpu="$fields,mig.mode.current,uuid" --format=csv,noheader,nounits 2>&1)
     status=$?

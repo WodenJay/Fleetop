@@ -19,8 +19,8 @@ collect() {
         0) ;;
         124|137)
             # A stalled probe never gets to request its own fallback.
-            if [ "$1" = nvidia ] && [ -n "$fleetop_nvidia" ]; then
-                echo 'nvidia-compat split'
+            if [ -n "$2" ] && [ -n "$fleetop_format" ]; then
+                echo "fleetop-format $2"
             fi
             section=$(printf '%s\n' "$rows" | awk '/^@fleetop:(process|conditions)$/ { section=$0 } END { print section }')
             if [ -z "$section" ]; then printf '@fleetop:gpu-status %s\n' "$status"; return; fi

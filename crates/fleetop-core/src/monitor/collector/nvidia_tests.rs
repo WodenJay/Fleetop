@@ -45,6 +45,27 @@ fn graphics_jobs_follow_pci_addresses_across_reordered_reports() {
 }
 
 #[test]
+fn ambiguous_pids_switch_to_xml_until_reconnect() {
+    let (inventory, _) = COMBINED.split_once("'-q -d PIDS')").unwrap();
+    let tool = format!(
+        r#"{inventory}
+'-q -d PIDS') echo pids >> calls; echo unknown ;;
+'-q -x') echo xml >> calls; exit 1 ;;
+*) exit 2 ;;
+esac"#
+    );
+    let scheduler = scheduled_script(0);
+    let (start, end) = scheduler.split_once("while :; do").unwrap();
+    let session = format!(
+        r#"{start}for round_number in 1 2; do{end}
+sample
+sample
+[ "$(tr '\n' ' ' < calls)" = "pids xml xml pids xml xml " ] || exit 1"#
+    );
+    sample_tools(&session, &[("nvidia-smi", Some(&tool))], 1);
+}
+
+#[test]
 fn ambiguous_reports_require_xml_before_confirming_absence() {
     let fallback = COMBINED.replace(
         "*) exit 2 ;;",
