@@ -33,7 +33,8 @@ fn assemble(extra_sources: &str) -> String {
         "\n    ",
         include_str!("tpu.sh"),
     );
-    let sample = include_str!("sample.sh");
+    let sample =
+        include_str!("sample.sh").replace("# PROCESS_READER", include_str!("processes.py"));
     format!("sources() {{\n{SOURCES}\n{extra_sources}\n}}\n{sample}")
 }
 
@@ -51,7 +52,13 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
     };
 
     let dir = crate::support::Home::new();
-    for &(name, body) in tools {
+    let ps = r#"case "$*" in
+    -e*) echo "$JOB_PID lee" ;;
+    *user*) echo "$JOB_PID lee 25 60" ;;
+    *-q*) exit 1 ;;
+    *) echo "$JOB_PID 25 60" ;;
+esac"#;
+    for &(name, body) in [("ps", Some(ps))].iter().chain(tools) {
         if let Some(body) = body {
             let path = dir.path().join(name);
             fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -62,12 +69,15 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
     for name in [
         "awk", "cat", "grep", "od", "python3", "sh", "sleep", "timeout", "tr",
     ] {
-        symlink(format!("/usr/bin/{name}"), dir.path().join(name)).unwrap();
+        if !tools.iter().any(|(tool, _)| *tool == name) {
+            symlink(format!("/usr/bin/{name}"), dir.path().join(name)).unwrap();
+        }
     }
     // Keep the sampler's process details separate from the TPU descriptor scan.
     let metrics = dir.path().join("metrics");
     let job = metrics.join(JOB_PID.to_string());
     fs::create_dir_all(&job).unwrap();
+    fs::create_dir(metrics.join("42")).unwrap();
     fs::write(job.join("cmdline"), b"python\0train.py\0").unwrap();
     fs::write(
         job.join("stat"),
@@ -102,7 +112,6 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
                 r#"export FRAME=0
 getconf() {{ echo 8; }}
 users() {{ cat "$1"; }}
-ps() {{ case "$1" in -e) echo "$JOB_PID lee";; *) echo "$JOB_PID lee 25 60";; esac; }}
 while [ "$FRAME" -lt {count} ]; do
     FRAME=$((FRAME+1))
     {script}
@@ -124,6 +133,71 @@ done"#
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    const AMD_JOB: &str = r#"    collect amd <<'AMD'
+echo '0, MI250X, 42, -, 64000, -, die-a'
+echo '@fleetop:process'
+echo "job 0 $JOB_PID -"
+AMD
+"#;
+
+    #[test]
+    fn full_task_list_survives_multiline_names_and_long_job_arguments() {
+        let extra = format!(
+            r#"
+    printf '%s (a) b\nc) S ' 42 > metrics/42/stat
+    printf '0 %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 >> metrics/42/stat
+    echo 654 >> metrics/42/stat
+    printf '%04096d\000two words\000' 1 > "metrics/$JOB_PID/cmdline"
+{AMD_JOB}"#
+        );
+        let host = sample_tools(&assemble(&extra), &[], 1).pop().unwrap();
+        let tasks = host.cpu.processes.unwrap();
+        assert_eq!(tasks.len(), 2);
+        let other = tasks.iter().find(|p| p.pid == 42).unwrap();
+        assert_eq!(other.program, "a) b?c");
+        let jobs = host.processes.unwrap();
+        assert_eq!(jobs[0].start_ticks, Some(987));
+        assert_eq!(jobs[0].command_text().unwrap().len(), 4106);
+        assert_eq!(jobs[0].cpu_percent, Some(25.));
+        assert_eq!(jobs[0].runtime_secs, Some(60));
+    }
+
+    #[test]
+    fn pid_reuse_during_ps_cannot_attach_the_replacement_command() {
+        let ps = r#"
+            /bin/mv "metrics/$JOB_PID" metrics/original
+            /bin/mv metrics/42 "metrics/$JOB_PID"
+            echo "$JOB_PID 25 60"
+        "#;
+        let script = assemble(&format!(
+            r#"
+    cat "metrics/$JOB_PID/stat" > metrics/42/stat
+    printf 'replacement\000' > metrics/42/cmdline
+{AMD_JOB}"#
+        ));
+        let host = sample_tools(&script, &[("ps", Some(ps))], 1).pop().unwrap();
+        assert_eq!(
+            host.processes.unwrap()[0].command_text(),
+            Some("python train.py")
+        );
+    }
+
+    #[test]
+    fn unavailable_reader_falls_back_without_mixing_partial_identity() {
+        let script = assemble(AMD_JOB);
+        let broken =
+            "cat <&3 >/dev/null; echo '@fleetop:process'; echo \"ps $JOB_PID wrong 1 1\"; exit 1";
+        for python in [None, Some(broken), Some("sleep 5")] {
+            let host = sample_tools(&script, &[("python3", python)], 1)
+                .pop()
+                .unwrap();
+            let jobs = host.processes.unwrap();
+            assert_eq!(jobs[0].user.as_deref(), Some("lee"));
+            assert_eq!(jobs[0].command_text(), Some("python train.py"));
+            assert_eq!(host.cpu.processes.unwrap()[0].program, "python");
+        }
+    }
 
     #[test]
     fn linux_collector_joins_fixture_process_and_host_metrics_in_one_frame() {
@@ -147,21 +221,16 @@ mod tests {
         if [ "$FRAME" = 2 ]; then exit 1; fi ;;
     *) exit 2 ;;
 esac"#;
-        let script = assemble(
-            r#"
-    collect amd <<'AMD'
-echo '0, MI250X, 42, -, 64000, -, die-a'
-echo '@fleetop:process'
-echo "job 0 $JOB_PID -"
-AMD
+        let script = assemble(&format!(
+            r#"{AMD_JOB}
     collect ascend <<'ASCEND'
 echo '0:0, 910B, 0, -, -'
 if [ "$FRAME" = 1 ]; then sleep 10; fi
 echo '@fleetop:process'
 echo 'gpu 0:0'
 ASCEND
-"#,
-        );
+"#
+        ));
         let mut frames = sample_tools(&script, &[("nvidia-smi", Some(nvidia))], 2).into_iter();
         let mut host = Snapshot::default();
         host.observe(frames.next().unwrap());
@@ -183,7 +252,7 @@ ASCEND
         assert_eq!(jobs[0].devices.len(), 2);
         assert_eq!(jobs[0].devices[0].mib, Some(500));
         assert_eq!(jobs[0].memory_mib(), None);
-        assert_eq!(jobs[0].user.as_deref(), Some("lee"));
+        assert_eq!(jobs[0].user.as_deref(), Some(cpu.user.as_str()));
         assert_eq!(jobs[0].start_ticks, Some(987));
         assert_eq!(jobs[0].command_text(), Some("python train.py"));
         host.observe(frames.next().unwrap());

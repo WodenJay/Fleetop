@@ -1,0 +1,117 @@
+import os
+import pwd
+import subprocess
+import sys
+
+# UID assignments and login names can change between rounds.
+users = {}
+printable = bytes(c if 32 <= c <= 126 else 63 for c in range(256))
+out = sys.stdout.buffer
+details = bytearray()
+
+
+def login(uid):
+    if uid not in users:
+        try:
+            name = pwd.getpwuid(uid).pw_name
+        except (KeyError, OSError):
+            name = str(uid)
+        if not name or not all('!' <= c <= '~' for c in name):
+            name = str(uid)
+        users[uid] = name.encode()
+    return users[uid]
+
+
+def lifetimes(pids):
+    # Preserve procps rounding and lifetime semantics, separate from the
+    # interval counters below. Older ps versions lack quick selection.
+    for option in ('-q', '-p'):
+        result = subprocess.run(['ps', '-ww', option, b','.join(pids), '-o', 'pid=,pcpu=,etimes='],
+                                stdout=subprocess.PIPE)
+        if result.returncode == 0 or result.stdout:
+            break
+    times = {}
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[0].isdigit():
+            times[fields[0]] = fields[1:]
+    return times
+
+
+def read(directory, name):
+    with os.fdopen(os.open(name, os.O_RDONLY, dir_fd=directory), 'rb') as stream:
+        return stream.read()
+
+
+def sample(pid, directory, lifetime=None):
+    # The directory keeps its effective owner even for non-dumpable tasks.
+    uid = os.fstat(directory).st_uid
+    comm, _, tail = read(directory, 'stat').rpartition(b') ')
+    fields = tail.split()
+    if not comm.startswith(pid + b' (') or len(fields) < 20:
+        return
+    start, user, system = fields[19], fields[11], fields[12]
+    if not (start.isdigit() and user.isdigit() and system.isdigit()):
+        return
+    owner = login(uid)
+    if lifetime is not None:
+        try:
+            argv = read(directory, 'cmdline')
+        except OSError:
+            argv = b''
+        if os.fstat(directory).st_uid != uid:
+            return
+        cpu, elapsed = lifetime
+        details.extend(b' '.join((b'ps', pid, owner, cpu, elapsed)) + b'\n')
+        details.extend(b'args ' + pid + b' ' + start + b' ' + argv.hex().encode() + b'\n')
+
+    # A vendor can also report a thread ID. Only top-level processes
+    # contribute CPU counters; their ticks already include the threads.
+    if pid not in tasks:
+        return
+    name = comm[len(pid) + 2:].translate(printable)
+    out.write(b' '.join((b'task', pid, owner, start, user, system, name)) + b'\n')
+
+
+def open_pid(pid):
+    return os.open(b'/proc/' + pid, os.O_DIRECTORY | os.O_PATH)
+
+
+# Pin job directories across ps. If a PID is recycled, relative reads on
+# the old descriptor fail rather than attaching a new command to the job.
+tasks = dict.fromkeys(pid for pid in os.listdir(b'/proc/') if pid.isdigit())
+jobs = os.fdopen(3, 'rb').read().split()
+for offset in range(0, len(jobs), 64):
+    batch = {}
+    try:
+        for pid in jobs[offset:offset + 64]:
+            try:
+                batch[pid] = open_pid(pid)
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                continue
+        if batch:
+            times = lifetimes(batch)
+            for pid, directory in batch.items():
+                try:
+                    sample(pid, directory, times.get(pid, (b'-', b'-')))
+                except OSError:
+                    continue
+    finally:
+        for directory in batch.values():
+            os.close(directory)
+
+for pid in jobs:
+    tasks.pop(pid, None)
+for pid in tasks:
+    try:
+        directory = open_pid(pid)
+        try:
+            sample(pid, directory)
+        finally:
+            os.close(directory)
+    except OSError:
+        continue
+
+if details:
+    out.write(b'@fleetop:process\n')
+    out.write(details)
