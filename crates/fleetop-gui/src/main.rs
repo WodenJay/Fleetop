@@ -181,6 +181,18 @@ fn main() {
     let relaunches = instance::listen(&dir)
         .inspect_err(|err| eprintln!("Cannot listen for relaunches: {err}"))
         .ok();
+    let path = UI_SMOKE
+        .get()
+        .map(|dir| dir.join("Fleetop/layout.json"))
+        .or_else(fleetop_core::settings::path);
+    let layout = settings::Layout::open(path);
+    let background = resume.background || shortcut;
+    let session = if background || layout.error.is_some() {
+        None
+    } else {
+        ui::session::Session::load(layout.pending_note.is_some())
+    };
+    let dashboard = app::Opening::start(layout);
     let application = gpui_kit::application();
     #[cfg(windows)]
     if shortcut {
@@ -203,27 +215,17 @@ fn main() {
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let background = resume.background || shortcut;
             cx.set_quit_mode(if background {
                 gpui_kit::QuitMode::Explicit
             } else {
                 gpui_kit::QuitMode::LastWindowClosed
             });
-            let path = UI_SMOKE
-                .get()
-                .map(|dir| dir.join("Fleetop/layout.json"))
-                .or_else(fleetop_core::settings::path);
-            let layout = settings::Layout::open(path);
-            let session = if background || layout.error.is_some() {
-                None
-            } else {
-                ui::session::Session::load(layout.pending_note.is_some())
-            };
             let restoring = session.is_some();
-            let options = app::window::options(&layout, session.as_ref().map(|s| s.placement), cx);
+            let options =
+                app::window::options(&dashboard.layout, session.as_ref().map(|s| s.placement), cx);
             let build = move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
                 cx.new(|cx| {
-                    app::Fleetop::new(layout, resume, session.unwrap_or_default(), window, cx)
+                    app::Fleetop::new(dashboard, resume, session.unwrap_or_default(), window, cx)
                 })
             };
             let opening = if background {

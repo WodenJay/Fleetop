@@ -47,8 +47,17 @@ impl Sessions {
     }
 }
 
-impl Fleetop {
-    pub(super) fn subscribe(attached: bool, cx: &mut Context<Self>) {
+#[derive(Default)]
+pub(crate) struct Opening {
+    pub layout: Layout,
+    pub(super) attached: bool,
+    pub(super) frames:
+        Option<async_channel::Receiver<std::io::Result<fleetop_core::daemon::Dashboard>>>,
+}
+
+impl Opening {
+    pub fn start(mut layout: Layout) -> Self {
+        let attached = layout.attach();
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let run = || -> std::io::Result<()> {
@@ -83,6 +92,19 @@ impl Fleetop {
                 let _ = tx.send_blocking(Err(error));
             }
         });
+        Self {
+            layout,
+            attached,
+            frames: Some(rx),
+        }
+    }
+}
+
+impl Fleetop {
+    pub(super) fn subscribe(
+        rx: async_channel::Receiver<std::io::Result<fleetop_core::daemon::Dashboard>>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             while let Ok(result) = rx.recv().await {
                 if this

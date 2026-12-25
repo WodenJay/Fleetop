@@ -4,7 +4,21 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
 };
 
-use super::{Client, Connection};
+use super::{
+    Client, Connection,
+    live::{Live, Viewer},
+};
+use std::sync::{Arc, OnceLock, Weak};
+
+static MONITOR: OnceLock<Weak<Live>> = OnceLock::new();
+
+pub(super) fn monitor(live: &Arc<Live>) {
+    let _ = MONITOR.set(Arc::downgrade(live));
+}
+
+pub(super) fn opening() -> Option<Viewer> {
+    Some(MONITOR.get()?.upgrade()?.viewing())
+}
 
 fn create() -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let image = image::load_from_memory(crate::ICON_72_PNG)?.into_rgba8();
@@ -167,10 +181,10 @@ pub(super) fn desktop_available() -> bool {
 }
 
 pub fn show() -> io::Result<()> {
-    launch(false)
+    launch(false, opening())
 }
 
-pub(super) fn launch(shortcut: bool) -> io::Result<()> {
+pub(super) fn launch(shortcut: bool, opening: Option<Viewer>) -> io::Result<()> {
     let exe = super::gui_executable()?;
     if !exe.is_file() {
         return Err(super::missing_desktop());
@@ -218,6 +232,8 @@ pub(super) fn launch(shortcut: bool) -> io::Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     thread::spawn(move || {
+        // Cover startup, including a cold Peek cancelled before subscription.
+        let _opening = opening;
         let _ = child.wait();
     });
     Ok(())

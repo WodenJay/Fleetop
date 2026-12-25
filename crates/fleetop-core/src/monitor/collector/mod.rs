@@ -10,7 +10,13 @@ mod tpu_tests;
 #[cfg(all(test, target_os = "linux"))]
 use crate::model::{Snapshot, Vendor};
 
-pub(super) fn script() -> String {
+pub(super) fn streaming_script() -> String {
+    let sample = script();
+    let gate = include_str!("stream.sh");
+    format!("sample() {{\n{sample}\n}}\n{gate}")
+}
+
+fn script() -> String {
     assemble("")
 }
 

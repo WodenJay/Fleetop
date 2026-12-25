@@ -37,6 +37,48 @@ fn stale_or_disconnected_samples_cannot_prove_availability() {
 }
 
 #[test]
+fn resume_publishes_only_the_latest_sample_with_adjacent_rates_and_trends() {
+    let frames = b"@fleetop:trend 90000000000 22000
+@fleetop:gpu
+0,T4,10,100,1000
+@fleetop:gpu-status 0
+@fleetop:system
+cpu 0 0 0 0 0 0 0 0
+@fleetop:end
+@fleetop:trend 90000000000 12000
+@fleetop:gpu
+0,T4,20,200,1000
+@fleetop:gpu-status 0
+@fleetop:system
+cpu 10 0 0 90 0 0 0 0
+cpu0 20 0 0 80 0 0 0 0
+clock 100 10
+task 42 - 1 200 0 -
+@fleetop:end
+@fleetop:deferred 90000000000 2000
+@fleetop:gpu
+0,T4,30,400,1000
+@fleetop:gpu-status 0
+@fleetop:system
+cpu 60 0 0 140 0 0 0 0
+cpu0 90 0 0 110 0 0 0 0
+clock 100 20
+task 42 lee 1 450 0 train
+@fleetop:end\n";
+    let (tx, rx) = async_channel::unbounded();
+    futures_lite::future::block_on(monitor::stream("lab", "lee", &frames[..], tx)).unwrap();
+    let host = rx.try_recv().unwrap();
+    assert!(rx.try_recv().is_err());
+    assert_eq!(host.last_seen.unwrap().unix_timestamp(), 88);
+    assert_eq!(host.cpu_percent, Some(50));
+    assert_eq!(host.cpu.logical[0].percent, Some(70));
+    assert_eq!(host.cpu.processes.unwrap()[0].percent, Some(25.));
+    assert_eq!(host.cpu_history[1].value, Some(10.));
+    assert_eq!(host.gpus[0].utilization_history[0].at.unix_timestamp(), 68);
+    assert_eq!(host.gpus[0].memory_history[1].value, Some(20.));
+}
+
+#[test]
 fn trends_keep_real_gaps_and_follow_physical_devices_for_sixty_seconds() {
     use fleetop_core::model::{DeviceId, Gpu, Memory};
     let mut host = Snapshot::default();

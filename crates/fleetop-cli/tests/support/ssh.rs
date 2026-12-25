@@ -22,8 +22,10 @@ fn main() {
     }
     println!("@fleetop:plain");
     io::stdout().flush().unwrap();
+    let mut length = String::new();
+    io::stdin().read_line(&mut length).unwrap();
     let mut script = String::new();
-    io::stdin().read_to_string(&mut script).unwrap();
+    io::stdin().take(length.trim().parse().unwrap()).read_to_string(&mut script).unwrap();
     assert!(script.contains("@fleetop:end"));
     let active = fs::File::create(root.join(format!("{alias}.active"))).unwrap();
     active.lock_shared().unwrap();
@@ -36,10 +38,39 @@ fn main() {
     let smoke = env::var_os("FLEETOP_UI_SMOKE").is_some();
     if alias == "offline" || (smoke && !root.join(format!("{alias}.sample")).exists()) { eprintln!("Connection refused"); return; }
     let stream = env::var_os("FLEETOP_TEST_STREAM").is_some();
+    let (control, commands) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        loop {
+            let mut line = String::new();
+            if io::stdin().read_line(&mut line).unwrap() == 0 { break; }
+            if control.send(line.trim().to_owned()).is_err() { break; }
+        }
+    });
+    let paused = root.join(format!("{alias}.stream-paused"));
+    let mut sending = false;
+    let mut cached = None;
+    let emit = |(frame, marker): (String, Option<PathBuf>)| {
+        println!("{}", frame);
+        io::stdout().flush().unwrap();
+        if let Some(path) = marker { fs::write(path, "").unwrap(); }
+    };
     let mut tick = 0;
     let mut last = String::new();
     while root.join(".ssh").exists() {
-        thread::sleep(Duration::from_millis(40));
+        if let Ok(command) = commands.recv_timeout(Duration::from_millis(40)) {
+            sending = command.starts_with('+');
+            if sending {
+                let _ = fs::remove_file(&paused);
+                if let Some((at, frame)) = cached.take() {
+                    println!("@fleetop:deferred {} {}", &command[1..], std::time::Instant::now().duration_since(at).as_millis());
+                    emit(frame);
+                }
+                println!("@fleetop:ready {}", &command[1..]);
+                io::stdout().flush().unwrap();
+            } else {
+                fs::write(&paused, "").unwrap();
+            }
+        }
         let path = root.join(format!("{alias}.sample"));
         let value = fs::read_to_string(&path).unwrap_or_default();
         if value.is_empty() || (last == value && !smoke && !stream) { continue; }
@@ -51,16 +82,16 @@ fn main() {
             return;
         }
         if let Some(reason) = last.strip_prefix("failure:") { eprintln!("secret: {}", reason); return; }
-        if last.starts_with("@fleetop:") {
-            println!("{}", last);
-            io::stdout().flush().unwrap();
-            if smoke { thread::sleep(Duration::from_secs(1)); }
-            continue;
-        }
-        let Ok(mib) = last.parse::<u64>() else { continue; };
-        tick += 1;
-        println!("@fleetop:gpu\n0,H100,0,0,81920\n1,H100,90,100,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\ngpu 1\njob 1 1 100\nps 1 lee 0 30\n@fleetop:system\ncpu {0} 0 0 {0} 0 0 0 0\nMemTotal: {1}\nMemAvailable: 1024\n@fleetop:end", tick, mib * 1024);
-        io::stdout().flush().unwrap();
-        fs::write(root.join(format!("{alias}-{mib}")), "").unwrap();
+        let sample = if last.starts_with("@fleetop:") {
+            (last.clone(), None)
+        } else {
+            let Ok(mib) = last.parse::<u64>() else { continue; };
+            tick += 1;
+            let frame = format!("@fleetop:gpu\n0,H100,0,0,81920\n1,H100,90,100,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\ngpu 1\njob 1 1 100\nps 1 lee 0 30\n@fleetop:system\ncpu {0} 0 0 {0} 0 0 0 0\nMemTotal: {1}\nMemAvailable: 1024\n@fleetop:end", tick, mib * 1024);
+            fs::write(root.join(format!("{alias}-{mib}")), "").unwrap();
+            (frame, Some(root.join(format!("{alias}-{mib}.sent"))))
+        };
+        if sending { emit(sample); } else { cached = Some((std::time::Instant::now(), sample)); }
+        if smoke { thread::sleep(Duration::from_secs(1)); }
     }
 }

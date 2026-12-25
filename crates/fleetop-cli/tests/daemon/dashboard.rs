@@ -90,6 +90,31 @@ fn layout_writes_preserve_alerts_but_hiding_cancels_them_even_offline() {
 }
 
 #[test]
+fn disabling_lazy_stream_keeps_the_existing_session_streaming() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    fleet.json(&["status"], 0);
+    let change = |enabled| {
+        let mut client = fleet.client();
+        let mut frame = client.dashboard().next_frame().unwrap();
+        frame.settings.lazy_stream = enabled;
+        client
+            .commit(frame.settings_revision, frame.settings)
+            .unwrap();
+    };
+    change(false);
+    fleet.sample("train", 2048);
+    fleet.wait_for("train-2048.sent");
+    change(true);
+    fleet.wait_for("train.stream-paused");
+    fleet.sample("train", 4096);
+    fleet.wait_for("train-4096");
+    assert!(!fleet.0.path().join("train-4096.sent").exists());
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
 fn dashboard_reopens_on_the_same_live_readings_and_trends() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");

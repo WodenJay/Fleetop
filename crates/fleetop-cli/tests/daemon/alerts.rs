@@ -281,6 +281,40 @@ fn joint_alert_requires_consecutive_evidence_on_one_server_and_delivers_once() {
 }
 
 #[test]
+fn background_streams_only_armed_targets_and_skips_cached_evidence() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train other", "{}");
+    fleet.sample("train", 1000);
+    fleet.sample("other", 1000);
+    fleet.json(&["status"], 0);
+    fleet.wait_for("train.stream-paused");
+    fleet.sample("train", 1001);
+    fleet.wait_for("train-1001");
+    fleet.json(&["alert", "add", "train"], 0);
+    fleet.wait_for("train-1001.sent");
+    fleet.wait_for("other.stream-paused");
+    fleet.sample("other", 1002);
+    fleet.wait_for("other-1002");
+    assert!(!fleet.0.path().join("other-1002.sent").exists());
+    fleet.sample("train", 1002);
+    fleet.wait_for("train-1002.sent");
+    {
+        let mut client = fleet.client();
+        let mut feed = client.dashboard();
+        let mut frame = feed.next_frame().unwrap();
+        if frame.hosts[0].ram.total_mib != Some(1002) {
+            frame = feed.next_frame().unwrap();
+        }
+        assert_eq!(frame.hosts[0].ram.total_mib, Some(1002));
+        assert!(frame.alerts[0].triggered.is_none());
+    }
+    fleet.sample("train", 1003);
+    fleet.wait_for("notifications");
+    fleet.wait_for("train.stream-paused");
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
 fn alert_survives_restart_and_fires_once_without_clients() {
     let fleet = Fleet::new();
     fleet.configure("Host train", r#"{"alert_sound":"glass"}"#);

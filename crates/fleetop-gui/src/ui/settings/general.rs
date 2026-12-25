@@ -35,6 +35,20 @@ pub(super) fn page(
             });
         },
     );
+    let shown = view.clone();
+    let switch = view.clone();
+    let lazy_stream = SettingField::switch(
+        move |cx| {
+            shown
+                .upgrade()
+                .is_some_and(|app| app.read(cx).layout.shared.lazy_stream)
+        },
+        move |on, cx| {
+            let _ = switch.update(cx, |app, cx| {
+                app.edit_preferences(|layout| layout.shared.lazy_stream = on, cx)
+            });
+        },
+    );
     SettingPage::new("General")
         .icon(IconName::SlidersHorizontal)
         .resettable(false)
@@ -43,6 +57,10 @@ pub(super) fn page(
                 .item(
                     SettingItem::new("Start automatically", autostart)
                         .description("Start monitoring in the background when you sign in."),
+                )
+                .item(
+                    SettingItem::new("Lazy stream", lazy_stream)
+                        .description("Save bandwidth when the desktop app and CLI are closed. Monitoring and alerts stay active."),
                 )
                 .item(
                     SettingItem::new(

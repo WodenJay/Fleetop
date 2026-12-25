@@ -351,6 +351,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
     shortcut::configure(&document.preferences);
     let executor = async_executor::LocalExecutor::new();
     let live = live::Live::start(sources, file, document);
+    tray::monitor(&live);
     let (changes, pending) = async_channel::unbounded();
     let resident = live.clone();
     let updates = live.updates();
@@ -371,6 +372,7 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
             let (updates, live, stop) = (updates.clone(), live.clone(), stop.clone());
             let changes = changes.clone();
             thread::spawn(move || {
+                let _viewer = live.viewing();
                 let session = session::Session::new(changes, activity);
                 let _ = session.run(BufReader::new(stream), &live, &updates, &stop);
             });

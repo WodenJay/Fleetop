@@ -13,8 +13,9 @@ pub(super) const COMMAND: &str = concat!(
     "sh -c 'unset GZIP XZ_OPT XZ_DEFAULTS; ",
     "compress() { xz -T1 -1 --flush-timeout=60 -c; }; ",
     "if { gzip -c </dev/null | gzip -dc && compress </dev/null; } >/dev/null 2>&1; ",
-    r#"then printf "\n@fleetop:xz\n"; gzip -dc | sh -s | compress; "#,
-    r#"else printf "\n@fleetop:plain\n"; exec sh -s; fi'"#,
+    // Read exactly the upload, leaving stdin attached for stream control.
+    r#"then printf "\n@fleetop:xz\n"; read -r n && script=$(head -c "$n" | gzip -dc) && sh -c "$script" | compress; "#,
+    r#"else printf "\n@fleetop:plain\n"; read -r n && script=$(head -c "$n") && exec sh -c "$script"; fi'"#,
 );
 
 pub(super) type Output = Box<dyn AsyncRead + Unpin + Send>;
@@ -43,16 +44,26 @@ pub(super) async fn start(
         }
     };
     let script = script.replace("\r\n", "\n");
+    let mut gzip = Vec::new();
+    let upload = if compressed {
+        GzipEncoder::with_quality(script.as_bytes(), Level::Best)
+            .read_to_end(&mut gzip)
+            .await?;
+        gzip.as_slice()
+    } else {
+        script.as_bytes()
+    };
+    input
+        .write_all(format!("{}\n", upload.len()).as_bytes())
+        .await?;
+    input.write_all(upload).await?;
+    input.flush().await?;
     let stream: Output = if compressed {
-        let upload = GzipEncoder::with_quality(script.as_bytes(), Level::Best);
-        futures_lite::io::copy(upload, &mut input).await?;
         // Preset 1 needs a 1 MiB dictionary plus decoder state.
         Box::new(XzDecoder::with_mem_limit(output, 2 * 1024 * 1024))
     } else {
-        input.write_all(script.as_bytes()).await?;
         Box::new(output)
     };
-    input.close().await?;
     Ok(stream)
 }
 
@@ -72,12 +83,18 @@ mod tests {
                 let mut upload = Vec::new();
                 let mut stream = start(&mut upload, output, "sample\r\n").await?;
                 let mut script = String::new();
-                GzipDecoder::new(upload.as_slice())
-                    .read_to_string(&mut script)
-                    .await?;
+                let end = upload.iter().position(|b| *b == b'\n').unwrap();
+                let (length, data) = (&upload[..end], &upload[end + 1..]);
+                assert_eq!(length, data.len().to_string().as_bytes());
+                GzipDecoder::new(data).read_to_string(&mut script).await?;
                 assert_eq!(script, "sample\n");
 
                 let mut encoder = XzEncoder::with_quality(server, Level::Precise(1));
+                encoder.write_all(b"@fleetop:ready 1\n").await?;
+                encoder.flush().await?;
+                let mut ready = [0; 17];
+                stream.read_exact(&mut ready).await?;
+                assert_eq!(&ready, b"@fleetop:ready 1\n");
                 for tick in 1..=2 {
                     let frame = format!("task 42 lee {session} {tick} 20 training\n").repeat(4096);
                     encoder.write_all(frame.as_bytes()).await?;
@@ -120,6 +137,56 @@ mod tests {
         assert!(!crate::monitor::failure(&error).1);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wake_mid_round_flushes_only_the_last_complete_sample_once() {
+        use std::process::Stdio;
+        let script = concat!(
+            r#"sample() {
+    for name in old latest; do
+        printf '@fleetop:gpu\n@fleetop:system\nmodel %s\n@fleetop:end\n' "$name"
+    done
+    printf '@fleetop:gpu\n@fleetop:system\nmodel part'
+    echo collected >&2
+}
+"#,
+            include_str!("../monitor/collector/stream.sh"),
+        );
+        for command in [COMMAND.to_owned(), COMMAND.replace("if {", "if false && {")] {
+            block_on(crate::transport::connecting(async {
+                let mut child = async_process::Command::new("/bin/sh")
+                    .args(["-c", &command])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()?;
+                let mut input = child.stdin.take().unwrap();
+                let output = start(&mut input, child.stdout.take().unwrap(), script).await?;
+                input.write_all(b"-\n").await?;
+                let mut signal = String::new();
+                BufReader::new(child.stderr.take().unwrap())
+                    .read_line(&mut signal)
+                    .await?;
+                assert_eq!(signal, "collected\n");
+                input.write_all(b"+1798217398765432100\n-\n+2\n").await?;
+                let mut frames = String::new();
+                let mut reader = BufReader::new(output);
+                while !frames.ends_with("@fleetop:ready 2\n") {
+                    assert_ne!(reader.read_line(&mut frames).await?, 0);
+                }
+                assert!(frames.contains("@fleetop:trend 1798217398765432100 "));
+                assert!(frames.contains("@fleetop:deferred 1798217398765432100 "));
+                assert_eq!(frames.matches("model ").count(), 1);
+                assert!(frames.contains("model latest\n"));
+                drop(input);
+                assert!(child.status().await?.success());
+                Ok(())
+            }))
+            .unwrap();
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn missing_tools_or_unsupported_xz_options_run_the_plain_script_once() {
@@ -127,10 +194,11 @@ mod tests {
 
         let dir = crate::support::Home::new();
         symlink("/bin/sh", dir.path().join("sh")).unwrap();
+        symlink("/usr/bin/head", dir.path().join("head")).unwrap();
         let run = || {
             let output = crate::support::command("/bin/sh")
                 .env("PATH", dir.path())
-                .args(["-c", &format!("{COMMAND} <<EOF\necho sample\nEOF")])
+                .args(["-c", &format!("{COMMAND} <<EOF\n12\necho sample\nEOF")])
                 .output()
                 .unwrap();
             assert!(output.status.success());
@@ -151,7 +219,8 @@ mod tests {
             let mut stream = start(&mut upload, &response[..], "sample\r\n")
                 .await
                 .unwrap();
-            assert_eq!(upload, b"sample\n");
+            upload.extend_from_slice(b"+1\n");
+            assert_eq!(upload, b"7\nsample\n+1\n");
             let mut frame = String::new();
             stream.read_to_string(&mut frame).await.unwrap();
             assert_eq!(frame, "@fleetop:gpu\n@fleetop:end\n");

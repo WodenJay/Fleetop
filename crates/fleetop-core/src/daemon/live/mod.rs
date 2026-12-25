@@ -1,3 +1,5 @@
+mod demand;
+pub(super) use demand::Viewer;
 mod destination;
 
 use super::{
@@ -107,6 +109,8 @@ struct Readings {
     settings_revision: u64,
     leases: HashMap<std::thread::ThreadId, Vec<String>>,
     hosts: Vec<Snapshot>,
+    clients: usize,
+    streams: HashMap<String, demand::Stream>,
     retries: HashMap<String, Retry>,
     revision: u64,
 }
@@ -133,6 +137,8 @@ impl Live {
             leases: HashMap::new(),
             retries: HashMap::new(),
             hosts: Vec::new(),
+            clients: 0,
+            streams: HashMap::new(),
             revision: 0,
         };
         readings.reconcile();
@@ -500,10 +506,20 @@ impl Live {
                         self.changed.notify_all();
                     }
                 }
-                monitor::run(alias.clone(), config, send).await
+                monitor::run(alias.clone(), config, send, || {
+                    self.readings.lock().unwrap().open_stream(&alias)
+                })
+                .await
             };
             let (result, _) = futures_lite::future::zip(connect, async {
-                while let Ok(mut sample) = recv.recv().await {
+                while let Ok(event) = recv.recv().await {
+                    let mut sample = match event {
+                        monitor::Update::Ready(ticket) => {
+                            self.ready(&alias, ticket);
+                            continue;
+                        }
+                        monitor::Update::Sample(sample) => *sample,
+                    };
                     // Hold evidence until ssh -G confirms the destination. A
                     // changed destination cancels this task and its held sample.
                     loop {
@@ -511,12 +527,12 @@ impl Live {
                         let Some(resume) = pending else { break };
                         let _ = resume.recv().await;
                     }
-                    self.update(&alias, |host, settings| {
+                    self.update(&alias, !sample.deferred, |host, settings| {
                         if let Some(rules) = settings.ignored.get(&alias) {
-                            sample.apply_rules(rules);
+                            sample.latest.apply_rules(rules);
                         }
-                        sample.destination = host.destination;
-                        host.observe(sample);
+                        sample.latest.destination = host.destination;
+                        sample.apply(host);
                     });
                     if let Some(reply) = attempt.take() {
                         let _ = reply.send(Ok(()));
@@ -532,7 +548,7 @@ impl Live {
                 .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
                 .and_then(|ms| ms.parse::<u32>().ok())
                 .map(|ms| Duration::from_millis(ms.into()));
-            self.update(&alias, |host, _| {
+            self.update(&alias, true, |host, _| {
                 host.connection_failed_at(message.into(), transient, Instant::now(), delay);
             });
             if let Some(reply) = attempt.take() {
@@ -541,7 +557,7 @@ impl Live {
         }
     }
 
-    fn update(&self, alias: &str, change: impl FnOnce(&mut Snapshot, &Settings)) {
+    fn update(&self, alias: &str, evidence: bool, change: impl FnOnce(&mut Snapshot, &Settings)) {
         let mut readings = self.readings.lock().unwrap();
         let Readings {
             hosts,
@@ -560,7 +576,8 @@ impl Live {
         }
         let mut completed = Vec::new();
         for (index, alert) in document.alerts.iter().enumerate() {
-            if !destinations.checking(alias)
+            if evidence
+                && !destinations.checking(alias)
                 && alert.watches(alias, &document.settings.organization)
             {
                 let key = (alert.id.clone(), alias.to_owned());
@@ -634,11 +651,14 @@ impl Live {
             monitored: hosts.len(),
             connected: hosts
                 .iter()
-                .filter(|h| h.last_seen.is_some() && h.failure.is_none())
+                .filter(|h| readings.connected(&h.alias))
                 .count(),
             reconnecting: hosts
                 .iter()
-                .filter(|h| h.failure.as_ref().is_some_and(|f| f.retry_at.is_some()))
+                .filter(|h| {
+                    !readings.connected(&h.alias)
+                        && h.failure.as_ref().is_some_and(|f| f.retry_at.is_some())
+                })
                 .count(),
         }
     }
@@ -693,7 +713,7 @@ impl Live {
                     let now = OffsetDateTime::now_utc();
                     r.selected(scope, options).any(|h| match &h.failure {
                         Some(f) => !f.can_retry_now(),
-                        None => !eligible(h, now, scope.requested),
+                        None => r.waking(&h.alias) || !eligible(h, now, scope.requested),
                     })
                 })
                 .unwrap();
@@ -725,6 +745,7 @@ impl Readings {
                 && next.settings.ignored.get(alias) == self.document.settings.ignored.get(alias)
         });
         self.document = next;
+        self.refresh_streams();
         Ok(())
     }
 

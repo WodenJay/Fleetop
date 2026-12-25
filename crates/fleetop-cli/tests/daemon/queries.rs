@@ -152,6 +152,54 @@ fn status_reports_only_failures_that_affect_the_overview() {
 }
 
 #[test]
+fn deferred_samples_keep_their_age_and_cannot_satisfy_fresh() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    fleet.json(&["status"], 0);
+    fleet.wait_for("train.stream-paused");
+    fleet.sample("train", 2048);
+    fleet.wait_for("train-2048");
+    let result = fleet.json(&["status", "--fresh", "--timeout", "0.2"], 1);
+    assert_eq!(result["errors"][0]["code"], "timeout");
+    let normal = fleet.json(&["status"], 0);
+    assert_eq!(normal["data"]["servers"][0]["memory"]["total_mib"], 2048);
+    assert_eq!(
+        normal["data"]["servers"][0]["last_sample_at"],
+        result["data"]["servers"][0]["last_sample_at"]
+    );
+}
+
+#[test]
+fn lazy_stream_resumes_the_latest_reading_without_reconnecting() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.sample("train", 1024);
+    fleet.json(&["status"], 0);
+    fleet.wait_for("train.stream-paused");
+    fleet.sample("train", 2048);
+    fleet.wait_for("train-2048");
+    assert!(!fleet.0.path().join("train-2048.sent").exists());
+
+    let mut a = fleet.client();
+    let mut b = fleet.client();
+    assert_eq!(
+        a.status(&[]).unwrap().servers[0].memory.total_mib,
+        Some(2048)
+    );
+    drop(a);
+    fleet.sample("train", 4096);
+    fleet.wait_for("train-4096.sent");
+    assert_eq!(
+        b.status(&[]).unwrap().servers[0].memory.total_mib,
+        Some(4096)
+    );
+    drop(b);
+    fleet.wait_for("train.stream-paused");
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
 fn simultaneous_queries_share_collectors_even_after_every_client_exits() {
     let fleet = Fleet::new();
     fleet.configure("Host train eval hidden", r#"{"hidden":["hidden"]}"#);
