@@ -10,7 +10,15 @@ mod tpu_tests;
 #[cfg(all(test, target_os = "linux"))]
 use crate::model::{Snapshot, Vendor};
 
-pub(super) fn script() -> String {
+pub(super) fn streaming_script() -> String {
+    let interval = super::SAMPLE_INTERVAL.as_secs();
+    let round = script().replace('\'', r#"'\''"#);
+    let schedule = include_str!("schedule.sh");
+    let gate = include_str!("stream.sh");
+    format!("interval={interval}\nround='{round}'\n{schedule}\n{gate}")
+}
+
+fn script() -> String {
     assemble("")
 }
 
@@ -26,8 +34,7 @@ fn assemble(extra_sources: &str) -> String {
         include_str!("tpu.sh"),
     );
     let sample = include_str!("sample.sh");
-    let interval = super::SAMPLE_INTERVAL.as_secs();
-    format!("sources() {{\n{SOURCES}\n{extra_sources}\n}}\ninterval={interval}\n{sample}")
+    format!("sources() {{\n{SOURCES}\n{extra_sources}\n}}\n{sample}")
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -77,10 +84,6 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
         fs::write(metrics.join(name), body).unwrap();
     }
     let script = script
-        .replace(
-            "while :; do",
-            &format!("while [ \"$FRAME\" -lt {count} ]; do FRAME=$((FRAME+1))"),
-        )
         .replace("/proc/", "metrics/")
         .replace("/sys/", "sys/")
         .replace("/var/run/utmp", "metrics/utmp")
@@ -100,8 +103,10 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
 getconf() {{ echo 8; }}
 users() {{ cat "$1"; }}
 ps() {{ case "$1" in -e) echo "$JOB_PID lee";; *) echo "$JOB_PID lee 25 60";; esac; }}
-sleep() {{ [ "$1" = 10 ]; }}
-{script}"#
+while [ "$FRAME" -lt {count} ]; do
+    FRAME=$((FRAME+1))
+    {script}
+done"#
             ),
         ])
         .output()

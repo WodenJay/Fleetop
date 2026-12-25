@@ -85,15 +85,21 @@ impl Document {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Settings {
     #[serde(flatten)]
     pub organization: Organization,
     pub ignored: std::collections::HashMap<String, Vec<crate::model::IgnoreRule>>,
+    // An older client omits this when committing unrelated settings.
+    pub lazy_stream: Option<bool>,
 }
 
 impl Settings {
+    pub fn lazy_stream(&self) -> bool {
+        self.lazy_stream.unwrap_or(true)
+    }
+
     pub(super) fn unignore(&mut self, alias: &str, id: &str) -> io::Result<()> {
         let rules = self
             .ignored
@@ -108,5 +114,20 @@ impl Settings {
             self.ignored.remove(alias);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lazy_stream_defaults_on_and_preserves_an_explicit_opt_out() {
+        assert!(Settings::default().lazy_stream());
+        let mut document = Document::open(Fields::new()).unwrap();
+        assert!(document.settings.lazy_stream());
+        document.settings.lazy_stream = Some(false);
+        let saved = serde_json::from_value(serde_json::to_value(document).unwrap()).unwrap();
+        assert!(!Document::open(saved).unwrap().settings.lazy_stream());
     }
 }

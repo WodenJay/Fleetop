@@ -1,3 +1,5 @@
+mod demand;
+pub(super) use demand::Viewer;
 mod destination;
 
 use super::{
@@ -107,6 +109,8 @@ struct Readings {
     settings_revision: u64,
     leases: HashMap<std::thread::ThreadId, Vec<String>>,
     hosts: Vec<Snapshot>,
+    clients: usize,
+    streams: HashMap<String, demand::Stream>,
     retries: HashMap<String, Retry>,
     revision: u64,
 }
@@ -133,6 +137,8 @@ impl Live {
             leases: HashMap::new(),
             retries: HashMap::new(),
             hosts: Vec::new(),
+            clients: 0,
+            streams: HashMap::new(),
             revision: 0,
         };
         readings.reconcile();
@@ -252,6 +258,10 @@ impl Live {
         let commit = |r: &mut Readings, settings: Settings, preferences| -> io::Result<()> {
             let mut next = r.document.clone();
             next.settings = settings;
+            next.settings.lazy_stream = next
+                .settings
+                .lazy_stream
+                .or(r.document.settings.lazy_stream);
             next.reconcile_alerts(Some(&r.document.settings.organization));
             next.merge_preferences(preferences)?;
             r.save(next)?;
@@ -500,10 +510,20 @@ impl Live {
                         self.changed.notify_all();
                     }
                 }
-                monitor::run(alias.clone(), config, send).await
+                monitor::run(alias.clone(), config, send, || {
+                    self.readings.lock().unwrap().open_stream(&alias)
+                })
+                .await
             };
             let (result, _) = futures_lite::future::zip(connect, async {
-                while let Ok(mut sample) = recv.recv().await {
+                while let Ok(event) = recv.recv().await {
+                    let mut sample = match event {
+                        monitor::Update::Ready(ticket) => {
+                            self.ready(&alias, ticket);
+                            continue;
+                        }
+                        monitor::Update::Sample(sample) => *sample,
+                    };
                     // Hold evidence until ssh -G confirms the destination. A
                     // changed destination cancels this task and its held sample.
                     loop {
@@ -511,12 +531,19 @@ impl Live {
                         let Some(resume) = pending else { break };
                         let _ = resume.recv().await;
                     }
-                    self.update(&alias, |host, settings| {
-                        if let Some(rules) = settings.ignored.get(&alias) {
-                            sample.apply_rules(rules);
+                    self.update(&alias, |host, settings, cutoff| {
+                        let evidence = !sample.deferred && cutoff.is_none();
+                        if !sample.deferred
+                            && let Some(at) = cutoff
+                        {
+                            sample.latest.last_seen = sample.latest.last_seen.min(Some(at));
                         }
-                        sample.destination = host.destination;
-                        host.observe(sample);
+                        if let Some(rules) = settings.ignored.get(&alias) {
+                            sample.latest.apply_rules(rules);
+                        }
+                        sample.latest.destination = host.destination;
+                        sample.apply(host);
+                        evidence
                     });
                     if let Some(reply) = attempt.take() {
                         let _ = reply.send(Ok(()));
@@ -532,8 +559,9 @@ impl Live {
                 .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
                 .and_then(|ms| ms.parse::<u32>().ok())
                 .map(|ms| Duration::from_millis(ms.into()));
-            self.update(&alias, |host, _| {
+            self.update(&alias, |host, _, _| {
                 host.connection_failed_at(message.into(), transient, Instant::now(), delay);
+                true
             });
             if let Some(reply) = attempt.take() {
                 let _ = reply.send(Err(message.into()));
@@ -541,8 +569,13 @@ impl Live {
         }
     }
 
-    fn update(&self, alias: &str, change: impl FnOnce(&mut Snapshot, &Settings)) {
+    fn update(
+        &self,
+        alias: &str,
+        change: impl FnOnce(&mut Snapshot, &Settings, Option<OffsetDateTime>) -> bool,
+    ) {
         let mut readings = self.readings.lock().unwrap();
+        let cutoff = readings.streams.get(alias).and_then(demand::Stream::cutoff);
         let Readings {
             hosts,
             document,
@@ -554,13 +587,14 @@ impl Live {
         let Some(host) = hosts.iter_mut().find(|h| h.alias == alias) else {
             return;
         };
-        change(host, &document.settings);
+        let evidence = change(host, &document.settings, cutoff);
         if let Some(failure) = &host.failure {
             retries.insert(alias.to_owned(), Retry::new(failure.retry_at));
         }
         let mut completed = Vec::new();
         for (index, alert) in document.alerts.iter().enumerate() {
-            if !destinations.checking(alias)
+            if evidence
+                && !destinations.checking(alias)
                 && alert.watches(alias, &document.settings.organization)
             {
                 let key = (alert.id.clone(), alias.to_owned());
@@ -634,11 +668,14 @@ impl Live {
             monitored: hosts.len(),
             connected: hosts
                 .iter()
-                .filter(|h| h.last_seen.is_some() && h.failure.is_none())
+                .filter(|h| readings.connected(&h.alias))
                 .count(),
             reconnecting: hosts
                 .iter()
-                .filter(|h| h.failure.as_ref().is_some_and(|f| f.retry_at.is_some()))
+                .filter(|h| {
+                    !readings.connected(&h.alias)
+                        && h.failure.as_ref().is_some_and(|f| f.retry_at.is_some())
+                })
                 .count(),
         }
     }
@@ -693,7 +730,7 @@ impl Live {
                     let now = OffsetDateTime::now_utc();
                     r.selected(scope, options).any(|h| match &h.failure {
                         Some(f) => !f.can_retry_now(),
-                        None => !eligible(h, now, scope.requested),
+                        None => r.waking(&h.alias) || !eligible(h, now, scope.requested),
                     })
                 })
                 .unwrap();
@@ -725,6 +762,7 @@ impl Readings {
                 && next.settings.ignored.get(alias) == self.document.settings.ignored.get(alias)
         });
         self.document = next;
+        self.refresh_streams();
         Ok(())
     }
 

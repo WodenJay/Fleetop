@@ -7,8 +7,8 @@ mod system;
 use crate::{model::Snapshot, transport};
 use async_channel::Sender;
 use async_io::Timer;
-use futures_lite::future;
 use futures_lite::{AsyncBufReadExt, AsyncRead, StreamExt, io::BufReader};
+use futures_lite::{AsyncWrite, AsyncWriteExt, future};
 use std::{io, time::Duration};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(10);
@@ -55,16 +55,68 @@ pub(crate) fn failure(error: &io::Error) -> (&'static str, bool) {
     (message, false)
 }
 
+pub(crate) type Demand = async_channel::Receiver<Option<time::OffsetDateTime>>;
+
+struct Control<'a> {
+    input: &'a mut (dyn AsyncWrite + Unpin),
+    demand: Demand,
+}
+
+impl Control<'_> {
+    async fn send(&mut self, ticket: Option<time::OffsetDateTime>) -> io::Result<()> {
+        let command = ticket.map_or_else(
+            || "-\n".into(),
+            |id| format!("+{}\n", id.unix_timestamp_nanos()),
+        );
+        self.input.write_all(command.as_bytes()).await?;
+        self.input.flush().await
+    }
+}
+
+pub(crate) enum Update {
+    Ready(time::OffsetDateTime),
+    Sample(Box<Reading>),
+}
+
+pub(crate) struct Reading {
+    pub latest: Snapshot,
+    pub deferred: bool,
+    trends: Vec<Snapshot>,
+}
+
+impl Reading {
+    pub fn apply(self, host: &mut Snapshot) {
+        for point in self.trends {
+            host.observe(point);
+        }
+        host.observe(self.latest);
+    }
+}
+
 pub(crate) async fn run(
     alias: String,
     resolved: transport::Resolved,
-    updates: Sender<Snapshot>,
+    updates: Sender<Update>,
+    connected: impl FnOnce() -> Demand,
 ) -> io::Result<()> {
     transport::run(
         &alias,
         resolved,
-        &collector::script(),
-        async |user, output| stream(&alias, &user, output, updates).await,
+        &collector::streaming_script(),
+        async |user, output, mut input| {
+            read_frames(
+                &alias,
+                &user,
+                output,
+                async |event| updates.send(event).await.is_ok(),
+                Some(Control {
+                    input: &mut input,
+                    demand: connected(),
+                }),
+                Duration::from_secs(15),
+            )
+            .await
+        },
     )
     .await
 }
@@ -75,39 +127,101 @@ pub async fn stream(
     output: impl AsyncRead + Unpin,
     updates: Sender<Snapshot>,
 ) -> io::Result<()> {
-    read_frames(alias, user, output, updates, Duration::from_secs(15)).await
+    read_frames(
+        alias,
+        user,
+        output,
+        async |event| match event {
+            Update::Sample(sample) if sample.trends.is_empty() => {
+                updates.send(sample.latest).await.is_ok()
+            }
+            Update::Sample(sample) => {
+                let mut host = Snapshot::default();
+                sample.apply(&mut host);
+                updates.send(host).await.is_ok()
+            }
+            Update::Ready(_) => true,
+        },
+        None,
+        Duration::from_secs(15),
+    )
+    .await
 }
 
 async fn read_frames(
     alias: &str,
     user: &str,
     output: impl AsyncRead + Unpin,
-    updates: Sender<Snapshot>,
+    mut emit: impl AsyncFnMut(Update) -> bool,
+    mut control: Option<Control<'_>>,
     timeout: Duration,
 ) -> io::Result<()> {
+    enum Input {
+        Demand(Option<time::OffsetDateTime>),
+        Line(String),
+    }
+
+    let mut streaming = control.is_none();
+    let mut budget = timeout;
     let mut deadline = Timer::after(timeout);
     let mut lines = BufReader::new(output).lines();
     let mut decoder = frame::Decoder::new(alias, user);
-    // Only a complete sample proves the remote collector is still advancing.
-    while let Some(line) = future::or(
-        async {
+    loop {
+        let change = async {
+            let Some(control) = &control else {
+                return future::pending().await;
+            };
+            Ok(control.demand.recv().await.ok().map(Input::Demand))
+        };
+        let read = async {
+            lines
+                .next()
+                .await
+                .transpose()
+                .map(|line| line.map(Input::Line))
+        };
+        let expire = async {
+            if !streaming {
+                return future::pending().await;
+            }
             (&mut deadline).await;
-            Some(Err(io::Error::new(
+            Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "timed out waiting for a complete sample",
-            )))
-        },
-        lines.next(),
-    )
-    .await
-    {
-        if let Some(snapshot) = decoder.read(&line?) {
-            if updates.send(snapshot).await.is_err() {
-                break;
+            ))
+        };
+        // Keep reading EOF and SSH errors even when no sample is due.
+        let line = match future::or(change, future::or(expire, read)).await? {
+            None => break,
+            Some(Input::Line(line)) => line,
+            Some(Input::Demand(ticket)) => {
+                control.as_mut().unwrap().send(ticket).await?;
+                streaming = ticket.is_some();
+                deadline.set_after(budget);
+                continue;
             }
-            // The first frame starts immediately. Later frames can spend a full
-            // interval waiting before using the same collection budget.
-            deadline.set_after(SAMPLE_INTERVAL + timeout);
+        };
+        if line == "@fleetop:stalled" {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "remote collector stalled",
+            ));
+        }
+        let event = if let Some(id) = line
+            .strip_prefix("@fleetop:ready ")
+            .and_then(|id| time::OffsetDateTime::from_unix_timestamp_nanos(id.parse().ok()?).ok())
+        {
+            Update::Ready(id)
+        } else if let Some(snapshot) = decoder.read(&line) {
+            // Subsequent frames can also spend an interval waiting for the next round.
+            budget = SAMPLE_INTERVAL + timeout;
+            deadline.set_after(budget);
+            Update::Sample(Box::new(snapshot))
+        } else {
+            continue;
+        };
+        if !emit(event).await {
+            break;
         }
     }
     Ok(())
@@ -130,18 +244,70 @@ mod tests {
         use futures_lite::AsyncReadExt;
         let partial = b"@fleetop:gpu\n0, T4, 10, 500, 16384\n";
         let output = (&partial[..]).chain(futures_lite::io::repeat(b'\n'));
-        let (tx, rx) = async_channel::bounded(1);
         let err = block_on(read_frames(
             "lab",
             "lee",
             output,
-            tx,
+            async |_| panic!("incomplete frame"),
+            None,
             Duration::from_millis(10),
         ))
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert_eq!(failure(&err).0, "Timed out waiting for the server.");
-        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_stalled_sampler_is_a_retryable_failure_even_while_paused() {
+        let (send, demand) = async_channel::bounded(1);
+        send.try_send(None).unwrap();
+        let mut commands = Vec::new();
+        let error = block_on(read_frames(
+            "lab",
+            "lee",
+            &b"@fleetop:stalled\n"[..],
+            async |_| panic!("no samples"),
+            Some(Control {
+                input: &mut commands,
+                demand,
+            }),
+            Duration::from_secs(15),
+        ))
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(failure(&error).1);
+    }
+
+    #[test]
+    fn silence_has_no_frame_deadline_until_a_viewer_returns() {
+        let (send, demand) = async_channel::bounded(1);
+        let (output, _open) = piper::pipe(256);
+        let mut commands = Vec::new();
+        let timeout = Duration::from_millis(20);
+        let (error, ()) = block_on(future::zip(
+            read_frames(
+                "lab",
+                "lee",
+                output,
+                async |_| panic!("no samples"),
+                Some(Control {
+                    input: &mut commands,
+                    demand,
+                }),
+                timeout,
+            ),
+            async {
+                send.send(None).await.unwrap();
+                Timer::after(timeout * 2).await;
+                send.send(Some(
+                    time::OffsetDateTime::from_unix_timestamp_nanos(42).unwrap(),
+                ))
+                .await
+                .unwrap();
+            },
+        ));
+        assert_eq!(error.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(commands, b"-\n+42\n");
     }
 
     #[test]

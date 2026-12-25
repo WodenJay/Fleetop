@@ -1,6 +1,7 @@
 mod sessions;
 pub mod window;
 
+pub(crate) use sessions::Opening;
 use sessions::Sessions;
 
 use gpui_kit::{
@@ -37,14 +38,18 @@ pub struct Fleetop {
 
 impl Fleetop {
     pub fn new(
-        mut layout: Layout,
+        opening: Opening,
         resume: crate::update::Resume,
         mut session: crate::ui::session::Session,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Self::watch_close(window, cx);
-        let attached = layout.attach();
+        let Opening {
+            layout,
+            attached,
+            frames,
+        } = opening;
         let updates =
             cx.new(|cx| crate::ui::updates::Updates::new(resume.error.is_some(), attached, cx));
         cx.observe(&updates, Self::update_changed).detach();
@@ -70,7 +75,9 @@ impl Fleetop {
             std::future::ready(())
         })
         .detach();
-        Self::subscribe(attached, cx);
+        if let Some(frames) = frames {
+            Self::subscribe(frames, cx);
+        }
         crate::ui::theme::restyle(&layout, window, cx);
         let mut app = Self {
             sessions: Sessions::default(),

@@ -130,8 +130,7 @@ pub struct Layout {
     tile_shrink: Option<Pixels>,
     pub terminal: Terminal,
     #[serde(flatten)]
-    organization: Organization,
-    ignored: HashMap<String, Vec<IgnoreRule>>,
+    pub shared: Settings,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,13 +143,13 @@ pub struct Draft {
 impl std::ops::Deref for Layout {
     type Target = Organization;
     fn deref(&self) -> &Organization {
-        &self.organization
+        &self.shared.organization
     }
 }
 
 impl std::ops::DerefMut for Layout {
     fn deref_mut(&mut self) -> &mut Organization {
-        &mut self.organization
+        &mut self.shared.organization
     }
 }
 
@@ -211,8 +210,7 @@ impl Layout {
             return false;
         }
         self.revision = Some(revision);
-        self.organization = settings.organization;
-        self.ignored = settings.ignored;
+        self.shared = settings;
         true
     }
 
@@ -257,13 +255,11 @@ impl Layout {
     }
 
     pub fn commit(&mut self, edit: impl FnOnce(&mut Self)) {
-        let previous = self.organization.clone();
-        let ignored = self.ignored.clone();
+        let previous = self.shared.clone();
         edit(self);
-        self.persist(self.organization != previous || self.ignored != ignored);
+        self.persist(self.shared != previous);
         if self.error.is_some() {
-            self.organization = previous;
-            self.ignored = ignored;
+            self.shared = previous;
         }
     }
 
@@ -472,6 +468,22 @@ args 42 1 {args}
     }
 
     #[test]
+    fn lazy_stream_edits_survive_reload_and_roll_back_on_conflict() {
+        let dir = crate::support::Home::new();
+        let path = dir.path().join("layout.json");
+        fs::write(&path, "{}").unwrap();
+        let mut layout = Layout::open(Some(path.clone()));
+        assert!(layout.shared.lazy_stream());
+        layout.commit(|layout| layout.shared.lazy_stream = Some(false));
+        assert!(!Layout::open(Some(path.clone())).shared.lazy_stream());
+
+        fs::write(path, "{}").unwrap();
+        layout.commit(|layout| layout.shared.lazy_stream = Some(true));
+        assert!(layout.error.is_some());
+        assert!(!layout.shared.lazy_stream());
+    }
+
+    #[test]
     fn dashboard_updates_leave_local_preferences_and_drafts_alone() {
         let mut layout = Layout {
             mode: Mode::Overview,
@@ -491,8 +503,8 @@ args 42 1 {args}
         assert_eq!(layout.display_name("train"), "Training");
         assert_eq!(layout.note("train").unwrap().text, "external");
         layout.commit_note(draft, 3);
-        assert_eq!(layout.pending_note.unwrap().text, "draft");
-        assert_eq!(layout.organization.note("train").unwrap().text, "external");
+        assert_eq!(layout.pending_note.as_ref().unwrap().text, "draft");
+        assert_eq!(layout.note("train").unwrap().text, "external");
     }
 
     #[test]

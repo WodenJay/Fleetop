@@ -194,7 +194,7 @@ pub async fn run(
     alias: &str,
     resolved: Resolved,
     script: &str,
-    consume: impl AsyncFnOnce(String, wire::Output) -> io::Result<()>,
+    consume: impl AsyncFnOnce(String, wire::Output, ChildStdin) -> io::Result<()>,
 ) -> io::Result<()> {
     let cmd = command(alias, false);
     #[cfg(target_os = "macos")]
@@ -209,8 +209,9 @@ pub async fn run(
         resolved.executable,
     )?;
     with_diagnostics(monitor.stderr, async move {
-        let output = connecting(wire::start(monitor.input, monitor.output, script)).await?;
-        consume(resolved.user, output).await
+        let mut input = monitor.input;
+        let output = connecting(wire::start(&mut input, monitor.output, script)).await?;
+        consume(resolved.user, output, input).await
     })
     .await
 }

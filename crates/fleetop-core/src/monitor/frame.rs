@@ -7,6 +7,9 @@ pub(super) struct Decoder<'a> {
     current: Option<Frame>,
     starts_sequence: bool,
     previous: system::Counters,
+    deferred: Option<time::OffsetDateTime>,
+    trend: bool,
+    trends: Vec<Snapshot>,
 }
 
 struct Frame {
@@ -33,11 +36,28 @@ impl<'a> Decoder<'a> {
             current: None,
             starts_sequence: true,
             previous: system::Counters::default(),
+            deferred: None,
+            trend: false,
+            trends: Vec::new(),
         }
     }
 
-    pub(super) fn read(&mut self, line: &str) -> Option<Snapshot> {
+    pub(super) fn read(&mut self, line: &str) -> Option<super::Reading> {
         match line {
+            marker
+                if let Some(timing) = marker
+                    .strip_prefix("@fleetop:deferred ")
+                    .or_else(|| marker.strip_prefix("@fleetop:trend ")) =>
+            {
+                self.trend = marker.starts_with("@fleetop:trend ");
+                // Anchor remote elapsed time to the local wake request. Neither
+                // server clock skew nor transfer time can make a cached sample new.
+                let (ticket, age) = timing.split_once(' ')?;
+                self.deferred =
+                    time::OffsetDateTime::from_unix_timestamp_nanos(ticket.parse().ok()?)
+                        .ok()?
+                        .checked_sub(time::Duration::milliseconds(age.parse().ok()?));
+            }
             "@fleetop:gpu" => {
                 self.current = Some(Frame {
                     host: Snapshot {
@@ -58,8 +78,17 @@ impl<'a> Decoder<'a> {
                 self.starts_sequence = false;
                 frame.processes.apply(&mut frame.host);
                 frame.system.finish(&mut frame.host, &mut self.previous);
-                frame.host.last_seen = Some(time::OffsetDateTime::now_utc());
-                return Some(frame.host);
+                let deferred = self.deferred.take();
+                frame.host.last_seen = Some(deferred.unwrap_or_else(time::OffsetDateTime::now_utc));
+                if std::mem::take(&mut self.trend) {
+                    self.trends.push(frame.host);
+                    return None;
+                }
+                return Some(super::Reading {
+                    latest: frame.host,
+                    deferred: deferred.is_some(),
+                    trends: std::mem::take(&mut self.trends),
+                });
             }
             _ => self.current.as_mut()?.read(line),
         }

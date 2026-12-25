@@ -223,6 +223,7 @@ impl Owner {
                 AllowSetForegroundWindow(ASFW_ANY);
             }
         }
+        let opening = if pressed { tray::opening() } else { None };
         if self.deliver(event) {
             return;
         }
@@ -231,7 +232,7 @@ impl Owner {
             return;
         }
         self.pending = Some(event);
-        if let Err(error) = tray::launch(true) {
+        if let Err(error) = tray::launch(true, opening) {
             self.pending = None;
             super::alerts::notify(error.to_string());
         }

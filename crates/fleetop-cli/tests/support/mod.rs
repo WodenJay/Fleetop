@@ -12,6 +12,12 @@ impl Fleet {
         Client::connect_isolated(self.0.path()).unwrap().unwrap()
     }
 
+    #[allow(dead_code, reason = "Only daemon tests observe deferred transfers")]
+    pub fn wait_deferred(&self, sample: &str) {
+        self.wait_for(sample);
+        assert!(!self.0.path().join(format!("{sample}.sent")).exists());
+    }
+
     pub fn cli(&self, args: &[&str]) -> Command {
         let mut cmd = command(&self.1);
         cmd.current_dir(self.0.path())
