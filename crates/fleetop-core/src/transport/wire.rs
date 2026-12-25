@@ -62,39 +62,41 @@ mod tests {
     use futures_lite::{AsyncReadExt, future::block_on};
 
     #[test]
-    fn compressed_session_delivers_each_flush_without_waiting_for_eof() {
+    fn compressed_sessions_deliver_each_flush_before_and_after_reconnect() {
         use async_compression::futures::{bufread::GzipDecoder, write::XzEncoder};
 
-        block_on(crate::transport::connecting(async {
-            let (output, mut server) = piper::pipe(8192);
-            server.write_all(b"@fleetop:xz\n").await?;
-            let mut upload = Vec::new();
-            let mut stream = start(&mut upload, output, "sample\r\n").await?;
-            let mut script = String::new();
-            GzipDecoder::new(upload.as_slice())
-                .read_to_string(&mut script)
-                .await?;
-            assert_eq!(script, "sample\n");
+        for session in 1..=2 {
+            block_on(crate::transport::connecting(async {
+                let (output, mut server) = piper::pipe(8192);
+                server.write_all(b"@fleetop:xz\n").await?;
+                let mut upload = Vec::new();
+                let mut stream = start(&mut upload, output, "sample\r\n").await?;
+                let mut script = String::new();
+                GzipDecoder::new(upload.as_slice())
+                    .read_to_string(&mut script)
+                    .await?;
+                assert_eq!(script, "sample\n");
 
-            let mut encoder = XzEncoder::with_quality(server, Level::Precise(1));
-            for tick in 1..=2 {
-                let frame = format!("task 42 lee 30 {tick} 20 training\n").repeat(4096);
-                encoder.write_all(frame.as_bytes()).await?;
-                encoder.flush().await?;
-                let mut decoded = vec![0; frame.len()];
-                stream.read_exact(&mut decoded).await?;
-                assert!(decoded == frame.as_bytes());
-            }
-            drop(encoder);
-            let err = stream.read(&mut [0]).await.unwrap_err();
-            assert_eq!(crate::monitor::failure(&err), ("Connection closed.", true));
-            Ok(())
-        }))
-        .unwrap();
+                let mut encoder = XzEncoder::with_quality(server, Level::Precise(1));
+                for tick in 1..=2 {
+                    let frame = format!("task 42 lee {session} {tick} 20 training\n").repeat(4096);
+                    encoder.write_all(frame.as_bytes()).await?;
+                    encoder.flush().await?;
+                    let mut decoded = vec![0; frame.len()];
+                    stream.read_exact(&mut decoded).await?;
+                    assert!(decoded == frame.as_bytes());
+                }
+                drop(encoder);
+                let err = stream.read(&mut [0]).await.unwrap_err();
+                assert_eq!(crate::monitor::failure(&err), ("Connection closed.", true));
+                Ok(())
+            }))
+            .unwrap();
+        }
     }
 
     #[test]
-    fn invalid_handshake_never_uploads_a_script_or_retries_as_a_disconnect() {
+    fn oversized_banner_rejects_the_handshake_before_upload() {
         let mut upload = Vec::new();
         let invalid = futures_lite::io::repeat(b'x');
         let Err(error) = block_on(start(&mut upload, invalid, "sample\n")) else {
@@ -105,13 +107,17 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_xz_is_not_a_plain_session_or_a_disconnect() {
-        block_on(async {
+    fn ssh_warning_cannot_mask_a_corrupt_compressed_stream() {
+        let warning = b"Warning: connection uses a legacy algorithm\n";
+        let error = block_on(crate::transport::with_diagnostics(&warning[..], async {
             let response = b"@fleetop:xz\n@fleetop:gpu\n@fleetop:end\n";
-            let mut stream = start(Vec::new(), &response[..], "sample\n").await.unwrap();
-            let error = stream.read(&mut [0; 256]).await.unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        });
+            let mut stream = start(Vec::new(), &response[..], "sample\n").await?;
+            stream.read(&mut [0; 256]).await?;
+            Ok(())
+        }))
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!crate::monitor::failure(&error).1);
     }
 
     #[cfg(unix)]

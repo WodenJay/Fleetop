@@ -250,9 +250,15 @@ async fn with_diagnostics(
             work.await
         }
     };
-    if let Some(line) = String::from_utf8_lossy(&tail).trim().lines().next_back()
-        && !matches!(&result, Err(e) if e.kind() == io::ErrorKind::TimedOut)
+    if let Err(error) = &result
+        && matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::InvalidData
+        )
     {
+        return result;
+    }
+    if let Some(line) = String::from_utf8_lossy(&tail).trim().lines().next_back() {
         return Err(io::Error::other(line.to_owned()));
     }
     result?;
