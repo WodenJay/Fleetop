@@ -86,9 +86,6 @@ impl App {
                 .collect();
         }
         let mut options = self.active_filters(self.view).query(self.view);
-        if self.cpu && self.view == View::Status {
-            options.cpu_search = options.filter.search.take();
-        }
         if self.revision != 0 {
             options.fresh = false;
         }

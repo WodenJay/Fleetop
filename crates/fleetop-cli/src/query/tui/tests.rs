@@ -158,8 +158,26 @@ fn cpu_status_suspends_device_filters_and_restores_them_on_return() {
         view.contains("--group Lab") && !view.contains("--mine") && view.contains("1.0/4 cores"),
         "{view}"
     );
+    app.press(KeyCode::Char('g'));
+    let menu = screen(&mut app, 100, 24);
+    assert!(menu.contains("fleetop status --tui"), "{menu}");
+    app.press(KeyCode::Esc);
+    for c in ":statistics".chars() {
+        app.press(KeyCode::Char(c));
+    }
+    let stats = screen(&mut app, 100, 24);
+    assert!(
+        stats.contains("fleetop status --group Lab --by-user --by-group --tui"),
+        "{stats}"
+    );
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Char('g'));
+    app.press(KeyCode::Enter);
+    assert!(app.subscription().options.scope.groups.is_empty());
     app.press(KeyCode::Char('r'));
-    assert!(app.subscription().options.filter.mine);
+    let restored = app.subscription().options.filter;
+    assert!(restored.mine);
+    assert_eq!(restored.vendor, Some(Vendor::Nvidia));
 }
 
 #[test]

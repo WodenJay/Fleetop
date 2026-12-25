@@ -6,7 +6,8 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Clone)]
 enum Choice {
     Shortcut(KeyCode),
-    Query(Box<Filters>, View),
+    Group(String),
+    IgnoreRules,
     Action(Action),
 }
 struct Entry {
@@ -205,13 +206,7 @@ impl App {
     }
 
     pub(super) fn command(&self, view: View) -> String {
-        if view == View::Inspect {
-            let mut f = self.filters.clone();
-            f.aliases = self.selected.iter().map(|k| k.alias.clone()).collect();
-            f.command(view, "")
-        } else {
-            self.active_filters(view).command(view, "")
-        }
+        self.active_filters(view).command(view, "")
     }
 
     pub(super) fn open(&mut self, key: char) {
@@ -239,14 +234,9 @@ impl App {
                 Mode::Filters
             }
             'g' => {
+                let mut filters = self.active_filters(self.view);
                 for name in std::iter::once("").chain(self.org.groups()) {
-                    let mut filters = self.filters.clone();
-                    filters.aliases.clear();
-                    filters.options.scope.groups = if name.is_empty() {
-                        vec![]
-                    } else {
-                        vec![name.to_owned()]
-                    };
+                    filters.select_group(name);
                     entries.push(Entry {
                         name: if name.is_empty() {
                             "All groups".into()
@@ -254,7 +244,7 @@ impl App {
                             name.into()
                         },
                         command: filters.command(self.view, ""),
-                        choice: Choice::Query(Box::new(filters), self.view),
+                        choice: Choice::Group(name.to_owned()),
                     });
                 }
                 Mode::Menu(entries)
@@ -314,17 +304,16 @@ impl App {
                         "",
                     );
                 }
-                let mut rules = self.filters.clone();
-                rules.options.jobs = fleetop_core::daemon::Jobs::Rules {
-                    full_command: false,
-                };
-                rules.sort = None;
+                let mut rules = self.active_filters(View::Ps);
+                rules.select_rules();
                 entries.push(Entry {
                     name: "Ignore rules".into(),
                     command: rules.command(View::Ps, ""),
-                    choice: Choice::Query(Box::new(rules), View::Ps),
+                    choice: Choice::IgnoreRules,
                 });
-                let stats = self.filters.command(View::Status, "--by-user --by-group");
+                let stats = self
+                    .active_filters(View::Status)
+                    .command(View::Status, "--by-user --by-group");
                 for (i, v) in View::ALL.into_iter().enumerate() {
                     if v == View::Inspect && self.selected.is_none() {
                         continue;
@@ -380,14 +369,11 @@ impl App {
     }
 
     fn apply_edit(&mut self, p: &Panel) -> Result<(), String> {
-        let mut filters = self.filters.clone();
         if matches!(p.mode, Mode::Search) {
-            filters.options.filter.search = (!p.text.trim().is_empty()).then(|| p.text.clone());
+            self.filters.options.filter.search =
+                (!p.text.trim().is_empty()).then(|| p.text.clone());
         } else {
-            filters.edit(self.view, &p.text)?;
-            if self.cpu && self.view == View::Status {
-                filters.restore_device_constraints(&self.filters)?;
-            }
+            let filters = self.edited_filters(&p.text)?;
             let mut errors = vec![];
             crate::hosts::validate_groups(&filters.options.scope.groups, &self.org, &mut errors);
             if let Some(e) = errors.pop() {
@@ -400,8 +386,8 @@ impl App {
             {
                 return Err(format!("Unknown alias: {a}"));
             }
+            self.filters = filters;
         }
-        self.filters = filters;
         self.change(self.view);
         Ok(())
     }
@@ -444,9 +430,14 @@ impl App {
                                 self.press(k);
                                 return;
                             }
-                            Choice::Query(filters, view) => {
-                                self.filters = *filters;
-                                self.change(view);
+                            Choice::Group(name) => {
+                                self.filters.select_group(&name);
+                                self.change(self.view);
+                                return;
+                            }
+                            Choice::IgnoreRules => {
+                                self.filters.select_rules();
+                                self.change(View::Ps);
                                 return;
                             }
                             Choice::Action(a) => {

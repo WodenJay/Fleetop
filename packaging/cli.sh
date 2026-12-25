@@ -13,7 +13,7 @@ case "$2" in
         asset+=.zip
         python -m zipfile -c "$asset" "$bin/fleetop.exe"
         ;;
-    macos-aarch64|macos-x86_64|linux-aarch64|linux-x86_64)
+    macos-aarch64|linux-aarch64|linux-x86_64)
         asset+=.tar.gz
         tar -czf "$asset" -C "$bin" fleetop
         ;;

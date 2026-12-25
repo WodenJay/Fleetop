@@ -1,7 +1,18 @@
-use super::{Device, Server, Status};
-use crate::model::{Diagnostic, Gpu, Snapshot};
+use super::{Server, Status};
+use crate::model::{Diagnostic, Gpu, Memory, Occupancy, Snapshot, Vendor};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize)]
+pub struct Device {
+    pub vendor: Vendor,
+    pub id: String,
+    pub model: String,
+    pub occupancy: Occupancy,
+    pub utilization_percent: Option<u8>,
+    pub memory: Memory,
+    pub mine: bool,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct DeviceUser {
@@ -96,25 +107,41 @@ pub(super) struct DeviceData {
 }
 
 impl DeviceData {
-    pub(super) fn new(
+    pub(super) fn collect(
         host: &Snapshot,
-        devices: &[&Gpu],
+        devices: Vec<&Gpu>,
         selection: &crate::filter::Selection,
-    ) -> Self {
-        Self {
-            ssh_user: host.ssh_user.clone(),
-            qualified: host.vendor_labels(),
-            diagnostics: host
-                .diagnostics
-                .iter()
-                .filter(|d| selection.vendor(d.vendor))
-                .cloned()
-                .collect(),
-            details: devices
-                .iter()
-                .map(|gpu| DeviceDetails::new(host, gpu))
-                .collect(),
-        }
+    ) -> (Vec<Device>, Self) {
+        // The wire format keeps rows and details in parallel arrays.
+        let (rows, details) = devices
+            .into_iter()
+            .map(|gpu| {
+                let row = Device {
+                    vendor: gpu.id.vendor,
+                    id: gpu.index.clone(),
+                    model: gpu.model.clone(),
+                    occupancy: gpu.occupancy(),
+                    utilization_percent: gpu.utilization,
+                    memory: gpu.memory.clone(),
+                    mine: gpu.used_by(&host.ssh_user),
+                };
+                (row, DeviceDetails::new(host, gpu))
+            })
+            .unzip();
+        (
+            rows,
+            Self {
+                ssh_user: host.ssh_user.clone(),
+                qualified: host.vendor_labels(),
+                diagnostics: host
+                    .diagnostics
+                    .iter()
+                    .filter(|d| selection.vendor(d.vendor))
+                    .cloned()
+                    .collect(),
+                details,
+            },
+        )
     }
 }
 

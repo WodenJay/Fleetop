@@ -8,7 +8,8 @@ mod tests;
 pub use release::{DISTRIBUTION, RELEASES};
 
 use super::Component;
-use clients::{Activity, Clients};
+pub(super) use clients::Activity;
+use clients::Clients;
 use serde::{Deserialize, Serialize};
 use std::{
     sync::{Arc, Mutex},

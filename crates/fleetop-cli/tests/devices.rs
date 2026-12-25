@@ -109,6 +109,21 @@ fn mixed_devices_keep_measured_totals_and_only_attribute_known_active_usage() {
 }
 
 #[test]
+fn filtered_devices_keep_their_own_sensor_and_process_details() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.frame("train", &MIXED.replace("job 0 5 20\n", ""));
+    let result = fleet.json(&["devices", "--state", "free"], 0);
+    let rows = result["data"]["devices"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["vendor"], "amd");
+    assert_eq!(rows[0]["power_w"], 0.0);
+    assert_eq!(rows[1]["vendor"], "tpu");
+    assert_eq!(rows[1]["processes_complete"], true);
+    assert!(rows[1]["power_w"].is_null());
+}
+
+#[test]
 fn terminal_qualifies_local_indices_and_wide_includes_sensors_and_usage() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");

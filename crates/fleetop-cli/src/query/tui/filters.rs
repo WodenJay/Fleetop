@@ -41,23 +41,59 @@ pub(super) struct Filters {
 }
 
 impl super::App {
-    pub(super) fn active_filters(&self, view: View) -> Filters {
-        let mut filters = self.filters.clone();
-        if self.cpu && view == View::Status {
-            let search = filters.options.filter.search.take();
-            filters.options.filter = Default::default();
-            filters.options.filter.search = search;
+    pub(super) fn toggle_resource(&mut self) {
+        self.cpu = !self.cpu;
+        if self.view == View::Status
+            && (self.filters.device_constraints() || self.filters.options.filter.search.is_some())
+        {
+            self.revision += 1;
         }
-        filters
+    }
+
+    pub(super) fn active_filters(&self, view: View) -> Filters {
+        let mut active = self.filters.clone();
+        if self.cpu && view == View::Status {
+            active.options.cpu_search = active.options.filter.search.take();
+            active.options.filter = Default::default();
+        }
+        if view == View::Inspect {
+            active.aliases = self.selected.iter().map(|k| k.alias.clone()).collect();
+        }
+        active
+    }
+
+    pub(super) fn edited_filters(&self, text: &str) -> Result<Filters, String> {
+        let mut filters = self.filters.clone();
+        filters.edit(self.view, text)?;
+        if self.cpu && self.view == View::Status {
+            filters.restore_device_constraints(&self.filters)?;
+        }
+        Ok(filters)
     }
 }
 
 impl Filters {
-    pub fn device_constraints(&self) -> bool {
+    pub fn select_group(&mut self, name: &str) {
+        self.aliases.clear();
+        self.options.scope.groups.clear();
+        if !name.is_empty() {
+            self.options.scope.groups.push(name.to_owned());
+        }
+    }
+
+    pub fn select_rules(&mut self) {
+        self.options.jobs = Jobs::Rules {
+            full_command: false,
+        };
+        self.sort = None;
+    }
+
+    fn device_constraints(&self) -> bool {
         let f = &self.options.filter;
         f.mine || f.user.is_some() || f.vendor.is_some()
     }
-    pub fn restore_device_constraints(&mut self, previous: &Self) -> Result<(), String> {
+
+    fn restore_device_constraints(&mut self, previous: &Self) -> Result<(), String> {
         if self.device_constraints() {
             return Err("Switch to GPU to filter by device or user.".into());
         }
@@ -192,7 +228,7 @@ impl Filters {
             args.push("--mine".into());
         }
         for (key, value) in [
-            ("--search", f.search),
+            ("--search", q.cpu_search.or(f.search)),
             ("--user", f.user),
             ("--vendor", f.vendor.map(|v| v.label().to_lowercase())),
             ("--model", f.model),

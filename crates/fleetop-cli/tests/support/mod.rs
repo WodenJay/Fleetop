@@ -4,6 +4,14 @@ use serde_json::Value;
 include!("../../../fleetop-core/tests/support/mod.rs");
 
 impl Fleet {
+    #[allow(
+        dead_code,
+        reason = "Only tests sharing a resident need a second client"
+    )]
+    pub fn client(&self) -> Client {
+        Client::connect_isolated(self.0.path()).unwrap().unwrap()
+    }
+
     pub fn cli(&self, args: &[&str]) -> Command {
         let mut cmd = command(&self.1);
         cmd.current_dir(self.0.path())
