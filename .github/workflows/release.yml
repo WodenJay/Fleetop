@@ -135,6 +135,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [version, sign]
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: write
       id-token: write
@@ -177,12 +178,14 @@ jobs:
           done
           if [[ ! -f $RUNNER_TEMP/unpublished ]]; then echo 'published=true' >> "$GITHUB_OUTPUT"; fi
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
-        if: steps.draft.outputs.published != 'true' && env.TAG != 'v0.1.0'
+        # crates.io requires an API token to create the three new crates.
+        if: steps.draft.outputs.published != 'true' && env.TAG != 'v1.0.0'
         id: oidc
       - if: steps.draft.outputs.published != 'true'
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.oidc.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ env.TAG == 'v1.0.0' && secrets.CARGO_REGISTRY_TOKEN || steps.oidc.outputs.token }}
         run: |
+          : "${CARGO_REGISTRY_TOKEN:?Missing crates.io publishing token}"
           while read -r crate; do
             cargo +1.100.1 publish --locked --no-verify -p "$crate"
           done < "$RUNNER_TEMP/unpublished"
