@@ -11,6 +11,7 @@ $main = Split-Path $common
 $isolated = $args[0] -eq '-Isolated'
 $arguments = $args
 if ($isolated) { $arguments = @($args | Select-Object -Skip 1) }
+$devCommand = $arguments[0] -in 'build', 'b', 'check', 'c', 'clippy', 'run', 'r', 'test', 't', 'ui-smoke'
 $program = 'cargo.exe'
 if ($arguments[0] -eq 'ui-smoke') {
     $program = 'powershell.exe'
@@ -62,6 +63,8 @@ $oldTarget = $env:CARGO_TARGET_DIR
 $oldBuild = $env:CARGO_BUILD_BUILD_DIR
 $oldWrapper = $env:RUSTC_WRAPPER
 $oldWorktree = $env:FLEETOP_WORKTREE
+$oldIncremental = $env:CARGO_INCREMENTAL
+$oldAllowIncremental = $env:SCCACHE_ALLOW_INCREMENTAL
 Push-Location $repo
 try {
     if ($arguments[0] -eq 'fmt') {
@@ -74,10 +77,15 @@ try {
 
     # An explicit Cargo target takes precedence over the environment, even on retry.
     $explicitTarget = $null
+    $buildProfile = $env:CARGO_BUILD_PROFILE
     for ($i = 0; $i -lt $arguments.Count -and $arguments[$i] -ne '--'; $i++) {
-        if ($arguments[$i] -eq '--target-dir') { $explicitTarget = $arguments[$i + 1]; break }
-        if ($arguments[$i] -match '^--target-dir=(.+)$') { $explicitTarget = $Matches[1]; break }
+        if ($arguments[$i] -eq '--target-dir') { $explicitTarget = $arguments[++$i] }
+        elseif ($arguments[$i] -match '^--target-dir=(.+)$') { $explicitTarget = $Matches[1] }
+        elseif ($arguments[$i] -cmatch '^(-[qv]*r|--release$)') { $buildProfile = 'release' }
+        elseif ($arguments[$i] -eq '--profile') { $buildProfile = $arguments[++$i] }
+        elseif ($arguments[$i] -match '^--profile=(.+)$') { $buildProfile = $Matches[1] }
     }
+    $devBuild = $devCommand -and (!$buildProfile -or $buildProfile -in 'dev', 'test')
     $shared = !$explicitTarget -and $env:CARGO_TARGET_DIR -ne $localTarget
     $retry = $false
     $locked = $null
@@ -88,6 +96,13 @@ try {
             $mutex = & "$PSScriptRoot\enter-worktree-lock.ps1" -Target ($explicitTarget ?? $env:CARGO_TARGET_DIR)
         }
         try {
+            # Only repeated builds benefit from incremental state. sccache still caches dependencies.
+            if ($devBuild -and !$env:CI) {
+                $env:CARGO_INCREMENTAL = ($isolated -or $locked) ? '0' : ($oldIncremental ?? '1')
+                if ($env:CARGO_INCREMENTAL -eq '1') {
+                    $env:SCCACHE_ALLOW_INCREMENTAL = $oldAllowIncremental ?? '1'
+                }
+            }
             if (!$explicitTarget -and $repo -ne $main -and $env:CARGO_TARGET_DIR -eq $localTarget) {
                 $env:CARGO_BUILD_BUILD_DIR = Get-IsolatedBuildDir
             }
@@ -122,5 +137,7 @@ try {
     $env:CARGO_BUILD_BUILD_DIR = $oldBuild
     $env:RUSTC_WRAPPER = $oldWrapper
     $env:FLEETOP_WORKTREE = $oldWorktree
+    $env:CARGO_INCREMENTAL = $oldIncremental
+    $env:SCCACHE_ALLOW_INCREMENTAL = $oldAllowIncremental
     Pop-Location
 }

@@ -12,6 +12,10 @@ repository = "https://github.com/WodenJay/Fleetop"
 [workspace.dependencies]
 fleetop-core = { path = "crates/fleetop-core", version = "=1.2.2" }
 
+# Keep source locations for Fleetop without linking debug info for its dependencies.
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 trim-paths = "object"
 
