@@ -41,7 +41,10 @@ impl Fleetop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if matches!(self.save_for_update(window, cx), Ok(true)) {
+        if matches!(
+            self.save_for_update(window, cx, || true),
+            Ok(super::Handoff::Ready)
+        ) {
             cx.quit();
             return true;
         }

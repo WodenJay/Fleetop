@@ -29,6 +29,12 @@ fn path() -> std::path::PathBuf {
     crate::instance::directory().join("update-session.json")
 }
 
+pub(crate) enum Handoff {
+    Blocked,
+    RestartFailed,
+    Ready,
+}
+
 impl Session {
     pub(crate) fn restore(self, app: &mut Fleetop, window: &mut Window, cx: &mut Context<Fleetop>) {
         app.users = self.users;
@@ -54,6 +60,23 @@ impl Session {
         file.as_file().sync_all()?;
         file.persist_noclobber(path)?;
         Ok(())
+    }
+
+    fn handoff(
+        path: &Path,
+        draft: Option<&Self>,
+        schedule: impl FnOnce() -> bool,
+    ) -> anyhow::Result<Handoff> {
+        if let Some(draft) = draft {
+            draft.save(path)?;
+        }
+        if schedule() {
+            return Ok(Handoff::Ready);
+        }
+        if draft.is_some() {
+            fs::remove_file(path)?;
+        }
+        Ok(Handoff::RestartFailed)
     }
 
     fn read(path: &Path, pending_note: bool) -> anyhow::Result<Option<Self>> {
@@ -89,19 +112,20 @@ impl Fleetop {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> anyhow::Result<bool> {
+        schedule: impl FnOnce() -> bool,
+    ) -> anyhow::Result<Handoff> {
         if self.layout.incompatible.is_some()
             && !self.sessions.connected()
             && self.layout.error.is_some()
         {
             // No session was loaded. Leave the original file for the new desktop.
-            return Ok(true);
+            return Session::handoff(&path(), None, schedule);
         }
         let dialog = if self.layout.incompatible.is_some() {
             self.suspended_dialog.clone()
         } else if window.has_active_dialog(cx) {
             let Some(draft) = self.dialog_draft(cx) else {
-                return Ok(false);
+                return Ok(Handoff::Blocked);
             };
             Some(draft)
         } else {
@@ -114,7 +138,7 @@ impl Fleetop {
                 anyhow::bail!("{error}");
             }
         }
-        Session {
+        let draft = Session {
             placement: Placement::capture(window, cx),
             dialog,
             search: self.search.read(cx).value().to_string(),
@@ -129,9 +153,8 @@ impl Fleetop {
                 .map(|detail| (detail.alias.clone(), detail.table.clone())),
             users: self.users.clone(),
             selection: self.selection.clone(),
-        }
-        .save(&path())?;
-        Ok(true)
+        };
+        Session::handoff(&path(), Some(&draft), schedule)
     }
 }
 
@@ -143,6 +166,30 @@ mod tests {
         let home = crate::support::Home::new();
         let path = home.path().join("update-session.json");
         (home, path)
+    }
+
+    #[test]
+    fn failed_restart_only_discards_the_new_draft() {
+        let (_home, path) = fixture();
+        let draft = Session::default();
+        draft.save(&path).unwrap();
+        let original = fs::read(&path).unwrap();
+        assert!(matches!(
+            Session::handoff(&path, None, || false),
+            Ok(Handoff::RestartFailed)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), original);
+
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(
+            Session::handoff(&path, Some(&draft), || false),
+            Ok(Handoff::RestartFailed)
+        ));
+        assert!(matches!(
+            Session::handoff(&path, Some(&draft), || true),
+            Ok(Handoff::Ready)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), original);
     }
 
     #[test]

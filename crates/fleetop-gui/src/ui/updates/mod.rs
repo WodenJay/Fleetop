@@ -1,6 +1,6 @@
 mod required;
 
-use super::dp;
+use super::{dp, session::Handoff};
 use crate::update;
 use fleetop_core::daemon::{
     Client, Component,
@@ -107,17 +107,14 @@ impl crate::app::Fleetop {
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = view.update(cx, |app, cx| {
-                    let message = match app.save_for_update(window, cx) {
-                        Ok(true) => {
-                            // Only a desktop with a durable session should come back.
-                            if request(Action::Reopen, None).0.restart_desktop {
-                                cx.quit();
-                                return;
-                            }
-                            super::session::Session::clear();
-                            "Could not schedule the restart. Check that Fleetop is running and retry."
+                    let schedule = || request(Action::Reopen, None).0.restart_desktop;
+                    let message = match app.save_for_update(window, cx, schedule) {
+                        Ok(Handoff::Ready) => {
+                            cx.quit();
+                            return;
                         }
-                        Ok(false) => "Update paused. Finish or cancel the open dialog to continue.",
+                        Ok(Handoff::RestartFailed) => "Could not schedule the restart. Check that Fleetop is running and retry.",
+                        Ok(Handoff::Blocked) => "Update paused. Finish or cancel the open dialog to continue.",
                         Err(error) => {
                             eprintln!("Cannot save update session: {error}");
                             "Update paused. Fleetop could not save your work. Check disk space and write access."
