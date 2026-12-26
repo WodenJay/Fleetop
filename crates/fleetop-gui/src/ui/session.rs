@@ -32,6 +32,7 @@ fn path() -> std::path::PathBuf {
 pub(crate) enum Handoff {
     Blocked,
     RestartFailed,
+    CleanupFailed(std::io::Error),
     Ready,
 }
 
@@ -73,8 +74,11 @@ impl Session {
         if schedule() {
             return Ok(Handoff::Ready);
         }
-        if draft.is_some() {
-            fs::remove_file(path)?;
+        if draft.is_some()
+            && let Err(error) = fs::remove_file(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Ok(Handoff::CleanupFailed(error));
         }
         Ok(Handoff::RestartFailed)
     }
@@ -108,7 +112,7 @@ impl Session {
 }
 
 impl Fleetop {
-    pub fn save_for_update(
+    pub(crate) fn handoff_for_update(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -190,6 +194,17 @@ mod tests {
             Ok(Handoff::Ready)
         ));
         assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn failed_restart_distinguishes_cleanup_from_save_failure() {
+        let (_home, path) = fixture();
+        let result = Session::handoff(&path, Some(&Session::default()), || {
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            false
+        });
+        assert!(matches!(result, Ok(Handoff::CleanupFailed(_))));
     }
 
     #[test]

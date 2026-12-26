@@ -108,12 +108,16 @@ impl crate::app::Fleetop {
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = view.update(cx, |app, cx| {
                     let schedule = || request(Action::Reopen, None).0.restart_desktop;
-                    let message = match app.save_for_update(window, cx, schedule) {
+                    let message = match app.handoff_for_update(window, cx, schedule) {
                         Ok(Handoff::Ready) => {
                             cx.quit();
                             return;
                         }
                         Ok(Handoff::RestartFailed) => "Could not schedule the restart. Check that Fleetop is running and retry.",
+                        Ok(Handoff::CleanupFailed(error)) => {
+                            eprintln!("Cannot remove update draft after failed restart: {error}");
+                            "Restart failed. Fleetop saved your draft but could not clear it. Check folder permissions before retrying."
+                        }
                         Ok(Handoff::Blocked) => "Update paused. Finish or cancel the open dialog to continue.",
                         Err(error) => {
                             eprintln!("Cannot save update session: {error}");
