@@ -81,13 +81,19 @@ mod tests {
     }
 
     #[test]
-    fn expired_timer_already_owns_the_attempt() {
+    fn manual_reconnect_wakes_an_exhausted_retry_and_receives_its_result() {
         let mut host = Snapshot::default();
-        host.connection_failed_at("offline".into(), true, Instant::now(), Some(Duration::ZERO));
+        for _ in 0..3 {
+            host.fail("offline".into());
+        }
         let failure = host.failure.as_mut().unwrap();
-        let retry = Retry::new(failure);
-        assert!(!retry.reconnect(failure));
-        assert!(!retry.expedite(failure));
-        block_on(retry.wait());
+        let mut retry = Retry::new(failure);
+        let mut pending = std::pin::pin!(retry.wait());
+        assert!(block_on(poll_once(&mut pending)).is_none());
+        assert!(retry.reconnect(failure));
+        let reply = retry.subscribe();
+        assert!(block_on(poll_once(&mut pending)).is_some());
+        retry.into_reply().unwrap().send(Ok(())).unwrap();
+        assert_eq!(reply.try_recv().unwrap(), Ok(()));
     }
 }

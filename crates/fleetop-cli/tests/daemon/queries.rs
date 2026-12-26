@@ -77,6 +77,36 @@ fn simultaneous_queries_spend_one_pending_transient_retry_only() {
 }
 
 #[test]
+fn reconnect_at_an_expired_deadline_shares_the_timer_attempt() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    // The first session disconnects once. Hold the retry open until the
+    // reconnect request has competed with its immediately due timer.
+    fleet.frame("train", "disconnect");
+    let start = fleet
+        .cli(&["daemon", "start"])
+        .env("FLEETOP_TEST_STREAM", "1")
+        .env("FLEETOP_TEST_RETRY_MS", "0")
+        .output()
+        .unwrap();
+    assert!(start.status.success());
+    let mut client = fleet.client();
+    let mut feed = client.dashboard();
+    let started = std::time::Instant::now();
+    while feed.next_frame().unwrap().hosts[0].failure.is_none() {
+        assert!(started.elapsed().as_secs() < 5);
+    }
+    let rows = fleet
+        .client()
+        .reconnect_and_wait(vec!["train".into()])
+        .unwrap();
+    assert!(rows[0].outcome == fleetop_core::daemon::Outcome::Connecting);
+    fleet.sample("train", 1024);
+    assert_eq!(fleet.client().status(&[]).unwrap().summary.online, 1);
+    assert_eq!(fleet.sessions("train"), 2);
+}
+
+#[test]
 fn reconnect_reports_each_attempt_and_leaves_healthy_sessions_alone() {
     let fleet = Fleet::new();
     fleet.configure("Host train eval offline", "{}");
