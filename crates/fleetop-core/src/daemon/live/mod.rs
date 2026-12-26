@@ -1,6 +1,7 @@
 mod demand;
 pub(super) use demand::Viewer;
 mod destination;
+mod retry;
 
 use super::{
     Alert, AlertTarget, IgnoreTarget, Info, Monitoring, Settings, Status, StatusOptions, alerts,
@@ -17,6 +18,7 @@ use crate::{
 };
 use async_executor::LocalExecutor;
 use destination::{Destinations, Recheck};
+use retry::Retry;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -74,25 +76,6 @@ pub enum Outcome {
     Retrying,
     Recovered,
     Failed,
-}
-
-struct Retry {
-    wake: async_channel::Receiver<()>,
-    signal: async_channel::Sender<()>,
-    at: Option<Instant>,
-    reply: Option<mpsc::Sender<Result<(), String>>>,
-}
-
-impl Retry {
-    fn new(at: Option<Instant>) -> Self {
-        let (signal, wake) = async_channel::bounded(1);
-        Self {
-            wake,
-            signal,
-            at,
-            reply: None,
-        }
-    }
 }
 
 pub(super) type Pending = (Change, async_channel::Sender<Result<u64, String>>);
@@ -434,14 +417,14 @@ impl Live {
             let validating = destinations.checking(&host.alias);
             let outcome = if !validating
                 && let Some(retry) = retries.get_mut(&host.alias)
-                && host.failure.as_mut().is_some_and(|f| f.retry_now())
+                && host
+                    .failure
+                    .as_mut()
+                    .is_some_and(|failure| retry.reconnect(failure))
             {
-                retry.reply = wait.then(|| {
-                    let (send, recv) = mpsc::channel();
-                    attempts.push((rows.len(), recv));
-                    send
-                });
-                retry.wake.close();
+                if wait {
+                    attempts.push((rows.len(), retry.subscribe()));
+                }
                 Outcome::Retrying
             } else if aliases.is_empty() {
                 continue;
@@ -490,26 +473,20 @@ impl Live {
     ) {
         let mut attempt: Option<mpsc::Sender<Result<(), String>>> = None;
         loop {
-            let pending = {
-                let r = self.readings.lock().unwrap();
-                r.retries
-                    .get(&alias)
-                    .map(|control| (control.signal.clone(), control.at))
-            };
-            if let Some((signal, retry)) = pending {
-                if let Some(at) = retry {
-                    futures_lite::future::or(signal.closed(), async {
-                        async_io::Timer::at(at).await;
-                    })
-                    .await;
-                } else {
-                    signal.closed().await;
-                }
+            let pending = self
+                .readings
+                .lock()
+                .unwrap()
+                .retries
+                .get(&alias)
+                .map(Retry::wait);
+            if let Some(pending) = pending {
+                pending.await;
                 // A timer and a request at the deadline must share the same attempt.
                 let Some(control) = self.readings.lock().unwrap().retries.remove(&alias) else {
                     return;
                 };
-                attempt = control.reply;
+                attempt = control.into_reply();
             }
             let (send, recv) = async_channel::bounded(1);
             let connect = async {
@@ -605,7 +582,7 @@ impl Live {
             }
         };
         if let Some(failure) = &host.failure {
-            retries.insert(alias.to_owned(), Retry::new(failure.retry_at));
+            retries.insert(alias.to_owned(), Retry::new(failure));
         }
         if evidence
             && !destinations.checking(alias)
@@ -705,9 +682,8 @@ impl Live {
                     && host
                         .failure
                         .as_mut()
-                        .is_some_and(|f| f.expedite(Instant::now()))
+                        .is_some_and(|failure| retry.expedite(failure))
                 {
-                    retry.wake.close();
                     started = true;
                 }
             }

@@ -163,8 +163,7 @@ impl Readings {
             if !self.hosts.iter().any(|h| h.alias == *alias) {
                 let failure = self.destinations.parked.remove(alias);
                 if let Some(failure) = &failure {
-                    self.retries
-                        .insert(alias.clone(), Retry::new(failure.retry_at));
+                    self.retries.insert(alias.clone(), Retry::new(failure));
                 }
                 self.hosts.push(Snapshot {
                     failure,
