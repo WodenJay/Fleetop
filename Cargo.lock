@@ -1751,7 +1751,7 @@ dependencies = [
 
 [[package]]
 name = "fleetop-cli"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "crossterm",
  "fleetop-core",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "fleetop-core"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -1808,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "fleetop-gui"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "anyhow",
  "async-channel",
