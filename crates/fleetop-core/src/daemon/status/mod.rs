@@ -2,7 +2,7 @@ mod devices;
 mod inspect;
 mod jobs;
 
-use super::Settings;
+use super::{Monitoring, Settings};
 use crate::{
     filter::{Filter, Selection},
     model::{Diagnostic, Measurement, Memory, Snapshot},
@@ -56,6 +56,8 @@ impl Default for StatusOptions {
 
 #[derive(Serialize, Deserialize)]
 pub struct Status {
+    #[serde(default)]
+    monitoring: Monitoring,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ignore_targets: Vec<IgnoreTarget>,
     pub servers: Vec<Server>,
@@ -224,6 +226,10 @@ impl StatusOptions {
 }
 
 impl Status {
+    pub fn monitoring(&self) -> Monitoring {
+        self.monitoring
+    }
+
     pub(super) fn collect<'a>(
         hosts: impl Iterator<Item = &'a Snapshot>,
         settings: &Settings,
@@ -233,6 +239,19 @@ impl Status {
         removed: Vec<String>,
     ) -> Self {
         let now = OffsetDateTime::now_utc();
+        let mut effective;
+        let options = if settings.monitoring() == Monitoring::Both {
+            options
+        } else {
+            effective = options.clone();
+            if !settings.monitoring().gpu() {
+                effective.cpu_search = effective.cpu_search.or(effective.filter.search.take());
+                effective.jobs = Jobs::None;
+            } else {
+                effective.cpu = false;
+            }
+            &effective
+        };
         let mut summary = Totals::default();
         let mut groups = BTreeMap::<String, Totals>::new();
         let mut servers = Vec::new();
@@ -306,6 +325,7 @@ impl Status {
         }
         let users = crate::users::summarize(live.into_iter());
         Status {
+            monitoring: settings.monitoring(),
             servers,
             has_free_evidence,
             removed,

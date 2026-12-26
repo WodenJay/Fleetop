@@ -24,7 +24,7 @@ pub mod update;
 pub use alerts::{Alert, AlertDevice, AlertTarget, Condition, Trigger};
 pub use tray::show as open_gui;
 mod document;
-pub use document::Settings;
+pub use document::{Monitoring, Settings};
 mod live;
 pub use live::{Dashboard, Outcome, Reconnect};
 mod status;

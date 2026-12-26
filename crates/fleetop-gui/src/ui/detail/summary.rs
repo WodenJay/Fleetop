@@ -24,13 +24,35 @@ pub(super) fn summary(
     shown: &Snapshot,
     colors: &UserColors,
     width: f32,
+    cpu: bool,
     p: Colors,
 ) -> Div {
+    let columns = (((width + 10.) / 200.) as u16).max(1);
+    let columns = if cpu {
+        columns.min(5)
+    } else {
+        match columns {
+            1 => 1,
+            2 | 3 => 2,
+            _ => 4,
+        }
+    };
+    div()
+        .grid()
+        .grid_cols(columns)
+        .gap(dp(10.))
+        .when(cpu, |grid| grid.child(cpu_panel(host, shown, p)))
+        .child(ram_panel(shown, p))
+        .child(gpu_memory(shown, colors, p))
+        .children(session_panels(host, colors, p))
+}
+
+fn cpu_panel(host: &Snapshot, shown: &Snapshot, p: Colors) -> Div {
     let load = shown.load.map_or_else(|| "—".into(), |n| format!("{n:.2}"));
     let cores = host
         .cores
         .map_or_else(String::new, |n| format!("{n} cores · "));
-    let cpu = panel(p)
+    panel(p)
         .child(label("CPU", p))
         .child(
             row()
@@ -47,8 +69,10 @@ pub(super) fn summary(
                 .text_size(dp(11.5))
                 .text_color(rgb(p.muted))
                 .child(format!("{cores}Load {load}")),
-        );
-    let ram = ram_panel(shown, p);
+        )
+}
+
+pub(super) fn session_panels(host: &Snapshot, colors: &UserColors, p: Colors) -> [Div; 2] {
     let uptime = panel(p)
         .child(label("UPTIME", p))
         .child(value(host.uptime_secs.map_or_else(|| "—".into(), duration)));
@@ -62,11 +86,7 @@ pub(super) fn summary(
                 .gap(dp(4.))
                 .children(users.iter().map(|name| user(name, host, colors, p))),
         });
-    div()
-        .grid()
-        .grid_cols((((width + 10.) / 200.) as u16).min(5))
-        .gap(dp(10.))
-        .children([cpu, ram, gpu_memory(shown, colors, p), uptime, logged])
+    [uptime, logged]
 }
 
 fn gpu_memory(host: &Snapshot, colors: &UserColors, p: Colors) -> Div {

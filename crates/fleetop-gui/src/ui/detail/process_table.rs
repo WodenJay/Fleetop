@@ -60,6 +60,12 @@ pub(in crate::ui) struct Table {
 }
 
 impl Table {
+    pub(super) fn hide_cpu(&mut self) {
+        if self.column == Column::Cpu {
+            self.sort_by(Column::Gpu);
+        }
+    }
+
     fn sort_by(&mut self, by: Column) {
         self.descending = if self.column == by {
             !self.descending
@@ -109,12 +115,14 @@ impl Table {
     }
 }
 
+const CPU_WIDTH: f32 = 72.;
+const COLUMN_GAP: f32 = 10.;
 const COLUMNS: [(Column, &str, f32); 7] = [
     (Column::User, "USER", 124.),
     (Column::Pid, "PID", 68.),
     (Column::Gpu, "GPU", 90.),
     (Column::Memory, "GPU MEM", 96.),
-    (Column::Cpu, "CPU", 72.),
+    (Column::Cpu, "CPU", CPU_WIDTH),
     (Column::Runtime, "RUNTIME", 88.),
     (Column::Command, "COMMAND", 0.),
 ];
@@ -183,6 +191,7 @@ impl Table {
         rules: &[IgnoreRule],
         users: &metrics::UserColors,
         width: f32,
+        cpu: bool,
         cx: &Context<Fleetop>,
     ) -> Div {
         let colors = palette(cx);
@@ -227,14 +236,18 @@ impl Table {
                     },
                 ));
         }
+        let columns = COLUMNS
+            .iter()
+            .enumerate()
+            .filter(|(_, (column, ..))| cpu || *column != Column::Cpu);
         let header = row()
             .h(dp(34.))
             .px(dp(14.))
-            .gap(dp(10.))
+            .gap(dp(COLUMN_GAP))
             .bg(rgb(colors.raised))
             .text_size(dp(10.5))
             .font_weight(FontWeight::SEMIBOLD)
-            .children(COLUMNS.iter().enumerate().map(|(i, &(by, label, _))| {
+            .children(columns.map(|(i, &(by, label, _))| {
                 let label = match (qualified, by) {
                     (true, Column::Gpu) => "DEVICE",
                     (true, Column::Memory) => "DEVICE MEM",
@@ -264,7 +277,11 @@ impl Table {
         let body = panel(colors)
             .p_0()
             .gap_0()
-            .w(dp(width.max(820.)))
+            .w(dp(width.max(if cpu {
+                820.
+            } else {
+                820. - CPU_WIDTH - COLUMN_GAP
+            })))
             .overflow_hidden()
             .child(header)
             .children(rows.into_iter().map(|(p, open, ignored)| {
@@ -273,7 +290,7 @@ impl Table {
                 } else {
                     None
                 };
-                process(p, open, rule, host, users, cx)
+                process(p, open, rule, host, users, cpu, cx)
             }));
         div()
             .child(title.child(if qualified {
@@ -291,6 +308,7 @@ fn process(
     rule: Option<&IgnoreRule>,
     host: &Snapshot,
     users: &metrics::UserColors,
+    cpu: bool,
     cx: &Context<Fleetop>,
 ) -> impl IntoElement {
     let colors = palette(cx);
@@ -302,7 +320,7 @@ fn process(
         .join(if qualified { ", " } else { "," });
     let cell = |i| cell(i, qualified);
     let cells = row()
-        .gap(dp(10.))
+        .gap(dp(COLUMN_GAP))
         .h(dp(36.))
         .font_family(MONO)
         .text_size(dp(12.))
@@ -317,12 +335,14 @@ fn process(
         )
         .child(cell(2).child(devices))
         .child(cell(3).child(metrics::allocation(p.memory_mib())))
-        .child(
-            cell(4).child(
-                p.cpu_percent
-                    .map_or_else(|| "—".into(), |n| format!("{n:.1}%")),
-            ),
-        )
+        .when(cpu, |r| {
+            r.child(
+                cell(4).child(
+                    p.cpu_percent
+                        .map_or_else(|| "—".into(), |n| format!("{n:.1}%")),
+                ),
+            )
+        })
         .child(cell(5).child(p.runtime_secs.map_or_else(|| "—".into(), duration)))
         .child(cell(6).child(if rule.is_some() {
             format!("Ignored · {command}")
@@ -490,6 +510,17 @@ ps 33 lee 90.0 300
         let rows = table.rows(&host);
         assert_eq!(rows[0].0.pid, 9);
         assert!(rows[1].1);
+    }
+
+    #[test]
+    fn hiding_cpu_restores_device_order_without_changing_other_sorts() {
+        let mut table = Table::default();
+        table.sort_by(Column::Cpu);
+        table.hide_cpu();
+        assert!(table.column == Column::Gpu && !table.descending);
+        table.sort_by(Column::Memory);
+        table.hide_cpu();
+        assert!(table.column == Column::Memory && table.descending);
     }
 
     #[test]

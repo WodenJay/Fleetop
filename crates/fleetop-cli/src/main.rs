@@ -89,6 +89,18 @@ impl Options {
         None
     }
 
+    fn require_gpu(&self, command: &str) -> Option<ExitCode> {
+        let error = match Client::monitoring() {
+            Ok(mode) => Error::disabled(mode.require_gpu().err()?),
+            Err(ref e) if let Some(code) = self.mismatch(command, e) => return Some(code),
+            Err(e) => Error {
+                code: "settings_read",
+                ..Error::input(e.to_string())
+            },
+        };
+        Some(output::failure(command, self.json, 1, &[error]))
+    }
+
     fn mismatch(&self, command: &str, error: &std::io::Error) -> Option<ExitCode> {
         incompatible(error).map(|version| update::mismatch(command, self.json, version))
     }

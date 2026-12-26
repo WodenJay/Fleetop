@@ -43,6 +43,13 @@ impl Client {
         Ok((aliases, settings.organization))
     }
 
+    pub fn monitoring() -> io::Result<Monitoring> {
+        if let Some(mut client) = Self::connect()? {
+            return Ok(client.settings()?.1.monitoring());
+        }
+        Ok(crate::inventory::current::<Settings>()?.1.monitoring())
+    }
+
     fn settings(&mut self) -> io::Result<(Vec<String>, Settings, u64)> {
         send(&mut self.conn, Request::Inventory)?;
         receive(&mut self.conn)

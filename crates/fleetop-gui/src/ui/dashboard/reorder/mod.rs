@@ -158,7 +158,7 @@ impl Fleetop {
             ));
         }
         if state.view.is_some_and(|(_, mode, _, cpu)| {
-            cpu != self.layout.cpu_view || mode != self.layout.mode
+            cpu != self.layout.cpu_view() || mode != self.layout.mode
         }) && state.scroll.offset().y < px(0.)
         {
             let viewport = state.scroll.bounds();
@@ -171,7 +171,7 @@ impl Fleetop {
                 .map(|(alias, b)| (alias.clone(), b.origin.y.max(viewport.origin.y)));
             window.request_animation_frame();
         }
-        let view = (width, self.layout.mode, searching, self.layout.cpu_view);
+        let view = (width, self.layout.mode, searching, self.layout.cpu_view());
         if state.view.replace(view) != Some(view) {
             state.positions.retain(|_| false);
         } else {

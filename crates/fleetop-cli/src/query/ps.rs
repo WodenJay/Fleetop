@@ -140,7 +140,10 @@ impl Flags {
                 if self.ignored {
                     serde_json::json!({"rules": rules, "servers": servers})
                 } else {
-                    serde_json::json!({"jobs": usable.then_some(&jobs), "servers": servers})
+                    super::monitored_data(
+                        status.monitoring(),
+                        serde_json::json!({"jobs": usable.then_some(&jobs), "servers": servers}),
+                    )
                 },
                 errors,
             );
@@ -172,11 +175,15 @@ impl Flags {
                 }),
             );
         } else {
-            self.render(options, &jobs);
+            self.render(options, &jobs, status.monitoring().cpu());
         }
     }
 
-    pub(super) fn render_server(options: &Options, server: &fleetop_core::daemon::Server) {
+    pub(super) fn render_server(
+        options: &Options,
+        server: &fleetop_core::daemon::Server,
+        cpu: bool,
+    ) {
         let mut rows: Vec<_> = server
             .jobs
             .iter()
@@ -191,7 +198,7 @@ impl Flags {
             ..Default::default()
         };
         flags.sort(&mut rows);
-        flags.render(options, &rows);
+        flags.render(options, &rows, cpu);
     }
 
     fn sort(&self, jobs: &mut [Row<'_>]) {
@@ -201,7 +208,7 @@ impl Flags {
         });
     }
 
-    fn render(&self, options: &Options, jobs: &[Row<'_>]) {
+    fn render(&self, options: &Options, jobs: &[Row<'_>], cpu: bool) {
         let rows: Vec<_> = jobs
             .iter()
             .map(|row| {
@@ -242,7 +249,7 @@ impl Flags {
                 "PID",
                 "Devices MiB",
                 "Total MiB",
-                "CPU",
+                if cpu { "CPU" } else { "" },
                 "Age s",
                 if self.full_command {
                     "Command"

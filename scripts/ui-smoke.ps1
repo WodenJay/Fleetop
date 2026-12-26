@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|update|incompatible|notes|draft|select|alerts|accelerators|users|filters|about|cpu runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|update|incompatible|notes|draft|select|alerts|accelerators|users|filters|about|cpu|monitoring runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','update','incompatible','notes','draft','select','alerts','accelerators','users','filters','about','cpu')][string]$Scenario,
+    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','update','incompatible','notes','draft','select','alerts','accelerators','users','filters','about','cpu','monitoring')][string]$Scenario,
     [switch]$OwnFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -108,7 +108,7 @@ for ($n = 1; $n -le 11; $n++) {
         }
     }
     $sample = $frame + '@fleetop:gpu-status 0' + '@fleetop:process' + $rows
-    if ($Scenario -eq 'cpu') {
+    if ($Scenario -in 'cpu','monitoring') {
         $threads = @(64,128,32,96,192,8)[($n-1)%6]
         $sample = foreach ($t in 1..2) {
             $frame + '@fleetop:gpu-status 0' + '@fleetop:process' + $rows
@@ -383,6 +383,27 @@ function Test-Interaction($process) {
         Capture filtered
     }
     switch ($Scenario) {
+        'monitoring' {
+            Click 968 24
+            Capture general
+            Click 1058 518
+            Capture gpu-settings
+            Click 1058 577
+            Wait-Frames $window 300
+            if ((Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).monitoring -ne 'gpu_only') { throw 'Last monitor was not locked' }
+            Click 48 102
+            Capture gpu-only
+            Click 968 24
+            Wait-Frames $window 400
+            Click 1058 518
+            Wait-Frames $window 400
+            Click 1058 577
+            Capture cpu-settings
+            if ((Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).monitoring -ne 'cpu_only') { throw 'GPU did not switch off' }
+            Click 48 102
+            Capture cpu-only
+            if ((Changes gpu-only cpu-only 35 175 950 350) -lt 500) { throw 'Resource view did not follow monitoring' }
+        }
         'cpu' {
             Click 610 24
             Capture cpu

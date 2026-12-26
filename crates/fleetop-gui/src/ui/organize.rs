@@ -75,8 +75,7 @@ impl DialogDraft {
 }
 
 pub(super) fn alert_bell(app: &Fleetop, alias: &str) -> Option<Icon> {
-    app.sessions
-        .alert_armed(alias)
+    (app.layout.shared.monitoring().gpu() && app.sessions.alert_armed(alias))
         .then(|| Icon::new(assets::IconName::Bell).size(dp(13.)))
 }
 
@@ -206,16 +205,18 @@ pub(super) fn menu(
             .scrollable(true)
             .item(action("Copy SSH command", Change::Copy))
             .item(action("Open terminal", Change::Terminal))
-            .item(action(
-                match (qualified, armed) {
-                    (true, true) => "Cancel availability alert",
-                    (true, false) => "Notify when a device frees",
-                    (false, true) => "Cancel GPU alert",
-                    (false, false) => "Notify when a GPU frees",
-                },
-                Change::Alert(!armed),
-            ))
-            .item(action(custom, Change::CustomAlert))
+            .when(layout.shared.monitoring().gpu(), |menu| {
+                menu.item(action(
+                    match (qualified, armed) {
+                        (true, true) => "Cancel availability alert",
+                        (true, false) => "Notify when a device frees",
+                        (false, true) => "Cancel GPU alert",
+                        (false, false) => "Notify when a GPU frees",
+                    },
+                    Change::Alert(!armed),
+                ))
+                .item(action(custom, Change::CustomAlert))
+            })
             .separator()
             .item(action(
                 if pinned { "Unpin" } else { "Pin to top" },

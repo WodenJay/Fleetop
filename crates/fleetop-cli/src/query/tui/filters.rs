@@ -58,6 +58,9 @@ impl super::App {
         }
         if view == View::Inspect {
             active.aliases = self.selected.iter().map(|k| k.alias.clone()).collect();
+            if !self.monitoring.gpu() {
+                active.options.jobs = Jobs::None;
+            }
         }
         active
     }
@@ -65,6 +68,12 @@ impl super::App {
     pub(super) fn edited_filters(&self, text: &str) -> Result<Filters, String> {
         let mut filters = self.filters.clone();
         filters.edit(self.view, text)?;
+        if filters.sort.as_deref() == Some("cpu") {
+            self.monitoring.require_cpu().map_err(|e| e.to_string())?;
+        }
+        if filters.device_constraints() && self.view == View::Status {
+            self.monitoring.require_gpu().map_err(|e| e.to_string())?;
+        }
         if self.cpu && self.view == View::Status {
             filters.restore_device_constraints(&self.filters)?;
         }

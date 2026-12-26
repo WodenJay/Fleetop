@@ -29,10 +29,13 @@ pub fn table<'a, const N: usize>(
     let columns = terminal_size::terminal_size_of(&stdout).map_or(80, |(w, _)| usize::from(w.0));
     let mut lines = vec![header.map(String::from)];
     lines.extend(rows.map(|row| row.map(cell)));
-    let mut widths: [usize; N] =
-        std::array::from_fn(|i| lines.iter().map(|line| line[i].width()).max().unwrap());
+    let visible: Vec<_> = (0..N).filter(|&i| !header[i].is_empty()).collect();
+    let mut widths: Vec<_> = visible
+        .iter()
+        .map(|&i| lines.iter().map(|line| line[i].width()).max().unwrap())
+        .collect();
     if !options.wide {
-        let available = columns.saturating_sub(2 * (N - 1));
+        let available = columns.saturating_sub(2 * visible.len().saturating_sub(1));
         while widths.iter().sum::<usize>() > available {
             let Some(width) = widths.iter_mut().max().filter(|w| **w > 3) else {
                 break;
@@ -40,9 +43,10 @@ pub fn table<'a, const N: usize>(
             *width -= 1;
         }
     }
-    for (index, line) in lines.into_iter().enumerate() {
+    for (index, mut line) in lines.into_iter().enumerate() {
         let mut text = String::new();
-        for (i, mut value) in line.into_iter().enumerate() {
+        for (i, &column) in visible.iter().enumerate() {
+            let value = &mut line[column];
             if value.width() > widths[i] {
                 let mut used = 0;
                 let end = value
@@ -55,8 +59,8 @@ pub fn table<'a, const N: usize>(
                 value.truncate(end);
                 value.push('…');
             }
-            text.push_str(&value);
-            if i + 1 < N {
+            text.push_str(value);
+            if i + 1 < visible.len() {
                 text.push_str(&" ".repeat(widths[i].saturating_sub(value.width()) + 2));
             }
         }
@@ -79,6 +83,13 @@ pub struct Error {
 }
 
 impl Error {
+    pub fn disabled(error: io::Error) -> Self {
+        Self {
+            code: "monitoring_disabled",
+            ..Self::input(error.to_string())
+        }
+    }
+
     pub fn removed(status: &fleetop_core::daemon::Status) -> Vec<Self> {
         status
             .removed

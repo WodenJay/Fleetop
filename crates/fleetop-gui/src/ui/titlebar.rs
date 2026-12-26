@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+use fleetop_core::daemon::Monitoring;
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -56,7 +57,7 @@ pub(super) fn vendor_summary(totals: &Totals, narrow: bool) -> Div {
 
 impl Fleetop {
     pub(super) fn set_cpu_view(&mut self, cpu: bool, cx: &mut Context<Self>) {
-        if self.layout.cpu_view != cpu {
+        if self.layout.shared.monitoring() == Monitoring::Both && self.layout.cpu_view != cpu {
             self.layout.cpu_view = cpu;
             self.layout.save();
             cx.notify();
@@ -190,7 +191,7 @@ impl Fleetop {
             .text_size(dp(11.))
             .text_color(rgb(palette(cx).muted))
             .map(|row| {
-                if self.layout.cpu_view {
+                if self.layout.cpu_view() {
                     row.child(super::cpu::summary(self.sessions.hosts()))
                 } else if counts.nvidia_only() {
                     let c = counts.nvidia();
@@ -320,45 +321,48 @@ impl Fleetop {
             .occlude()
             .gap(dp(4.))
             .when(!settings, |bar| {
-                let reserved = if labels { 746. } else { 643. };
+                let switch = self.layout.shared.monitoring() == Monitoring::Both;
+                let reserved = if labels { 746. } else { 643. } - if switch { 0. } else { 94. };
                 let full = (width - reserved).clamp(70., 260.);
                 let t = self.motion.search;
                 let search = div()
                     .w(dp(26. + (full - 26.) * t))
                     .min_w_0()
                     .overflow_hidden();
-                bar.child(self.resource_switch(cx).flex_shrink_0())
-                    .child(self.mode_switch(labels, cx).flex_shrink_0())
-                    .child(if t == 0. && self.motion.search_frame.is_none() {
-                        search.child(
-                            Button::new("search")
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(IconName::Search))
-                                .tooltip("Filter hosts (Ctrl K)")
-                                .on_click(
-                                    cx.listener(|app, _, window, cx| app.focus_search(window, cx)),
-                                ),
-                        )
-                    } else {
-                        search.child(
-                            Input::new(&self.search)
-                                .small()
-                                .cleanable(true)
-                                .prefix(Icon::new(IconName::Search).small())
-                                .when(
-                                    full >= 200. && self.search.read(cx).value().is_empty(),
-                                    |input| {
-                                        input.suffix(
-                                            div()
-                                                .text_size(dp(10.))
-                                                .text_color(rgb(p.muted))
-                                                .child("Ctrl K"),
-                                        )
-                                    },
-                                ),
-                        )
-                    })
+                bar.when(switch, |bar| {
+                    bar.child(self.resource_switch(cx).flex_shrink_0())
+                })
+                .child(self.mode_switch(labels, cx).flex_shrink_0())
+                .child(if t == 0. && self.motion.search_frame.is_none() {
+                    search.child(
+                        Button::new("search")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Search))
+                            .tooltip("Filter hosts (Ctrl K)")
+                            .on_click(
+                                cx.listener(|app, _, window, cx| app.focus_search(window, cx)),
+                            ),
+                    )
+                } else {
+                    search.child(
+                        Input::new(&self.search)
+                            .small()
+                            .cleanable(true)
+                            .prefix(Icon::new(IconName::Search).small())
+                            .when(
+                                full >= 200. && self.search.read(cx).value().is_empty(),
+                                |input| {
+                                    input.suffix(
+                                        div()
+                                            .text_size(dp(10.))
+                                            .text_color(rgb(p.muted))
+                                            .child("Ctrl K"),
+                                    )
+                                },
+                            ),
+                    )
+                })
             })
             .when(!settings && !hidden.is_empty(), |bar| {
                 bar.child(
@@ -409,7 +413,7 @@ impl Fleetop {
             })
             .child(gear);
         let summary = || {
-            if self.layout.cpu_view && !settings {
+            if self.layout.cpu_view() && (!settings || !self.layout.shared.monitoring().gpu()) {
                 row()
                     .text_size(dp(12.))
                     .text_color(rgb(p.secondary))

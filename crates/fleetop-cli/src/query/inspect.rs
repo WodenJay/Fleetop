@@ -55,7 +55,12 @@ pub(super) fn report(options: &Options, status: &Status, outcome: &str, errors: 
         if let Some(history) = &info.history {
             data["history"] = json!(history);
         }
-        output::report("inspect", outcome, data, errors);
+        output::report(
+            "inspect",
+            outcome,
+            super::monitored_data(status.monitoring(), data),
+            errors,
+        );
         return;
     }
     let state = match s.state {
@@ -85,13 +90,17 @@ pub(super) fn report(options: &Options, status: &Status, outcome: &str, errors: 
     }
     if s.error.is_none() {
         line("\nSystem");
-        line(format_args!(
-            "CPU: {}%   Cores: {}   Load: {}   Uptime: {}s",
-            value(s.cpu_percent),
-            value(info.cores),
-            value(info.load),
-            value(info.uptime_seconds)
-        ));
+        if status.monitoring().cpu() {
+            line(format_args!(
+                "CPU: {}%   Cores: {}   Load: {}   Uptime: {}s",
+                value(s.cpu_percent),
+                value(info.cores),
+                value(info.load),
+                value(info.uptime_seconds)
+            ));
+        } else {
+            line(format_args!("Uptime: {}s", value(info.uptime_seconds)));
+        }
         line(format_args!(
             "Memory: {}/{} MiB used",
             value(s.memory.used_mib),
@@ -105,6 +114,8 @@ pub(super) fn report(options: &Options, status: &Status, outcome: &str, errors: 
             }
         });
         line(format_args!("Logged in: {}", value(users)));
+    }
+    if s.error.is_none() && status.monitoring().gpu() {
         line("\nAccelerators");
         if s.devices.is_empty() {
             line(if errors.iter().any(|e| e.vendor.is_some()) {
@@ -126,7 +137,7 @@ pub(super) fn report(options: &Options, status: &Status, outcome: &str, errors: 
         match &s.jobs {
             None => line("—"),
             Some(jobs) if jobs.is_empty() => line("No visible jobs"),
-            Some(_) => super::ps::Flags::render_server(options, s),
+            Some(_) => super::ps::Flags::render_server(options, s, status.monitoring().cpu()),
         }
     }
     line("\nNote");
@@ -140,10 +151,12 @@ pub(super) fn report(options: &Options, status: &Status, outcome: &str, errors: 
         line("No note");
     }
     if let Some(history) = &info.history {
-        line("\nHistory · last 60s · low ▁ to high █ · — missing");
         let now = OffsetDateTime::now_utc();
-        let mut rows = vec![["CPU %".to_owned(), trend(now, &history.cpu_percent)]];
-        for d in &history.devices {
+        let mut rows = vec![];
+        if status.monitoring().cpu() {
+            rows.push(["CPU %".to_owned(), trend(now, &history.cpu_percent)]);
+        }
+        for d in history.devices.iter().filter(|_| status.monitoring().gpu()) {
             let label = format!("{} {}", d.vendor.label(), d.physical);
             rows.push([
                 format!("{label} util %"),
@@ -151,6 +164,10 @@ pub(super) fn report(options: &Options, status: &Status, outcome: &str, errors: 
             ]);
             rows.push([format!("{label} mem %"), trend(now, &d.memory_percent)]);
         }
+        if rows.is_empty() {
+            return;
+        }
+        line("\nHistory · last 60s · low ▁ to high █ · — missing");
         output::table(
             options,
             ["Reading", "Oldest → newest"],

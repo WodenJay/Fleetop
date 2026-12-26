@@ -106,7 +106,7 @@ pub(super) fn card(
         }));
     let name = app.layout.display_name(&host.alias);
     let menu = organize::menu(&host.alias, cx);
-    if app.layout.cpu_view {
+    if app.layout.cpu_view() {
         let card = crate::ui::cpu::card(card, host, app, cx).context_menu(menu);
         return with_checkbox(card, app, &host.alias, cx)
             .min_w_0()
@@ -182,57 +182,57 @@ pub(super) fn card(
     let busy = super::rows(host, app)
         .filter(|g| g.occupancy == crate::model::Occupancy::Taken)
         .count();
-    let metrics = row()
-        .gap(dp(6.))
-        .h(dp(18.))
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .text_size(dp(11.))
-        .text_color(rgb(p.muted))
-        .child("CPU")
-        .child(
-            div()
-                .w(dp(52.))
-                .min_w(dp(8.))
-                .h(dp(16.))
-                .child(crate::ui::chart::chart(
-                    &host.cpu_history,
-                    None,
-                    p.secondary,
-                )),
-        )
-        .child(
-            div()
-                .font_family(MONO)
-                .text_color(rgb(p.secondary))
-                .child(percent(shown.cpu_percent)),
-        )
-        .child(div().ml(dp(8.)).child("RAM"))
-        .child(ram_bar(ram, 4., p).w(dp(38.)).min_w(dp(8.)))
-        .child(
-            div()
-                .font_family(MONO)
-                .text_color(rgb(p.secondary))
-                .child(memory(ram)),
-        )
-        .when(!qualified && cols >= 4, |r| {
-            r.child(div().flex_1())
-                .child(
-                    div()
-                        .ml(dp(8.))
-                        .font_family(MONO)
-                        .child(format!("{busy}/{count} in use")),
-                )
-                .when(mine > 0, |r| {
-                    r.child(
-                        row()
-                            .gap(dp(4.))
-                            .text_color(rgb(p.mine))
-                            .child(dot(p.mine))
-                            .child(format!("{mine} yours")),
+    let cpu = app.layout.shared.monitoring().cpu();
+    let metrics =
+        row()
+            .gap(dp(6.))
+            .h(dp(18.))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_size(dp(11.))
+            .text_color(rgb(p.muted))
+            .when(cpu, |r| {
+                r.child("CPU")
+                    .child(div().w(dp(52.)).min_w(dp(8.)).h(dp(16.)).child(
+                        crate::ui::chart::chart(&host.cpu_history, None, p.secondary),
+                    ))
+                    .child(
+                        div()
+                            .font_family(MONO)
+                            .text_color(rgb(p.secondary))
+                            .child(percent(shown.cpu_percent)),
                     )
-                })
-        });
+            })
+            .child(div().when(cpu, |d| d.ml(dp(8.))).child("RAM"))
+            .child(
+                ram_bar(ram, 4., p)
+                    .w(dp(if cpu { 38. } else { 90. }))
+                    .min_w(dp(8.)),
+            )
+            .child(
+                div()
+                    .font_family(MONO)
+                    .text_color(rgb(p.secondary))
+                    .child(memory(ram)),
+            )
+            .when(!qualified && cols >= 4, |r| {
+                r.child(div().flex_1())
+                    .child(
+                        div()
+                            .ml(dp(8.))
+                            .font_family(MONO)
+                            .child(format!("{busy}/{count} in use")),
+                    )
+                    .when(mine > 0, |r| {
+                        r.child(
+                            row()
+                                .gap(dp(4.))
+                                .text_color(rgb(p.mine))
+                                .child(dot(p.mine))
+                                .child(format!("{mine} yours")),
+                        )
+                    })
+            });
     let body = div()
         .id("host-body")
         .flex()

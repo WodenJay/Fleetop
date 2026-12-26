@@ -1,5 +1,6 @@
 use super::settings::SettingsPanel;
 use crate::{app::Fleetop, settings::Mode};
+use fleetop_core::daemon::Monitoring;
 use gpui_kit::{
     Context, Focusable, KeyDownEvent, Keystroke, Modifiers, Subscription, Window,
     component::WindowExt,
@@ -30,6 +31,7 @@ enum ViewKey {
 
 #[derive(Default)]
 struct KeyState {
+    monitoring: Monitoring,
     dialog: bool,
     recording: bool,
     note: bool,
@@ -76,7 +78,11 @@ impl KeyState {
             "," if primary => ToggleSettings,
             _ if self.settings => Pass,
             "o" if primary => ToggleMode,
-            "r" if stroke.modifiers == Modifiers::none() && !editing && !self.dragging => {
+            "r" if self.monitoring == Monitoring::Both
+                && stroke.modifiers == Modifiers::none()
+                && !editing
+                && !self.dragging =>
+            {
                 ToggleResource
             }
             "k" if primary && !editing => FocusSearch,
@@ -94,6 +100,7 @@ impl Fleetop {
         cx: &mut Context<Self>,
     ) -> Shortcut {
         KeyState {
+            monitoring: self.layout.shared.monitoring(),
             dialog: window.has_active_dialog(cx),
             recording: self.settings.as_ref().is_some_and(SettingsPanel::recording),
             note: self.overlays.editing() || self.layout.pending_note.is_some(),
@@ -196,7 +203,7 @@ impl Fleetop {
 
 #[cfg(test)]
 mod tests {
-    use super::{KeyState, Keystroke, Shortcut::*, ViewKey::*};
+    use super::{KeyState, Keystroke, Monitoring, Shortcut::*, ViewKey::*};
 
     fn key(key: &'static str) -> Keystroke {
         Keystroke::parse(key).unwrap()
@@ -209,6 +216,9 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(state.resolve(&key("r")), ToggleResource);
+        state.monitoring = Monitoring::CpuOnly;
+        assert_eq!(state.resolve(&key("r")), Pass);
+        state.monitoring = Monitoring::Both;
         state.input_focused = true;
         assert_eq!(state.resolve(&key("r")), Pass);
         state.input_focused = false;

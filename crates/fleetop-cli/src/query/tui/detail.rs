@@ -51,20 +51,21 @@ pub(super) fn lines(
     let info = status.inspection.as_ref();
     let bar_width = usize::from(width.min(60));
     if live && let Some(info) = info {
-        add(format!(
-            "CPU {}   RAM {}",
-            percent(server.cpu_percent),
-            memory(&server.memory)
-        )
-        .into());
+        let (cpu, load) = if status.monitoring().cpu() {
+            (
+                format!("CPU {}   ", percent(server.cpu_percent)),
+                format!(
+                    "{} cores   Load {}   ",
+                    value(info.cores.or_else(|| server.cpu.as_ref()?.cores)),
+                    value(info.load)
+                ),
+            )
+        } else {
+            Default::default()
+        };
+        add(format!("{cpu}RAM {}", memory(&server.memory)).into());
         add(super::cards::bar(&server.memory, None, bar_width).into());
-        add(format!(
-            "{} cores   Load {}   Uptime {}",
-            value(info.cores.or_else(|| server.cpu.as_ref()?.cores)),
-            value(info.load),
-            duration(info.uptime_seconds)
-        )
-        .into());
+        add(format!("{load}Uptime {}", duration(info.uptime_seconds)).into());
         let logins = info.logged_in.as_ref().map(|names| {
             if names.is_empty() {
                 "none".into()
@@ -120,11 +121,15 @@ fn devices(
         Line::from(format!("{label}  {}", trend(now, points, columns))).light_blue()
     };
     let history = info.and_then(|i| i.history.as_ref());
-    if let Some(history) = history {
+    if let Some(history) = history
+        && (status.monitoring().cpu() || !history.devices.is_empty())
+    {
         add(Line::from("HISTORY  Last 60s → now  (· missing)")
             .light_cyan()
             .bold());
-        add(chart("CPU", &history.cpu_percent));
+        if status.monitoring().cpu() {
+            add(chart("CPU", &history.cpu_percent));
+        }
         for d in history.devices.iter().filter(|d| d.id.is_none()) {
             add(format!("{} (history only)", d.vendor.device_label(&d.physical)).into());
             add(chart("Use", &d.utilization_percent));
@@ -221,10 +226,14 @@ fn devices(
                 ))
                 .bold()
                 .fg(name.map_or(Color::Reset, super::login_color)));
+                let cpu = if status.monitoring().cpu() {
+                    format!("CPU {}  ", value(job.cpu_percent.map(|n| format!("{n}%"))))
+                } else {
+                    String::new()
+                };
                 add(format!(
-                    "Running {}  CPU {}  Memory {} MiB",
+                    "Running {}  {cpu}Memory {} MiB",
                     duration(job.runtime_seconds),
-                    value(job.cpu_percent.map(|n| format!("{n}%"))),
                     value(job.memory_mib)
                 )
                 .into());

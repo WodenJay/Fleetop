@@ -204,6 +204,7 @@ impl Fleetop {
                                 view.clone(),
                                 panel,
                                 self.layout.window_hotkey.as_deref(),
+                                self.layout.shared.monitoring(),
                             ))
                             .page(appearance::page(view.clone()))
                             .page(terminal::page(

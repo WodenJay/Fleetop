@@ -54,7 +54,7 @@ fn ambiguous_pids_switch_to_xml_until_reconnect() {
 *) exit 2 ;;
 esac"#
     );
-    let scheduler = scheduled_script(0);
+    let scheduler = scheduled_script(0, Monitoring::Both);
     let (start, end) = scheduler.split_once("while :; do").unwrap();
     let session = format!(
         r#"{start}for round_number in 1 2; do{end}

@@ -34,19 +34,23 @@ fn help(action: &str) {
     ));
 }
 
-fn record(alert: &Alert) -> Value {
+fn record(alert: &Alert, gpu: bool) -> Value {
     let mut row = json!(alert);
     row["state"] = json!(if alert.triggered.is_some() {
         "triggered"
+    } else if !gpu {
+        "paused"
     } else {
         "waiting"
     });
     row
 }
 
-fn show(alert: &Alert) {
+fn show(alert: &Alert, gpu: bool) {
     let state = if alert.triggered.is_some() {
         "Triggered"
+    } else if !gpu {
+        "Paused (GPU Monitoring is off)"
     } else {
         "Waiting"
     };
@@ -177,6 +181,9 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     }
     match (action, value) {
         ("add", _) => {
+            if let Some(code) = options.require_gpu(command) {
+                return code;
+            }
             let target = if let Some(group) = scope.groups.pop() {
                 AlertTarget::Group(group)
             } else if value.is_some() {
@@ -197,9 +204,9 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                 Err(e) => return failure(e),
             };
             if options.json {
-                output::report(command, "success", record(&alert), &[]);
+                output::report(command, "success", record(&alert, true), &[]);
             } else {
-                show(&alert);
+                show(&alert, true);
             }
         }
         ("remove", Some(id)) => {
@@ -217,18 +224,22 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
                 Ok(alerts) => alerts,
                 Err(e) => return failure(e),
             };
+            let gpu = match Client::monitoring() {
+                Ok(mode) => mode.gpu(),
+                Err(e) => return failure(e),
+            };
             if options.json {
                 output::report(
                     command,
                     "success",
-                    json!({"alerts": alerts.iter().map(record).collect::<Vec<_>>() }),
+                    json!({"alerts": alerts.iter().map(|alert| record(alert, gpu)).collect::<Vec<_>>() }),
                     &[],
                 );
             } else if alerts.is_empty() {
                 output::line("No alerts.");
             } else {
                 for alert in &alerts {
-                    show(alert);
+                    show(alert, gpu);
                 }
             }
         }

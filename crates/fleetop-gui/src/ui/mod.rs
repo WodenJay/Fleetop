@@ -192,7 +192,7 @@ impl TileTransition {
 impl Fleetop {
     fn filter(&self, cx: &App) -> Filter {
         let mut filter = Filter::new(&self.search.read(cx).value());
-        if self.layout.cpu_view {
+        if self.layout.cpu_view() {
             filter.cpu = true;
         } else if !self.layout.users_view || self.layout.tile {
             filter.criteria = self.filters.criteria.clone();

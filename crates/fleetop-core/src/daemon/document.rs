@@ -93,9 +93,79 @@ pub struct Settings {
     pub ignored: std::collections::HashMap<String, Vec<crate::model::IgnoreRule>>,
     // An older client omits this when committing unrelated settings.
     pub lazy_stream: Option<bool>,
+    pub monitoring: Option<Monitoring>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Monitoring {
+    #[default]
+    Both,
+    CpuOnly,
+    GpuOnly,
+}
+
+impl Monitoring {
+    pub(super) fn restrict(self, host: &mut crate::model::Snapshot) {
+        if !self.cpu() {
+            host.cpu = Default::default();
+            host.cpu_percent = None;
+            host.cpu_history.clear();
+            host.cores = None;
+            host.load = None;
+            for job in host
+                .processes
+                .iter_mut()
+                .flatten()
+                .chain(&mut host.ignored_processes)
+            {
+                job.cpu_percent = None;
+            }
+        }
+        if !self.gpu() {
+            host.gpus.clear();
+            host.absent_charts.clear();
+            host.diagnostics.clear();
+            host.vendor_errors.clear();
+            host.processes = None;
+            host.ignored_processes.clear();
+        }
+    }
+
+    pub fn require_gpu(self) -> io::Result<()> {
+        if !self.gpu() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "GPU Monitoring is off. Enable it in Settings → General.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn require_cpu(self) -> io::Result<()> {
+        if !self.cpu() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "CPU Monitoring is off. Enable it in Settings → General.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn cpu(self) -> bool {
+        self != Self::GpuOnly
+    }
+
+    pub fn gpu(self) -> bool {
+        self != Self::CpuOnly
+    }
 }
 
 impl Settings {
+    pub fn monitoring(&self) -> Monitoring {
+        self.monitoring.unwrap_or_default()
+    }
+
     pub fn lazy_stream(&self) -> bool {
         self.lazy_stream.unwrap_or(true)
     }
@@ -120,6 +190,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitoring_defaults_to_both_and_round_trips_single_modes() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.monitoring(), Monitoring::Both);
+        for mode in [Monitoring::CpuOnly, Monitoring::GpuOnly] {
+            settings.monitoring = Some(mode);
+            let saved = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+            assert_eq!(Document::open(saved).unwrap().settings.monitoring(), mode);
+        }
+    }
 
     #[test]
     fn lazy_stream_defaults_on_and_preserves_an_explicit_opt_out() {

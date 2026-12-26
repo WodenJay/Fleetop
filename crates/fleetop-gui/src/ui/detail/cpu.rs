@@ -2,7 +2,13 @@ use super::summary::{ram_panel, value};
 use super::*;
 use crate::ui::{cpu, metrics::percent};
 
-pub(super) fn detail(host: &Snapshot, shown: &Snapshot, width: f32, cx: &Context<Fleetop>) -> Div {
+pub(super) fn detail(
+    host: &Snapshot,
+    shown: &Snapshot,
+    width: f32,
+    session: Option<&metrics::UserColors>,
+    cx: &Context<Fleetop>,
+) -> Div {
     let p = palette(cx);
     let cpu = panel(p)
         .child(label("CPU · 60s", p))
@@ -47,6 +53,16 @@ pub(super) fn detail(host: &Snapshot, shown: &Snapshot, width: f32, cx: &Context
                 .gap(dp(10.))
                 .children([cpu, ram, load]),
         )
+        .when_some(session, |body, colors| {
+            body.child(
+                div()
+                    .mt(dp(10.))
+                    .grid()
+                    .grid_cols(if width >= 410. { 2 } else { 1 })
+                    .gap(dp(10.))
+                    .children(summary::session_panels(host, colors, p)),
+            )
+        })
         .child(heading("Logical CPUs", p).child(cpu::legend(false, p)))
         .child(grid);
     let Some(tasks) = &host.cpu.processes else {

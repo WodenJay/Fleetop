@@ -1,5 +1,5 @@
 use crate::output::Error;
-use fleetop_core::daemon::{Client, Status, StatusOptions};
+use fleetop_core::daemon::{Client, Monitoring, Status, StatusOptions};
 use std::{
     io::{self, IsTerminal},
     iter::Peekable,
@@ -103,6 +103,7 @@ impl Watch {
         aliases: Vec<String>,
         mut query: StatusOptions,
         json: bool,
+        disabled: impl Fn(Monitoring) -> Option<ExitCode>,
         display: impl Fn(&Status) -> ExitCode,
     ) -> io::Result<ExitCode> {
         handle_interrupt()?;
@@ -117,6 +118,9 @@ impl Watch {
             let start = Instant::now();
             if interactive {
                 print!("\x1b[H\x1b[2J");
+            }
+            if let Some(code) = disabled(frame.monitoring()) {
+                return Ok(code);
             }
             let code = display(&frame);
             if let Some(n) = &mut remaining {

@@ -247,14 +247,17 @@ pub(super) fn card(
                         .truncate()
                         .child(subtitle.join(" · ")),
                 )
-                .when(!h.gpus.is_empty() && h.live(), |r| {
-                    r.child(div().text_color(rgb(p.secondary)).child(format!(
-                        "{} {}/{} free",
-                        if h.vendor_labels() { "Devices" } else { "GPU" },
-                        h.free_gpus(),
-                        h.gpus.len()
-                    )))
-                }),
+                .when(
+                    app.layout.shared.monitoring().gpu() && !h.gpus.is_empty() && h.live(),
+                    |r| {
+                        r.child(div().text_color(rgb(p.secondary)).child(format!(
+                            "{} {}/{} free",
+                            if h.vendor_labels() { "Devices" } else { "GPU" },
+                            h.free_gpus(),
+                            h.gpus.len()
+                        )))
+                    },
+                ),
         )
         .child(row().gap(dp(16.)).child(cpu).child(mem))
         .child(map(shown, Heatmap::Cards, p))

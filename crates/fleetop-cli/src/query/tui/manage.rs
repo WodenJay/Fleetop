@@ -102,8 +102,9 @@ fn check_inventory(aliases: &[String], inventory: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn alert_label(a: &fleetop_core::daemon::Alert) -> String {
-    let state = a.triggered.as_ref().map_or("armed".into(), |t| {
+pub(super) fn alert_label(a: &fleetop_core::daemon::Alert, gpu: bool) -> String {
+    let pending = if gpu { "armed" } else { "paused" };
+    let state = a.triggered.as_ref().map_or(pending.into(), |t| {
         format!("triggered {} · {} · {}", t.alias, t.at, t.device_labels())
     });
     format!("{state} · {} · {}", a.targets.label(), a.condition.label())
@@ -151,6 +152,7 @@ impl Action {
         inventory: &[String],
         org: &fleetop_core::settings::Organization,
         alerts: &[fleetop_core::daemon::Alert],
+        gpu: bool,
     ) -> io::Result<String> {
         let mut info = String::new();
         match self {
@@ -181,7 +183,7 @@ impl Action {
             Self::AlertAll => info.push_str("\nAll visible hosts, including future additions."),
             Self::RemoveAlert(id) => {
                 if let Some(a) = alerts.iter().find(|a| &a.id == id) {
-                    info.push_str(&format!("\n{}", alert_label(a)));
+                    info.push_str(&format!("\n{}", alert_label(a, gpu)));
                 }
             }
             _ => (),

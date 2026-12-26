@@ -17,7 +17,7 @@ use crossterm::{
 };
 use filters::{Filters, View};
 use fleetop_core::{
-    daemon::{Client, Status, StatusOptions},
+    daemon::{Client, Monitoring, Status, StatusOptions},
     model::Vendor,
     settings::Organization,
 };
@@ -120,6 +120,7 @@ struct App {
     pan: u16,
     tiles: Vec<Tile>,
     mono: bool,
+    monitoring: Monitoring,
     cpu: bool,
     origin: Option<(Key, u16)>,
     anchor: Option<(Key, u16)>,
@@ -218,6 +219,9 @@ impl App {
             .into_iter()
             .enumerate()
         {
+            if !self.available(View::ALL[i]) {
+                continue;
+            }
             let title = if w >= 48 {
                 format!(" {} {name} ", i + 1)
             } else {
@@ -482,7 +486,10 @@ impl App {
             (" g Group ", KeyCode::Char('g')),
             (" [] Info ", KeyCode::Char(']')),
         ] {
-            if key == KeyCode::Char('r') && !matches!(active, View::Status | View::Inspect) {
+            if key == KeyCode::Char('r')
+                && (self.monitoring != Monitoring::Both
+                    || !matches!(active, View::Status | View::Inspect))
+            {
                 continue;
             }
             if x >= w {

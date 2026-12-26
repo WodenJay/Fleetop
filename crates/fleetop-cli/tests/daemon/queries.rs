@@ -1,6 +1,48 @@
 use crate::support::Fleet;
 
 #[test]
+fn single_resource_queries_omit_disabled_metrics_and_refuse_specialized_queries() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", r#"{"monitoring":"cpu_only"}"#);
+    fleet.sample("train", 1024);
+    let disabled = fleet.json(&["free"], 1);
+    assert_eq!(disabled["errors"][0]["code"], "monitoring_disabled");
+    assert!(
+        disabled["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Settings")
+    );
+    assert_eq!(fleet.sessions("train"), 0);
+    let status = fleet.json(&["status"], 0);
+    let row = &status["data"]["servers"][0];
+    assert!(row.get("devices").is_none());
+    assert!(row.get("cpu_percent").is_some());
+    assert_eq!(row["memory"]["total_mib"], 1024);
+    let inspect = fleet.json(&["inspect", "train", "--history"], 0);
+    for key in ["devices", "jobs", "processes", "diagnostics"] {
+        assert!(inspect["data"].get(key).is_none(), "{key}");
+    }
+    assert!(inspect["data"]["history"].get("devices").is_none());
+
+    let mut client = fleet.client();
+    let mut frame = client.dashboard().next_frame().unwrap();
+    frame.settings.monitoring = Some(fleetop_core::daemon::Monitoring::GpuOnly);
+    client
+        .commit(frame.settings_revision, frame.settings)
+        .unwrap();
+    let inspect = fleet.json(&["inspect", "train", "--history"], 0);
+    let data = &inspect["data"];
+    for key in ["cores", "load", "cpu_percent"] {
+        assert!(data.get(key).is_none(), "{key}");
+    }
+    assert!(data["history"].get("cpu_percent").is_none());
+    assert_eq!(data["jobs"][0]["pid"], 1);
+    assert!(data["jobs"][0].get("cpu_percent").is_none());
+    assert_eq!(data["memory"]["total_mib"], 1024);
+}
+
+#[test]
 fn simultaneous_queries_spend_one_pending_transient_retry_only() {
     let fleet = Fleet::new();
     fleet.configure("Host offline auth key", "{}");

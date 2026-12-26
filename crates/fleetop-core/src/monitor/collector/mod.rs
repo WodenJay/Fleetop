@@ -10,23 +10,31 @@ mod tpu_tests;
 #[cfg(all(test, target_os = "linux"))]
 use crate::model::{Snapshot, Vendor};
 
-pub(super) fn streaming_script() -> String {
-    let schedule = scheduled_script(super::SAMPLE_INTERVAL.as_secs());
+use crate::daemon::Monitoring;
+
+pub(super) fn streaming_script(monitoring: Monitoring) -> String {
+    let schedule = scheduled_script(super::SAMPLE_INTERVAL.as_secs(), monitoring);
     let gate = include_str!("stream.sh");
     format!("{schedule}\n{gate}")
 }
 
-fn scheduled_script(interval: u64) -> String {
-    let round = script().replace('\'', r#"'\''"#);
+fn scheduled_script(interval: u64, monitoring: Monitoring) -> String {
+    let round = round_script(monitoring, "").replace('\'', r#"'\''"#);
     let schedule = include_str!("schedule.sh");
     format!("interval={interval}\nround='{round}'\n{schedule}")
 }
 
+#[cfg(all(test, target_os = "linux"))]
 fn script() -> String {
     assemble("")
 }
 
+#[cfg(all(test, target_os = "linux"))]
 fn assemble(extra_sources: &str) -> String {
+    round_script(Monitoring::Both, extra_sources)
+}
+
+fn round_script(monitoring: Monitoring, extra_sources: &str) -> String {
     const SOURCES: &str = concat!(
         "    ",
         include_str!("nvidia.sh"),
@@ -39,7 +47,13 @@ fn assemble(extra_sources: &str) -> String {
     );
     let sample =
         include_str!("sample.sh").replace("# PROCESS_READER", include_str!("processes.py"));
-    format!("sources() {{\n{SOURCES}\n{extra_sources}\n}}\n{sample}")
+    let cpu = u8::from(monitoring.cpu());
+    let (sources, extra_sources) = if monitoring.gpu() {
+        (SOURCES, extra_sources)
+    } else {
+        ("    :", "")
+    };
+    format!("export fleetop_cpu={cpu}\nsources() {{\n{sources}\n{extra_sources}\n}}\n{sample}")
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -58,9 +72,11 @@ fn sample_tools(script: &str, tools: &[(&str, Option<&str>)], count: usize) -> V
     let dir = crate::support::Home::new();
     let ps = r#"case "$*" in
     -e*) echo "$JOB_PID lee" ;;
-    *user*) echo "$JOB_PID 1000 lee 25 60" ;;
+    *user*pcpu*) echo "$JOB_PID 1000 lee 25 60" ;;
+    *user*) echo "$JOB_PID 1000 lee 60" ;;
     *-q*) exit 1 ;;
-    *) echo "$JOB_PID 25 60" ;;
+    *pcpu*) echo "$JOB_PID 25 60" ;;
+    *) echo "$JOB_PID 60" ;;
 esac"#;
     for &(name, body) in [("ps", Some(ps))].iter().chain(tools) {
         if let Some(body) = body {
@@ -145,6 +161,30 @@ echo '@fleetop:process'
 echo "job 0 $JOB_PID -"
 AMD
 "#;
+
+    #[test]
+    fn single_resource_rounds_keep_ram_and_only_sample_requested_metrics() {
+        let cpu = round_script(Monitoring::CpuOnly, AMD_JOB);
+        let host = sample_tools(&cpu, &[], 1).pop().unwrap();
+        assert_eq!(host.cores, Some(8));
+        assert_eq!(host.ram.used_mib, Some(5));
+        assert!(host.gpus.is_empty());
+
+        let gpu = round_script(Monitoring::GpuOnly, AMD_JOB);
+        for tools in [vec![], vec![("python3", None)]] {
+            let host = sample_tools(&gpu, &tools, 1).pop().unwrap();
+            assert_eq!(host.ram.used_mib, Some(5));
+            assert_eq!(host.uptime_secs, Some(5623));
+            assert_eq!(host.logged_in.unwrap(), ["lee"]);
+            assert_eq!(host.cores, None);
+            assert_eq!(host.load, None);
+            assert!(host.cpu.processes.is_none());
+            let jobs = host.processes.unwrap();
+            assert_eq!(jobs[0].command_text(), Some("python train.py"));
+            assert_eq!(jobs[0].cpu_percent, None);
+            assert_eq!(jobs[0].runtime_secs, Some(60));
+        }
+    }
 
     #[test]
     fn full_task_list_survives_multiline_names_and_long_job_arguments() {

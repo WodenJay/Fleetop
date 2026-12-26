@@ -10,7 +10,7 @@ use crate::{
     output::{self, Error},
 };
 use fleetop_core::{
-    daemon::{Client, Server, State, Status, StatusOptions},
+    daemon::{Client, Jobs, Monitoring, Server, State, Status, StatusOptions},
     model::Occupancy,
 };
 use std::{process::ExitCode, time::Duration};
@@ -173,17 +173,38 @@ pub fn run(
         );
         return ExitCode::SUCCESS;
     }
-    let display = |status: &Status| report(command, &options, status, &flags, &aliases);
-    let result = if interactive {
-        tui::run(command, aliases.clone(), query, &flags, options.no_color)
-    } else if watch.enabled {
-        watch.run(aliases.clone(), query, options.json, display)
-    } else {
-        Client::start().and_then(|mut client| {
-            let status = client.status_with(&aliases, query)?;
-            Ok(display(&status))
-        })
+    let disabled = |mode| {
+        flags
+            .disabled(command, &query, mode)
+            .map(|error| output::failure(command, options.json, 1, &[error]))
     };
+    let display = |status: &Status| report(command, &options, status, &flags, &aliases);
+    let result = Client::monitoring().and_then(|mode| {
+        if let Some(code) = disabled(mode) {
+            return Ok(code);
+        }
+        if interactive {
+            tui::run(
+                command,
+                aliases.clone(),
+                query.clone(),
+                &flags,
+                options.no_color,
+                mode,
+            )
+        } else if watch.enabled {
+            watch.run(
+                aliases.clone(),
+                query.clone(),
+                options.json,
+                disabled,
+                display,
+            )
+        } else {
+            let status = Client::start()?.status_with(&aliases, query.clone())?;
+            Ok(disabled(status.monitoring()).unwrap_or_else(|| display(&status)))
+        }
+    });
     match result {
         Ok(code) => code,
         Err(ref e) if let Some(code) = options.mismatch(command, e) => code,
@@ -208,6 +229,38 @@ struct ReportFlags {
     by_user: bool,
     by_group: bool,
     share: bool,
+}
+
+impl ReportFlags {
+    fn disabled(
+        &self,
+        command: &str,
+        query: &StatusOptions,
+        monitoring: Monitoring,
+    ) -> Option<Error> {
+        let f = &query.filter;
+        let gpu = matches!(command, "free" | "devices" | "ps")
+            || self.by_user
+            || f.mine
+            || f.user.is_some()
+            || f.vendor.is_some()
+            || matches!(
+                query.jobs,
+                Jobs::List {
+                    full_command: true,
+                    ..
+                }
+            );
+        let error = if gpu && !monitoring.gpu() {
+            monitoring.require_gpu()
+        } else if self.ps.sort.as_deref() == Some("cpu") {
+            monitoring.require_cpu()
+        } else {
+            return None;
+        }
+        .err()?;
+        Some(Error::disabled(error))
+    }
 }
 
 fn report(
@@ -292,7 +345,12 @@ fn report(
         if flags.by_group {
             data["groups"] = serde_json::json!(status.groups);
         }
-        output::report("status", outcome, data, &errors);
+        output::report(
+            "status",
+            outcome,
+            monitored_data(status.monitoring(), data),
+            &errors,
+        );
     } else {
         render(options, status);
         if flags.by_group {
@@ -313,6 +371,85 @@ fn report(
         }
     }
     ExitCode::from(code)
+}
+
+fn monitored_data(mode: Monitoring, mut data: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    let fields: &[&str] = match mode {
+        Monitoring::Both => return data,
+        Monitoring::GpuOnly => &["cpu", "cpu_percent", "load", "cores"],
+        Monitoring::CpuOnly => &["devices", "jobs", "rules", "processes", "diagnostics"],
+    };
+    let strip = |row: &mut Value| {
+        if let Some(object) = row.as_object_mut() {
+            for key in fields {
+                object.remove(*key);
+            }
+        }
+    };
+    strip(&mut data);
+    if let Some(history) = data.get_mut("history") {
+        strip(history);
+    }
+    for key in ["servers", "jobs"] {
+        if let Some(rows) = data.get_mut(key).and_then(Value::as_array_mut) {
+            rows.iter_mut().for_each(strip);
+        }
+    }
+    if !mode.gpu() {
+        if let Some(summary) = data.get_mut("summary").and_then(Value::as_object_mut) {
+            summary.remove("vendors");
+        }
+        if let Some(groups) = data.get_mut("groups").and_then(Value::as_object_mut) {
+            for totals in groups.values_mut().filter_map(Value::as_object_mut) {
+                totals.remove("vendors");
+            }
+        }
+    }
+    data
+}
+
+#[test]
+fn json_omits_disabled_fields_without_removing_missing_enabled_readings() {
+    use serde_json::json;
+    let status = json!({
+        "servers":[{"cpu_percent":null, "memory":{}, "devices":[], "diagnostics":[]}],
+        "summary":{"online":1, "vendors":{}}, "groups":{"Lab":{"online":1,"vendors":{}}}
+    });
+    assert_eq!(
+        monitored_data(Monitoring::CpuOnly, status),
+        json!({
+            "servers":[{"cpu_percent":null, "memory":{}}],
+            "summary":{"online":1}, "groups":{"Lab":{"online":1}}
+        })
+    );
+    let inspect = json!({"load":null,"cores":null,"cpu_percent":null,"memory":{},"uptime_seconds":7,
+        "jobs":[{"pid":11,"cpu_percent":null}],"history":{"cpu_percent":[],"devices":[]}});
+    assert_eq!(
+        monitored_data(Monitoring::GpuOnly, inspect),
+        json!({"memory":{},"uptime_seconds":7,
+        "jobs":[{"pid":11}],"history":{"devices":[]}})
+    );
+}
+
+#[test]
+fn disabled_queries_reject_explicit_requirements_but_allow_plain_search_and_inspect() {
+    use fleetop_core::daemon::Monitoring::{CpuOnly, GpuOnly};
+    let mut query = StatusOptions::default();
+    query.filter.search = Some("train".into());
+    let mut flags = ReportFlags::default();
+    assert!(flags.disabled("status", &query, CpuOnly).is_none());
+    assert!(flags.disabled("inspect", &query, CpuOnly).is_none());
+    for command in ["devices", "free", "ps"] {
+        assert!(flags.disabled(command, &query, CpuOnly).is_some());
+    }
+    query.filter.mine = true;
+    assert!(flags.disabled("status", &query, CpuOnly).is_some());
+    query.filter.mine = false;
+    flags.by_user = true;
+    assert!(flags.disabled("status", &query, CpuOnly).is_some());
+    flags.ps.sort = Some("cpu".into());
+    assert!(flags.disabled("ps", &query, GpuOnly).is_some());
 }
 
 fn render_users(options: &Options, status: &Status) {
@@ -410,9 +547,13 @@ fn render(options: &Options, status: &Status) {
         [
             "Alias",
             "State",
-            "CPU",
+            if status.monitoring().cpu() { "CPU" } else { "" },
             "RAM used/total MiB",
-            "Accelerators",
+            if status.monitoring().gpu() {
+                "Accelerators"
+            } else {
+                ""
+            },
         ],
         rows.iter().map(|r| r.each_ref().map(Option::as_deref)),
     );

@@ -21,16 +21,20 @@ impl App {
                 ("command", text.saturating_sub(41).max(12)),
             ]
         } else if self.view == View::Ps {
-            vec![
+            let mut columns = vec![
                 ("host", host),
                 ("pid", 8),
                 ("user", 13),
                 ("device", 13),
                 ("memory", 10),
-                ("cpu", 7),
-                ("runtime", 10),
-                ("command", text.saturating_sub(61).max(15)),
-            ]
+            ];
+            if self.monitoring.cpu() {
+                columns.push(("cpu", 7));
+            }
+            columns.push(("runtime", 10));
+            let used = columns.iter().map(|(_, n)| n).sum();
+            columns.push(("command", w.saturating_sub(used).max(15)));
+            columns
         } else {
             vec![
                 ("host", host),
@@ -169,41 +173,46 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(",");
                 let cmd = j.command.as_deref().or(j.program.as_deref()).unwrap_or("—");
-                add(
-                    alias,
-                    Item::Job(j.pid),
-                    vec![
-                        fit(&j.pid.to_string(), col(1)).into(),
-                        fit(&name, col(2)).fg(login_color(user)),
-                        fit(&devices, col(3)).into(),
-                        fit(
-                            &j.memory_mib.map_or_else(|| "—".into(), |n| format!("{n}M")),
-                            col(4),
-                        )
-                        .into(),
+                let mut cells = vec![
+                    fit(&j.pid.to_string(), col(1)).into(),
+                    fit(&name, col(2)).fg(login_color(user)),
+                    fit(&devices, col(3)).into(),
+                    fit(
+                        &j.memory_mib.map_or_else(|| "—".into(), |n| format!("{n}M")),
+                        col(4),
+                    )
+                    .into(),
+                ];
+                if self.monitoring.cpu() {
+                    cells.push(
                         fit(
                             &j.cpu_percent
                                 .map_or_else(|| "—".into(), |n| format!("{n:.0}%")),
                             col(5),
                         )
                         .into(),
-                        fit(
-                            &j.runtime_seconds
-                                .map_or_else(|| "—".into(), |n| format!("{n}s")),
-                            col(6),
-                        )
-                        .into(),
-                        format!(
-                            "{}{cmd}",
-                            if j.ignored == Some(true) {
-                                "[ignored] "
-                            } else {
-                                ""
-                            }
-                        )
-                        .into(),
-                    ],
+                    );
+                }
+                cells.push(
+                    fit(
+                        &j.runtime_seconds
+                            .map_or_else(|| "—".into(), |n| format!("{n}s")),
+                        col(cells.len() + 1),
+                    )
+                    .into(),
                 );
+                cells.push(
+                    format!(
+                        "{}{cmd}",
+                        if j.ignored == Some(true) {
+                            "[ignored] "
+                        } else {
+                            ""
+                        }
+                    )
+                    .into(),
+                );
+                add(alias, Item::Job(j.pid), cells);
             }
         } else {
             let mut devices: Vec<_> = status

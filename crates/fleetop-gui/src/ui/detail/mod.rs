@@ -77,6 +77,10 @@ impl Fleetop {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let p = palette(cx);
+        let monitoring = self.layout.shared.monitoring();
+        if !monitoring.cpu() {
+            self.overlays.detail_mut()?.table.hide_cpu();
+        }
         let detail = self.overlays.detail()?;
         // A restored detail has no card until the first dashboard arrives.
         if !self.sessions.connected() && self.sessions.error.is_none() && !detail.closing {
@@ -101,7 +105,7 @@ impl Fleetop {
             .mb(dp(10.))
             .on_click(cx.listener(|app, _, _, cx| app.close_detail(cx)));
         let name = self.layout.display_name(&host.alias);
-        let cpu_view = self.layout.cpu_view;
+        let cpu_view = self.layout.cpu_view();
         let title = row()
             .flex_wrap()
             .gap(dp(10.))
@@ -165,7 +169,13 @@ impl Fleetop {
                     div()
                         .opacity(if host.live() { 1. } else { 0.5 })
                         .when(cpu_view, |v| {
-                            v.child(cpu::detail(host, shown, content_width, cx))
+                            v.child(cpu::detail(
+                                host,
+                                shown,
+                                content_width,
+                                (!monitoring.gpu()).then_some(&self.motion.users),
+                                cx,
+                            ))
                         })
                         .when(!cpu_view, |v| {
                             v.child(summary::summary(
@@ -173,6 +183,7 @@ impl Fleetop {
                                 shown,
                                 &self.motion.users,
                                 content_width,
+                                monitoring.cpu(),
                                 p,
                             ))
                             .child(gpu_chart::devices(
@@ -187,10 +198,14 @@ impl Fleetop {
             .when(
                 !cpu_view && (host.last_seen.is_some() || !rules.is_empty()),
                 |body| {
-                    let table =
-                        detail
-                            .table
-                            .render(host, rules, &self.motion.users, content_width, cx);
+                    let table = detail.table.render(
+                        host,
+                        rules,
+                        &self.motion.users,
+                        content_width,
+                        monitoring.cpu(),
+                        cx,
+                    );
                     body.child(
                         table.when(!host.live() && !detail.table.ignored, |t| t.opacity(0.5)),
                     )

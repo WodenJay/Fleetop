@@ -95,7 +95,14 @@ impl App {
         }
     }
 
+    pub(super) fn available(&self, view: View) -> bool {
+        self.monitoring.gpu() || matches!(view, View::Status | View::Inspect)
+    }
+
     pub(super) fn change(&mut self, view: View) {
+        if !self.available(view) {
+            return;
+        }
         if view == View::Inspect {
             self.inspect();
             return;
@@ -233,7 +240,10 @@ impl App {
                 }
             }
             Char('v') if self.origin.is_some() => self.prefs.split = Some(!self.split),
-            Char('r') if self.view == View::Status || self.origin.is_some() => {
+            Char('r')
+                if self.monitoring == Monitoring::Both
+                    && (self.view == View::Status || self.origin.is_some()) =>
+            {
                 self.toggle_resource();
                 self.reflow();
             }

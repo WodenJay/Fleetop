@@ -147,56 +147,61 @@ impl Fleetop {
                     .text_color(rgb(p.secondary))
                     .child(format!("{} selected", self.selection.len())),
             )
-            .child(
-                Button::new("alert-selection")
-                    .small()
-                    .icon(Icon::new(IconName::Bell).size(dp(14.)))
-                    .tooltip("Notify once when a device frees on any selected host")
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        let targets = app.selection.targets();
-                        let result = fleetop_core::daemon::Client::connect().and_then(|client| {
-                            client
-                                .ok_or_else(|| std::io::Error::other("Fleetop is disconnected."))?
-                                .set_fixed_alert(targets, true)
-                        });
-                        let message = match result {
-                            Ok(_) => Notification::success(
-                                "Availability alert set. Manage it in Settings → Alerts.",
-                            ),
-                            Err(error) => Notification::error(error.to_string()),
-                        };
-                        window.push_notification(message, cx);
-                    })),
-            )
-            .child(
-                Button::new("copy-available-gpus")
-                    .small()
-                    .label(if qualified {
-                        "Copy free devices"
-                    } else {
-                        "Copy available GPUs"
-                    })
-                    .on_click(cx.listener(|app, _, _, cx| app.copy_available_gpus(cx))),
-            )
-            .when_some(copied, |bar, found| {
-                let (color, message) = if found {
-                    (p.online, "Copied")
-                } else {
-                    (
-                        p.muted,
-                        if qualified {
-                            "None free"
-                        } else {
-                            "No available GPUs"
-                        },
-                    )
-                };
+            .when(self.layout.shared.monitoring().gpu(), |bar| {
                 bar.child(
-                    div()
-                        .text_size(dp(12.))
-                        .text_color(rgb(color))
-                        .child(message),
+                    Button::new("alert-selection")
+                        .small()
+                        .icon(Icon::new(IconName::Bell).size(dp(14.)))
+                        .tooltip("Notify once when a device frees on any selected host")
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            let targets = app.selection.targets();
+                            let result =
+                                fleetop_core::daemon::Client::connect().and_then(|client| {
+                                    client
+                                        .ok_or_else(|| {
+                                            std::io::Error::other("Fleetop is disconnected.")
+                                        })?
+                                        .set_fixed_alert(targets, true)
+                                });
+                            let message = match result {
+                                Ok(_) => Notification::success(
+                                    "Availability alert set. Manage it in Settings → Alerts.",
+                                ),
+                                Err(error) => Notification::error(error.to_string()),
+                            };
+                            window.push_notification(message, cx);
+                        })),
                 )
+                .child(
+                    Button::new("copy-available-gpus")
+                        .small()
+                        .label(if qualified {
+                            "Copy free devices"
+                        } else {
+                            "Copy available GPUs"
+                        })
+                        .on_click(cx.listener(|app, _, _, cx| app.copy_available_gpus(cx))),
+                )
+                .when_some(copied, |bar, found| {
+                    let (color, message) = if found {
+                        (p.online, "Copied")
+                    } else {
+                        (
+                            p.muted,
+                            if qualified {
+                                "None free"
+                            } else {
+                                "No available GPUs"
+                            },
+                        )
+                    };
+                    bar.child(
+                        div()
+                            .text_size(dp(12.))
+                            .text_color(rgb(color))
+                            .child(message),
+                    )
+                })
             })
             .child(
                 Button::new("clear-selection")

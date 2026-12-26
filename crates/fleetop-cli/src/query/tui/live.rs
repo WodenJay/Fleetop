@@ -93,7 +93,7 @@ impl App {
     }
 
     pub(super) fn detail_subscription(&self, alias: &str) -> Query {
-        let mut options = self.filters.query(View::Inspect);
+        let mut options = self.active_filters(View::Inspect).query(View::Inspect);
         options.fresh &=
             self.revision == 0 && self.filters.options.inspect && self.status.is_none();
         Query {
@@ -160,6 +160,7 @@ impl App {
         let (send, done) = mpsc::channel();
         let mut busy = false;
         let mut dirty = true;
+        let mut mode_changed = false;
         loop {
             if revision != self.revision {
                 revision = self.revision;
@@ -188,7 +189,14 @@ impl App {
                     self.org = meta.org;
                     self.alerts = meta.alerts;
                 }
-                if self.status.is_none() || (!self.paused && self.panel.is_none() && !busy) {
+                let changed = frame.status.monitoring() != self.monitoring;
+                if self.status.is_none()
+                    || changed
+                    || mode_changed
+                    || (!self.paused && self.panel.is_none() && !busy)
+                {
+                    // Even a paused view needs the first frame from the new subscription.
+                    mode_changed = changed;
                     self.update(frame.status, Instant::now());
                     dirty = true;
                 }
@@ -197,7 +205,9 @@ impl App {
                 && let Ok(frame) = rx.try_recv()
             {
                 let frame = frame?;
-                if self.detail.is_none() || (!self.paused && self.panel.is_none()) {
+                if frame.status.monitoring() == self.monitoring
+                    && (self.detail.is_none() || (!self.paused && self.panel.is_none()))
+                {
                     self.detail = Some(frame.status);
                     dirty = true;
                 }
@@ -262,6 +272,7 @@ pub(in crate::query) fn run(
     query: StatusOptions,
     flags: &ReportFlags,
     no_color: bool,
+    monitoring: Monitoring,
 ) -> io::Result<ExitCode> {
     let _client = Client::start()?;
     let initial = Filters {
@@ -280,6 +291,8 @@ pub(in crate::query) fn run(
     )?;
     let previous = prefs.clone();
     let mut app = App {
+        monitoring,
+        cpu: !monitoring.gpu(),
         filters: initial.clone(),
         initial,
         prefs,

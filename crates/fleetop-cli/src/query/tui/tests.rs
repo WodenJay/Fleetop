@@ -204,6 +204,113 @@ fn cpu_status() -> Status {
     serde_json::from_value(data).unwrap()
 }
 
+fn single_mode(mode: &str) -> Status {
+    let mut data = json!(cpu_status());
+    data["monitoring"] = json!(mode);
+    data["inspection"] = json!({"load":1.5,"uptime_seconds":42,"logged_in":["lee"],
+        "history":{"cpu_percent":[],"devices":[]}});
+    data["servers"][0]["jobs"] = json!([{"pid":73,"program":"fit","cpu_percent":63,"devices":[]}]);
+    serde_json::from_value(data).unwrap()
+}
+
+#[test]
+fn live_monitoring_changes_force_available_views_and_hide_shortcuts() {
+    let mut app = App::default();
+    app.update(single_mode("gpu_only"), std::time::Instant::now());
+    app.press(KeyCode::Char('r'));
+    let gpu = screen(&mut app, 120, 24);
+    assert!(
+        gpu.contains("RAM") && gpu.contains("H100") && !gpu.contains("CPU"),
+        "{gpu}"
+    );
+    app.press(KeyCode::Char('4'));
+    app.update(single_mode("cpu_only"), std::time::Instant::now());
+    app.press(KeyCode::Char('r'));
+    app.press(KeyCode::Char('5'));
+    let cpu = screen(&mut app, 120, 24);
+    assert!(cpu.contains("CPU CARDS") && cpu.contains("RAM"), "{cpu}");
+    for text in ["GPU", "H100", "Devices", "Free", "PS", " free"] {
+        assert!(!cpu.contains(text), "{cpu}");
+    }
+    app.update(cpu_status(), std::time::Instant::now());
+    assert!(screen(&mut app, 120, 24).contains("r GPU/CPU"));
+}
+
+#[test]
+fn gpu_only_keeps_job_details_without_cpu_columns_history_or_sort() {
+    let mut app = App::default();
+    app.change(View::Ps);
+    app.filters.edit(View::Ps, "--sort cpu").unwrap();
+    app.update(single_mode("gpu_only"), std::time::Instant::now());
+    let jobs = screen(&mut app, 120, 24);
+    assert!(
+        jobs.contains("fit") && !jobs.to_lowercase().contains("cpu") && !jobs.contains("63%"),
+        "{jobs}"
+    );
+    assert!(app.edited_filters("--sort cpu").is_err());
+    app.press(KeyCode::Enter);
+    app.detail = Some(single_mode("gpu_only"));
+    let detail = screen(&mut app, 120, 100);
+    for field in ["RAM", "Uptime", "Logged in", "PID 73", "Memory"] {
+        assert!(detail.contains(field), "{detail}");
+    }
+    for field in ["CPU", "Load", "cores", "63%"] {
+        assert!(!detail.contains(field), "{detail}");
+    }
+}
+
+#[test]
+fn monitoring_change_keeps_unrelated_edits_but_closes_disabled_actions() {
+    let mut app = App::default();
+    app.update(mixed(), std::time::Instant::now());
+    screen(&mut app, 100, 24);
+    for c in ":edit note".chars() {
+        app.press(KeyCode::Char(c));
+    }
+    app.press(KeyCode::Enter);
+    for c in "keep me".chars() {
+        app.press(KeyCode::Char(c));
+    }
+    app.update(single_mode("gpu_only"), std::time::Instant::now());
+    assert!(screen(&mut app, 100, 24).contains("keep me"));
+    app.press(KeyCode::Esc);
+    for c in ":add alert".chars() {
+        app.press(KeyCode::Char(c));
+    }
+    app.press(KeyCode::Enter);
+    app.update(single_mode("cpu_only"), std::time::Instant::now());
+    assert!(app.panel.is_none());
+}
+
+#[test]
+fn cpu_only_palette_and_statistics_keep_groups_without_device_actions() {
+    let mut app = App::default();
+    app.update(single_mode("cpu_only"), std::time::Instant::now());
+    screen(&mut app, 100, 24);
+    for query in [
+        "add alert",
+        "ignore rules",
+        "fleetop ps",
+        "fleetop free",
+        "fleetop devices",
+        "--by-user",
+    ] {
+        app.press(KeyCode::Char(':'));
+        for c in query.chars() {
+            app.press(KeyCode::Char(c));
+        }
+        let frame = screen(&mut app, 90, 21);
+        assert!(!frame.contains('▶'), "{frame}");
+        app.press(KeyCode::Esc);
+    }
+    app.press(KeyCode::Char('t'));
+    let stats = screen(&mut app, 100, 24);
+    assert!(
+        stats.contains("Groups") && !stats.contains("Users") && !stats.contains("free"),
+        "{stats}"
+    );
+}
+
 #[test]
 fn cpu_cards_show_logical_heat_usage_and_top_logins_even_without_color() {
     let mut app = App {

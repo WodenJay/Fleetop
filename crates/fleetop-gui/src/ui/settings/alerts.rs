@@ -77,6 +77,7 @@ fn list(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
             return div();
         };
         let alerts = &app.read(cx).sessions.alerts;
+        let enabled = app.read(cx).layout.shared.monitoring().gpu();
         let owner = view.clone();
         let create = Button::new("dynamic-alert")
             .small()
@@ -109,11 +110,18 @@ fn list(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
             .flex_col()
             .w_full()
             .gap(dp(8.))
-            .when(alerts.is_empty(), |list| list.child("No alerts."))
+            .when(!enabled, |list| {
+                list.child("Turn on GPU Monitoring in General to use availability alerts.")
+            })
+            .when(enabled && alerts.is_empty(), |list| {
+                list.child("No alerts.")
+            })
             .children(alerts.iter().rev().map(|alert| {
                 let id = alert.id.clone();
                 let (state, action) = if alert.triggered.is_some() {
                     ("Triggered", "Delete")
+                } else if !enabled {
+                    ("Paused", "Cancel")
                 } else {
                     ("Waiting", "Cancel")
                 };
@@ -150,6 +158,6 @@ fn list(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
                     }))
                     .child(div().text_size(dp(12.)).child(format!("ID {}", alert.id)))
             }))
-            .child(row().child(create))
+            .when(enabled, |list| list.child(row().child(create)))
     })
 }

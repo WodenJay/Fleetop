@@ -3,7 +3,7 @@ pub(super) use demand::Viewer;
 mod destination;
 
 use super::{
-    Alert, AlertTarget, IgnoreTarget, Info, Settings, Status, StatusOptions, alerts,
+    Alert, AlertTarget, IgnoreTarget, Info, Monitoring, Settings, Status, StatusOptions, alerts,
     document::{Document, Fields},
     session::Scope,
     status::eligible,
@@ -167,6 +167,7 @@ impl Live {
             Request(Result<Pending, async_channel::RecvError>),
         }
         let mut tasks = HashMap::new();
+        let mut monitoring = self.readings.lock().unwrap().document.settings.monitoring();
         let mut checks = HashMap::<String, _>::new();
         let mut results = async_channel::unbounded::<Resolution>();
         let mut resolved = HashMap::new();
@@ -174,6 +175,12 @@ impl Live {
         loop {
             {
                 let readings = self.readings.lock().unwrap();
+                // The selected probes are part of the remote script. Cancel the
+                // previous collectors before starting their replacements.
+                if monitoring != readings.document.settings.monitoring() {
+                    monitoring = readings.document.settings.monitoring();
+                    tasks.clear();
+                }
                 let active = |alias: &String| readings.hosts.iter().any(|h| &h.alias == alias);
                 tasks.retain(|alias, _| !resolved.contains_key(alias) && active(alias));
                 checks.retain(|alias, _| readings.destinations.checking(alias) && active(alias));
@@ -192,10 +199,11 @@ impl Live {
                         continue;
                     }
                     tasks.entry(host.alias.clone()).or_insert_with(|| {
-                        executor.spawn(
-                            self.clone()
-                                .collect(host.alias.clone(), resolved.remove(&host.alias)),
-                        )
+                        executor.spawn(self.clone().collect(
+                            host.alias.clone(),
+                            resolved.remove(&host.alias),
+                            monitoring,
+                        ))
                     });
                 }
             }
@@ -258,6 +266,7 @@ impl Live {
         let commit = |r: &mut Readings, settings: Settings, preferences| -> io::Result<()> {
             let mut next = r.document.clone();
             next.settings = settings;
+            next.settings.monitoring = next.settings.monitoring.or(r.document.settings.monitoring);
             next.settings.lazy_stream = next
                 .settings
                 .lazy_stream
@@ -285,6 +294,7 @@ impl Live {
                 pid,
                 expected,
             } => {
+                r.document.settings.monitoring().require_gpu()?;
                 let (job, ignored) = r
                     .hosts
                     .iter()
@@ -352,6 +362,9 @@ impl Live {
                 armed,
                 condition,
             } => {
+                if armed {
+                    next.settings.monitoring().require_gpu()?;
+                }
                 let organization = &next.settings.organization;
                 match &mut targets {
                     AlertTarget::Fixed(aliases) => {
@@ -473,6 +486,7 @@ impl Live {
         self: Arc<Self>,
         alias: String,
         mut resolved: Option<io::Result<transport::Resolved>>,
+        monitoring: Monitoring,
     ) {
         let mut attempt: Option<mpsc::Sender<Result<(), String>>> = None;
         loop {
@@ -510,7 +524,7 @@ impl Live {
                         self.changed.notify_all();
                     }
                 }
-                monitor::run(alias.clone(), config, send, || {
+                monitor::run(alias.clone(), config, monitoring, send, || {
                     self.readings.lock().unwrap().open_stream(&alias)
                 })
                 .await
@@ -573,7 +587,9 @@ impl Live {
                     sample.latest.apply_rules(rules);
                 }
                 sample.latest.destination = host.destination;
-                stream.apply(*sample, host)
+                let live = stream.apply(*sample, host);
+                document.settings.monitoring().restrict(host);
+                live
             }
             Err(monitor::Failure { message, transient }) => {
                 streams.remove(alias);
@@ -591,6 +607,7 @@ impl Live {
         let mut completed = Vec::new();
         for (index, alert) in document.alerts.iter().enumerate() {
             if evidence
+                && document.settings.monitoring().gpu()
                 && !destinations.checking(alias)
                 && alert.watches(alias, &document.settings.organization)
             {
@@ -752,10 +769,23 @@ impl Readings {
             super::shortcut::configure(&next.preferences);
             self.updates.configure(&next.preferences);
         }
+        let monitoring = next.settings.monitoring();
+        let previous = self.document.settings.monitoring();
+        if monitoring != previous {
+            self.streams.clear();
+            for host in &mut self.hosts {
+                monitoring.restrict(host);
+                // A newly enabled probe has no fresh evidence yet.
+                if previous != Monitoring::Both {
+                    host.last_seen = None;
+                }
+            }
+        }
         self.confirmations.retain(|(id, alias), _| {
-            next.alerts
-                .iter()
-                .any(|alert| alert.id == *id && alert.watches(alias, &next.settings.organization))
+            monitoring.gpu()
+                && next.alerts.iter().any(|alert| {
+                    alert.id == *id && alert.watches(alias, &next.settings.organization)
+                })
                 && next.settings.ignored.get(alias) == self.document.settings.ignored.get(alias)
         });
         self.document = next;

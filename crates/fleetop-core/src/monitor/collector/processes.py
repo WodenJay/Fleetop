@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 # UID assignments and login names can change between rounds.
+cpu_enabled = os.environ['fleetop_cpu'] == '1'
 users = {}
 printable = bytes(c if 32 <= c <= 126 else 63 for c in range(256))
 out = sys.stdout.buffer
@@ -25,16 +26,17 @@ def login(uid):
 def lifetimes(pids):
     # Preserve procps rounding and lifetime semantics, separate from the
     # interval counters below. Older ps versions lack quick selection.
+    columns = 'pid=,pcpu=,etimes=' if cpu_enabled else 'pid=,etimes='
     for option in ('-q', '-p'):
-        result = subprocess.run(['ps', '-ww', option, b','.join(pids), '-o', 'pid=,pcpu=,etimes='],
+        result = subprocess.run(['ps', '-ww', option, b','.join(pids), '-o', columns],
                                 stdout=subprocess.PIPE)
         if result.returncode == 0 or result.stdout:
             break
     times = {}
     for line in result.stdout.splitlines():
         fields = line.split()
-        if len(fields) == 3 and fields[0].isdigit():
-            times[fields[0]] = fields[1:]
+        if len(fields) == (3 if cpu_enabled else 2) and fields[0].isdigit():
+            times[fields[0]] = (fields[1] if cpu_enabled else b'-', fields[-1])
     return times
 
 
@@ -50,8 +52,8 @@ def sample(pid, directory, lifetime=None):
     fields = tail.split()
     if not comm.startswith(pid + b' (') or len(fields) < 20:
         return
-    start, user, system = fields[19], fields[11], fields[12]
-    if not (start.isdigit() and user.isdigit() and system.isdigit()):
+    start = fields[19]
+    if not start.isdigit():
         return
     owner = login(uid)
     if lifetime is not None:
@@ -69,6 +71,9 @@ def sample(pid, directory, lifetime=None):
     # contribute CPU counters; their ticks already include the threads.
     if pid not in tasks:
         return
+    user, system = fields[11], fields[12]
+    if not (user.isdigit() and system.isdigit()):
+        return
     name = comm[len(pid) + 2:].translate(printable)
     out.write(b' '.join((b'task', pid, owner, start, user, system, name)) + b'\n')
 
@@ -79,7 +84,7 @@ def open_pid(pid):
 
 # Pin job directories across ps. If a PID is recycled, relative reads on
 # the old descriptor fail rather than attaching a new command to the job.
-tasks = dict.fromkeys(pid for pid in os.listdir(b'/proc/') if pid.isdigit())
+tasks = dict.fromkeys(pid for pid in os.listdir(b'/proc/') if pid.isdigit()) if cpu_enabled else {}
 jobs = os.fdopen(3, 'rb').read().split()
 for offset in range(0, len(jobs), 64):
     batch = {}

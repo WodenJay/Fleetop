@@ -81,6 +81,9 @@ pub fn run(
         );
         return ExitCode::SUCCESS;
     }
+    if ignore && let Some(code) = options.require_gpu(command) {
+        return code;
+    }
     if let Some(code) = options.preflight(command, &errors) {
         return code;
     }

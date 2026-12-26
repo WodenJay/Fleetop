@@ -3,6 +3,7 @@ use crate::{
     settings::ShortcutMode,
     ui::{dp, palette, row},
 };
+use fleetop_core::daemon::Monitoring;
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -21,6 +22,7 @@ pub(super) fn page(
     view: WeakEntity<Fleetop>,
     panel: &super::SettingsPanel,
     shortcut: Option<&str>,
+    monitoring: Monitoring,
 ) -> SettingPage {
     let switch = view.clone();
     let checked = panel.autostart;
@@ -70,10 +72,41 @@ pub(super) fn page(
                     .description("Monitoring and this global shortcut stay active when you close the window."),
                 )
                 .item(
-                    SettingItem::new("Shortcut mode", shortcut_mode(view))
+                    SettingItem::new("Shortcut mode", shortcut_mode(view.clone()))
                         .description(crate::hotkey::peek_hint(shortcut)),
-                ),
+                )
+                .item(monitor_switch(view.clone(), monitoring, Monitoring::GpuOnly,
+                    "CPU Monitoring", "Track CPU usage, load and processes."))
+                .item(monitor_switch(view, monitoring, Monitoring::CpuOnly,
+                    "GPU Monitoring", "Track GPUs, NPUs and TPUs. Turning this off pauses availability alerts.")),
         )
+}
+
+fn monitor_switch(
+    view: WeakEntity<Fleetop>,
+    current: Monitoring,
+    when_off: Monitoring,
+    label: &'static str,
+    description: &'static str,
+) -> SettingItem {
+    let checked = current != when_off;
+    let locked = checked && current != Monitoring::Both;
+    let field = SettingField::switch(
+        move |_| checked,
+        move |on, cx| {
+            let _ = view.update(cx, |app, cx| {
+                let next = if on { Monitoring::Both } else { when_off };
+                app.edit_preferences(|layout| layout.shared.monitoring = Some(next), cx);
+            });
+        },
+    );
+    SettingItem::new(label, field)
+        .disabled(locked)
+        .description(if locked {
+            "Keep at least one type of monitoring on."
+        } else {
+            description
+        })
 }
 
 fn shortcut_mode(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {

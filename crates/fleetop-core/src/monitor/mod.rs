@@ -109,13 +109,14 @@ impl Reading {
 pub(crate) async fn run(
     alias: String,
     resolved: transport::Resolved,
+    monitoring: crate::daemon::Monitoring,
     updates: Sender<Update>,
     connected: impl FnOnce() -> Demand,
 ) -> io::Result<()> {
     transport::run(
         &alias,
         resolved,
-        &collector::streaming_script(),
+        &collector::streaming_script(monitoring),
         async |user, output, mut input| {
             read_frames(
                 &alias,

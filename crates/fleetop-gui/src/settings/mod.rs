@@ -166,6 +166,15 @@ fn save_error(error: std::io::Error) -> String {
 }
 
 impl Layout {
+    pub fn cpu_view(&self) -> bool {
+        use fleetop_core::daemon::Monitoring;
+        match self.shared.monitoring() {
+            Monitoring::Both => self.cpu_view,
+            Monitoring::CpuOnly => true,
+            Monitoring::GpuOnly => false,
+        }
+    }
+
     pub fn open(path: Option<PathBuf>) -> Self {
         match path {
             Some(path) => match settings::SettingsFile::open::<Self>(&path) {
@@ -465,6 +474,21 @@ args 42 1 {args}
         assert_eq!(restored.pending_note.as_ref().unwrap().text, "mine");
         restored.discard_draft();
         assert!(open().pending_note.is_none());
+    }
+
+    #[test]
+    fn single_resource_forces_the_view_without_overwriting_the_preference() {
+        use fleetop_core::daemon::Monitoring;
+        let mut layout = Layout::default();
+        layout.shared.monitoring = Some(Monitoring::CpuOnly);
+        assert!(layout.cpu_view());
+        layout.shared.monitoring = Some(Monitoring::Both);
+        assert!(!layout.cpu_view());
+        layout.cpu_view = true;
+        layout.shared.monitoring = Some(Monitoring::GpuOnly);
+        assert!(!layout.cpu_view());
+        layout.shared.monitoring = Some(Monitoring::Both);
+        assert!(layout.cpu_view());
     }
 
     #[test]

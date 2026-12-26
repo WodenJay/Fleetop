@@ -30,6 +30,32 @@ fn readings(s: &Status) -> impl Iterator<Item = (Key, &Memory)> {
 
 impl App {
     pub(super) fn update(&mut self, next: Status, now: Instant) {
+        if self.monitoring != next.monitoring() {
+            self.monitoring = next.monitoring();
+            if !self.available(self.view) {
+                self.view = View::Status;
+                self.pan = 0;
+                self.local_sort = None;
+                self.reverse = false;
+            }
+            if self.monitoring != Monitoring::Both {
+                self.cpu = !self.monitoring.gpu();
+            }
+            if !self.monitoring.cpu() {
+                for filters in [&mut self.filters, &mut self.initial] {
+                    if filters.sort.as_deref() == Some("cpu") {
+                        filters.sort = None;
+                    }
+                }
+            }
+            self.detail = None;
+            self.panel = self.panel.take().filter(|p| p.keep_edit(self.monitoring));
+            self.hover.clear();
+            self.tip_index = 0;
+            self.detail_scroll = 0;
+            self.reveal = true;
+            self.revision += 1;
+        }
         self.bars = Transition::default();
         if let Some(last) = &self.status {
             let prior: BTreeMap<_, _> = readings(last).collect();
@@ -241,16 +267,20 @@ fn free(s: &Server) -> usize {
 }
 
 fn card(app: &App, status: &Status, s: &Server, width: u16, wide: bool) -> Tile {
-    let model = s.devices.first().map_or_else(String::new, |d| {
-        if s.devices
-            .iter()
-            .all(|v| v.model == d.model && v.vendor == d.vendor)
-        {
-            format!(" {}×{}", s.devices.len(), d.model)
-        } else {
-            format!(" {} mixed", s.devices.len())
-        }
-    });
+    let model = s
+        .devices
+        .first()
+        .filter(|_| app.monitoring.gpu())
+        .map_or_else(String::new, |d| {
+            if s.devices
+                .iter()
+                .all(|v| v.model == d.model && v.vendor == d.vendor)
+            {
+                format!(" {}×{}", s.devices.len(), d.model)
+            } else {
+                format!(" {} mixed", s.devices.len())
+            }
+        });
     if app.cpu {
         return cpu::card(app, s, width, model, status.ssh_user(&s.alias));
     }
@@ -328,9 +358,18 @@ fn card(app: &App, status: &Status, s: &Server, width: u16, wide: bool) -> Tile 
             (Some(v), Some(n)) if n > 0 => format!("{}%", ratio(v, n, 100)),
             _ => "—".into(),
         };
+        let label = if app.monitoring.cpu() {
+            format!(" CPU {cpu:>4}  RAM ")
+        } else {
+            " RAM ".into()
+        };
         let mut system = vec![
-            fit(app.org.original_group(&s.alias), w.saturating_sub(27)).dark_gray(),
-            format!(" CPU {cpu:>4}  RAM ").into(),
+            fit(
+                app.org.original_group(&s.alias),
+                w.saturating_sub(12 + label.width()),
+            )
+            .dark_gray(),
+            label.into(),
         ];
         system.extend(bar(&app.gauge(&s.alias, None, &s.memory), None, 6));
         system.push(format!(" {ram}").into());
@@ -456,7 +495,16 @@ impl App {
             .border_style(Color::LightCyan);
         let inner = block.inner(area);
         let mut rows = vec![Line::from("Fleet").bold()];
-        for (vendor, c) in &s.summary.vendors {
+        if !self.monitoring.gpu() {
+            rows.push(
+                format!(
+                    "{} online · {} unreachable",
+                    s.summary.online, s.summary.unreachable
+                )
+                .into(),
+            );
+        }
+        for (vendor, c) in s.summary.vendors.iter().filter(|_| self.monitoring.gpu()) {
             rows.push(
                 format!(
                     "{} · {}/{} free · {} yours",
@@ -477,7 +525,7 @@ impl App {
                 )
                 .into(),
             );
-            for (vendor, c) in &group.vendors {
+            for (vendor, c) in group.vendors.iter().filter(|_| self.monitoring.gpu()) {
                 rows.push(
                     format!(
                         "  {} · {}/{} free · {} yours",
@@ -490,19 +538,21 @@ impl App {
                 );
             }
         }
-        rows.push(Line::from("Users").bold());
-        for (user, u) in &s.users {
-            let mem = u.memory_mib.map_or_else(
-                || "—".into(),
-                |m| format!("{m}{} MiB", if u.memory_complete { "" } else { "+" }),
-            );
-            rows.push(
-                Line::from(format!(
-                    "{user} · {} hosts · {} devices · {} jobs · {mem}",
-                    u.servers, u.devices, u.processes
-                ))
-                .fg(login_color(user)),
-            );
+        if self.monitoring.gpu() {
+            rows.push(Line::from("Users").bold());
+            for (user, u) in &s.users {
+                let mem = u.memory_mib.map_or_else(
+                    || "—".into(),
+                    |m| format!("{m}{} MiB", if u.memory_complete { "" } else { "+" }),
+                );
+                rows.push(
+                    Line::from(format!(
+                        "{user} · {} hosts · {} devices · {} jobs · {mem}",
+                        u.servers, u.devices, u.processes
+                    ))
+                    .fg(login_color(user)),
+                );
+            }
         }
         self.stats_scroll = self
             .stats_scroll

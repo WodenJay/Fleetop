@@ -112,7 +112,7 @@ impl Fleetop {
                 .any(|s| s.name == PINNED && s.hosts.is_empty());
         let overview = self.layout.mode == crate::settings::Mode::Overview;
         let chrome = 1. - tile_progress;
-        let cpu = self.layout.cpu_view;
+        let cpu = self.layout.cpu_view();
         let users = !cpu && self.layout.users_view && tile_progress == 0.;
         let heading = row()
             .h(dp(HEADING_HEIGHT * chrome))

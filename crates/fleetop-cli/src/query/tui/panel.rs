@@ -42,6 +42,23 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn keep_edit(&self, monitoring: Monitoring) -> bool {
+        match &self.mode {
+            Mode::Search => true,
+            Mode::Input(action, _) | Mode::Confirm(action, _) => {
+                monitoring.gpu()
+                    || !matches!(
+                        action,
+                        Action::AddAlert
+                            | Action::AlertAll
+                            | Action::Ignore(_)
+                            | Action::RemoveAlert(_)
+                    )
+            }
+            _ => false,
+        }
+    }
+
     fn matches(&self) -> Vec<&Entry> {
         let Mode::Menu(entries) = &self.mode else {
             return vec![];
@@ -264,7 +281,9 @@ impl App {
                     action("Unhide", Action::Unhide, "");
                     action("Move to group", Action::Move, "GROUP");
                     action("Reconnect", Action::Reconnect, "");
-                    action("Add alert", Action::AddAlert, "");
+                    if self.monitoring.gpu() {
+                        action("Add alert", Action::AddAlert, "");
+                    }
                     if let [alias] = targets.as_slice() {
                         action("Rename", Action::Rename, "NAME");
                         action("Edit note", Action::Note, "TEXT");
@@ -296,26 +315,38 @@ impl App {
                 action("Create group", Action::CreateGroup, "NAME");
                 action("Rename group", Action::RenameGroup, "OLD NEW");
                 action("Remove group", Action::RemoveGroup, "NAME");
-                action("Add alert · All visible hosts", Action::AlertAll, "");
+                if self.monitoring.gpu() {
+                    action("Add alert · All visible hosts", Action::AlertAll, "");
+                }
                 for a in &self.alerts {
                     action(
-                        &format!("Remove alert · {}", manage::alert_label(a)),
+                        &format!(
+                            "Remove alert · {}",
+                            manage::alert_label(a, self.monitoring.gpu())
+                        ),
                         Action::RemoveAlert(a.id.clone()),
                         "",
                     );
                 }
-                let mut rules = self.active_filters(View::Ps);
-                rules.select_rules();
-                entries.push(Entry {
-                    name: "Ignore rules".into(),
-                    command: rules.command(View::Ps, ""),
-                    choice: Choice::IgnoreRules,
-                });
-                let stats = self
-                    .active_filters(View::Status)
-                    .command(View::Status, "--by-user --by-group");
+                if self.monitoring.gpu() {
+                    let mut rules = self.active_filters(View::Ps);
+                    rules.select_rules();
+                    entries.push(Entry {
+                        name: "Ignore rules".into(),
+                        command: rules.command(View::Ps, ""),
+                        choice: Choice::IgnoreRules,
+                    });
+                }
+                let stats = self.active_filters(View::Status).command(
+                    View::Status,
+                    if self.monitoring.gpu() {
+                        "--by-user --by-group"
+                    } else {
+                        "--by-group"
+                    },
+                );
                 for (i, v) in View::ALL.into_iter().enumerate() {
-                    if v == View::Inspect && self.selected.is_none() {
+                    if !self.available(v) || (v == View::Inspect && self.selected.is_none()) {
                         continue;
                     }
                     entries.push(Entry {
@@ -344,6 +375,9 @@ impl App {
                     ("Wider columns", '+', "Display"),
                     ("Narrower columns", '-', "Display"),
                 ] {
+                    if key == 's' && !self.monitoring.gpu() {
+                        continue;
+                    }
                     entries.push(Entry {
                         name: name.into(),
                         command: hint.into(),
@@ -456,7 +490,14 @@ impl App {
                     Mode::Confirm(..) | Mode::Command(_) => unreachable!(),
                 };
                 let preview = action.preview(&p.targets, &p.text).and_then(|cmd| {
-                    Ok(cmd + &action.impact(&p.text, &self.inventory, &self.org, &self.alerts)?)
+                    Ok(cmd
+                        + &action.impact(
+                            &p.text,
+                            &self.inventory,
+                            &self.org,
+                            &self.alerts,
+                            self.monitoring.gpu(),
+                        )?)
                 });
                 match preview {
                     Ok(cmd) => {
