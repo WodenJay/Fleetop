@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # From a clean main with the version bump committed:
 # bash scripts/release.sh vX.Y.Z < notes.md   # Markdown bullets, no heading
+# bash scripts/release.sh --verify vX.Y.Z     # Read-only, including after a CI rerun
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export GH_REPO=WodenJay/Fleetop
@@ -37,7 +38,9 @@ wait_for_ci() {
             echo "$failed" >&2
             # Workflow-level logs aren't available while other jobs are running.
             for job in $(jq -r '.jobs[] | select(.conclusion == "failure") | .databaseId // empty' <<< "$state"); do
-                gh run view --job "$job" --log-failed 2>&1 | tail -60 >&2 || true
+                gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/$job/logs" |
+                    tail -60 | jq -Rr 'gsub("\u001b\\[[0-?]*[ -/]*[@-~]"; "") | gsub("[[:cntrl:]]"; "")' >&2 ||
+                    echo "Logs unavailable: $url/job/$job" >&2
             done
             die "CI did not pass: $url"
         fi
@@ -49,7 +52,26 @@ wait_for_ci() {
     die "Local wait timed out; CI may still be running: $url"
 }
 
-[[ $# == 1 && $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && ! -t 0 ]] || die 'Usage: bash scripts/release.sh vX.Y.Z < notes.md'
+verify_release() {
+    local tag=$1 version=${1#v} crate
+    source packaging/assets.sh "$tag"
+    gh release view "$tag" --json tagName,isDraft,assets,body,url | jq -er --arg tag "$tag" --args '
+        select(.tagName == $tag and (.isDraft | not) and (.body | contains("## CHANGELOG"))) |
+        select(([.assets[].name] | sort) == ($ARGS.positional | sort)) | .url' "${files[@]}" SHA256SUMS SHA256SUMS.sig
+    for crate in fleetop-core fleetop-gui fleetop-cli; do
+        curl -fsS --max-time 30 --retry 3 -A "Fleetop release (https://github.com/$GH_REPO)" \
+            "https://crates.io/api/v1/crates/$crate/$version" | jq -er --arg v "$version" '
+            .version | select(.num == $v and (.yanked | not)) | "https://crates.io/crates/\(.crate)/\(.num)"'
+    done
+}
+
+usage='Usage: bash scripts/release.sh vX.Y.Z < notes.md | bash scripts/release.sh --verify vX.Y.Z'
+if [[ ${1:-} == --verify ]]; then
+    [[ $# == 2 && $2 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$usage"
+    verify_release "$2"
+    exit 0
+fi
+[[ $# == 1 && $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && ! -t 0 ]] || die "$usage"
 tag=$1
 notes=$(tr -d '\r')
 [[ $notes == '- '* && $notes =~ [^[:space:]-] ]] || die 'Provide changelog bullets starting with "- "'
@@ -80,12 +102,4 @@ printf '## CHANGELOG\n\n%s\n' "$notes" | git tag -a "$tag" "$sha" --cleanup=verb
 git push --no-follow-tags origin "refs/tags/$tag"
 wait_for_ci release.yml "$tag"
 
-source packaging/assets.sh "$tag"
-gh release view "$tag" --json tagName,isDraft,assets,body,url | jq -er --arg tag "$tag" --args '
-    select(.tagName == $tag and (.isDraft | not) and (.body | contains("## CHANGELOG"))) |
-    select(([.assets[].name] | sort) == ($ARGS.positional | sort)) | .url' "${files[@]}" SHA256SUMS SHA256SUMS.sig
-for crate in fleetop-core fleetop-gui fleetop-cli; do
-    curl -fsS --max-time 30 --retry 3 -A "Fleetop release (https://github.com/$GH_REPO)" \
-        "https://crates.io/api/v1/crates/$crate/$version" | jq -er --arg v "$version" '
-        .version | select(.num == $v and (.yanked | not)) | "https://crates.io/crates/\(.crate)/\(.num)"'
-done
+verify_release "$tag"
