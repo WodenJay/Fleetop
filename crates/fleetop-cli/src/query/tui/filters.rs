@@ -23,6 +23,15 @@ impl View {
         Self::Free,
         Self::Ps,
     ];
+
+    fn device_rows(self) -> bool {
+        matches!(self, Self::Devices | Self::Free)
+    }
+
+    fn free_only(self) -> bool {
+        self == Self::Free
+    }
+
     fn cpu_status(self, cpu: bool) -> bool {
         self == Self::Status && cpu
     }
@@ -33,22 +42,26 @@ impl View {
             return hint;
         }
         hint.push_str(" · --vendor NAME");
-        if self != Self::Free {
+        if !self.free_only() {
             hint.push_str("\n--mine or --user NAME");
         }
-        match self {
-            Self::Devices => hint.push_str(" · --model NAME · --state free|taken|unknown"),
-            Self::Free => hint.push_str("\n--model NAME · --min-count N · --min-memory 16GiB"),
-            Self::Ps => hint
-                .push_str("\n--all or --ignored · --sort FIELD · --full-command reveals arguments"),
-            _ => {}
+        if self.device_rows() {
+            hint.push_str("\n--model NAME");
+            if self.free_only() {
+                hint.push_str(" · --min-count N · --min-memory 16GiB");
+            } else {
+                hint.push_str(" · --state free|taken|unknown");
+            }
+        }
+        if self == Self::Ps {
+            hint.push_str("\n--all or --ignored · --sort FIELD · --full-command reveals arguments");
         }
         hint
     }
 
     // Use defaults for a query, but keep suspended conditions across edits.
     fn inherit_inactive(self, filter: &mut Filter, from: &Filter) {
-        if self == Self::Free {
+        if self.free_only() {
             filter.mine = from.mine;
             filter.user.clone_from(&from.user);
         } else {
@@ -58,7 +71,7 @@ impl View {
         if self != Self::Devices {
             filter.state = from.state;
         }
-        if !matches!(self, Self::Devices | Self::Free) {
+        if !self.device_rows() {
             filter.model.clone_from(&from.model);
         }
     }
@@ -159,8 +172,8 @@ impl Filters {
         q.cpu = matches!(view, View::Status | View::Inspect);
         q.inspect = view == View::Inspect;
         q.history = q.inspect;
-        q.device_rows = matches!(view, View::Devices | View::Free);
-        q.free_only = view == View::Free;
+        q.device_rows = view.device_rows();
+        q.free_only = view.free_only();
         view.inherit_inactive(&mut q.filter, &Filter::default());
         if q.inspect {
             q.scope = Default::default();
