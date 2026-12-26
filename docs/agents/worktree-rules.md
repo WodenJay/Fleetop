@@ -4,6 +4,7 @@
 
 - Use a worktree for a new branch. Never use `git switch`.
 - Create new worktrees under `.worktrees/` in the main checkout.
+- Read project-local skills and their references from the main checkout's `.pi/skills/`. Keep source edits and builds in the worktree.
 
 ## Windows checks
 
