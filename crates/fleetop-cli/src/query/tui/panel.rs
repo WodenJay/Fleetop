@@ -44,7 +44,7 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn keep_edit(&self, monitoring: Monitoring) -> bool {
         match &self.mode {
-            Mode::Search => true,
+            Mode::Search | Mode::Filters => true,
             Mode::Input(action, _) | Mode::Confirm(action, _) => {
                 monitoring.gpu()
                     || !matches!(
@@ -73,7 +73,7 @@ impl Panel {
             .collect()
     }
 
-    pub fn draw(&mut self, f: &mut Frame) {
+    pub fn draw(&mut self, f: &mut Frame, monitoring: Monitoring) {
         let area = f.area();
         let width = area.width.min(94);
         let height = area.height.min(21);
@@ -163,6 +163,9 @@ impl Panel {
         } else {
             let hint = match &self.mode {
                 Mode::Input(action, _) => action.command(&self.targets, &self.text),
+                Mode::Filters if !monitoring.gpu() => {
+                    "Alias or --group NAME · --pinned · --search TEXT".into()
+                }
                 Mode::Filters => concat!(
                     "Alias or --group NAME · --pinned · --search TEXT · --vendor NAME\n",
                     "Status, devices, ps: --mine or --user NAME\n",

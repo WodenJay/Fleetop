@@ -1,6 +1,6 @@
 use super::*;
 use fleetop_core::{
-    daemon::AlertTarget,
+    daemon::{AlertState, AlertTarget},
     sounds::{self, AlertSound},
 };
 use gpui_kit::component::{
@@ -118,12 +118,10 @@ fn list(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
             })
             .children(alerts.iter().rev().map(|alert| {
                 let id = alert.id.clone();
-                let (state, action) = if alert.triggered.is_some() {
-                    ("Triggered", "Delete")
-                } else if !enabled {
-                    ("Paused", "Cancel")
-                } else {
-                    ("Waiting", "Cancel")
+                let (state, action) = match alert.state(enabled) {
+                    AlertState::Triggered => ("Triggered", "Delete"),
+                    AlertState::Paused => ("Paused", "Cancel"),
+                    AlertState::Waiting => ("Waiting", "Cancel"),
                 };
                 let remove = Button::new(SharedString::from(format!("remove-alert-{id}")))
                     .small()

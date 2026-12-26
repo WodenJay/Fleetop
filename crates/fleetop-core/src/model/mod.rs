@@ -168,9 +168,9 @@ impl Vendor {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
-    /// First complete frame of a new stream or after an abandoned frame.
+    /// A partial frame was abandoned before this sample.
     #[serde(skip)]
-    pub starts_sequence: bool,
+    pub after_incomplete_frame: bool,
     /// Opaque generation, so clients can detect retargets even across skipped frames.
     pub destination: u64,
     pub last_seen: Option<OffsetDateTime>,

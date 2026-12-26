@@ -25,12 +25,7 @@ fn single_resource_queries_omit_disabled_metrics_and_refuse_specialized_queries(
     }
     assert!(inspect["data"]["history"].get("devices").is_none());
 
-    let mut client = fleet.client();
-    let mut frame = client.dashboard().next_frame().unwrap();
-    frame.settings.monitoring = Some(fleetop_core::daemon::Monitoring::GpuOnly);
-    client
-        .commit(frame.settings_revision, frame.settings)
-        .unwrap();
+    fleet.set_monitoring(fleetop_core::daemon::Monitoring::GpuOnly);
     let inspect = fleet.json(&["inspect", "train", "--history"], 0);
     let data = &inspect["data"];
     for key in ["cores", "load", "cpu_percent"] {

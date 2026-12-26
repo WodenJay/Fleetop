@@ -283,6 +283,25 @@ fn monitoring_change_keeps_unrelated_edits_but_closes_disabled_actions() {
 }
 
 #[test]
+fn filter_draft_survives_switch_to_cpu_only_without_device_hints() {
+    let mut app = App::default();
+    app.update(mixed(), std::time::Instant::now());
+    for c in "f--group Lab".chars() {
+        app.press(KeyCode::Char(c));
+    }
+    app.update(single_mode("cpu_only"), std::time::Instant::now());
+    let frame = screen(&mut app, 100, 24);
+    assert!(
+        frame.contains("--group Lab") && frame.contains("--pinned"),
+        "{frame}"
+    );
+    assert!(
+        !frame.contains("--vendor") && !frame.contains("--mine"),
+        "{frame}"
+    );
+}
+
+#[test]
 fn cpu_only_palette_and_statistics_keep_groups_without_device_actions() {
     let mut app = App::default();
     app.update(single_mode("cpu_only"), std::time::Instant::now());

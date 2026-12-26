@@ -59,14 +59,6 @@ fn gpu_monitoring_pauses_alerts_and_requires_two_new_live_samples() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
     fleet.json(&["alert", "add", "train"], 0);
-    let change = |mode| {
-        let mut client = fleet.client();
-        let mut frame = client.dashboard().next_frame().unwrap();
-        frame.settings.monitoring = Some(mode);
-        client
-            .commit(frame.settings_revision, frame.settings)
-            .unwrap();
-    };
     let mut client = fleet.client();
     let mut feed = client.dashboard();
     let mut sample = |mib| {
@@ -81,14 +73,14 @@ fn gpu_monitoring_pauses_alerts_and_requires_two_new_live_samples() {
         }
     };
     assert!(sample(1000).alerts[0].armed("train"));
-    change(Monitoring::CpuOnly);
+    fleet.set_monitoring(Monitoring::CpuOnly);
     let paused = sample(1001);
     assert!(paused.alerts[0].armed("train"));
     assert!(paused.hosts[0].gpus.is_empty());
     let error = fleet.client().set_alert("train", true).err().unwrap();
     assert!(error.to_string().contains("GPU Monitoring"));
     std::fs::remove_file(fleet.0.path().join("train.sample")).unwrap();
-    change(Monitoring::GpuOnly);
+    fleet.set_monitoring(Monitoring::GpuOnly);
     let resumed = sample(1002);
     assert!(resumed.alerts[0].armed("train"));
     assert_eq!(
@@ -100,18 +92,34 @@ fn gpu_monitoring_pauses_alerts_and_requires_two_new_live_samples() {
 }
 
 #[test]
+fn changing_only_cpu_preserves_live_gpu_confirmation() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.json(&["alert", "add", "train"], 0);
+    fleet.sample("train", 1000);
+    let mut client = fleet.client();
+    client.status(&[]).unwrap();
+    std::fs::remove_file(fleet.0.path().join("train.sample")).unwrap();
+    fleet.set_monitoring(fleetop_core::daemon::Monitoring::GpuOnly);
+    fleet.sample("train", 1001);
+    let mut feed = client.dashboard();
+    let start = std::time::Instant::now();
+    loop {
+        let frame = feed.next_frame().unwrap();
+        if frame.hosts[0].ram.total_mib == Some(1001) {
+            assert!(frame.alerts[0].triggered.is_some());
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 5);
+    }
+}
+
+#[test]
 fn paused_alerts_do_not_keep_lazy_streams_awake() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
     fleet.json(&["alert", "add", "train"], 0);
-    {
-        let mut client = fleet.client();
-        let mut frame = client.dashboard().next_frame().unwrap();
-        frame.settings.monitoring = Some(fleetop_core::daemon::Monitoring::CpuOnly);
-        client
-            .commit(frame.settings_revision, frame.settings)
-            .unwrap();
-    }
+    fleet.set_monitoring(fleetop_core::daemon::Monitoring::CpuOnly);
     fleet.wait_for("train.stream-paused");
     fleet.sample("train", 1024);
     fleet.wait_deferred("train-1024");

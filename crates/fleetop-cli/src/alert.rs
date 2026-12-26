@@ -2,7 +2,7 @@ use crate::{
     Options,
     output::{self, Error},
 };
-use fleetop_core::daemon::{Alert, AlertTarget, Client};
+use fleetop_core::daemon::{Alert, AlertState, AlertTarget, Client};
 use serde_json::{Value, json};
 use std::{io, process::ExitCode};
 
@@ -36,23 +36,15 @@ fn help(action: &str) {
 
 fn record(alert: &Alert, gpu: bool) -> Value {
     let mut row = json!(alert);
-    row["state"] = json!(if alert.triggered.is_some() {
-        "triggered"
-    } else if !gpu {
-        "paused"
-    } else {
-        "waiting"
-    });
+    row["state"] = json!(alert.state(gpu));
     row
 }
 
 fn show(alert: &Alert, gpu: bool) {
-    let state = if alert.triggered.is_some() {
-        "Triggered"
-    } else if !gpu {
-        "Paused (GPU Monitoring is off)"
-    } else {
-        "Waiting"
+    let state = match alert.state(gpu) {
+        AlertState::Triggered => "Triggered",
+        AlertState::Paused => "Paused (GPU Monitoring is off)",
+        AlertState::Waiting => "Waiting",
     };
     let clean = |s: &str| s.replace(char::is_control, " ");
     output::line(format!(

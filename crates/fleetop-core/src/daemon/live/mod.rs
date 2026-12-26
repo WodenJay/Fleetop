@@ -593,12 +593,15 @@ impl Live {
             }
             Err(monitor::Failure { message, transient }) => {
                 streams.remove(alias);
+                // A transport failure breaks the streak, a planned CPU probe
+                // change on the same destination does not.
+                confirmations.retain(|(_, target), _| target != alias);
                 let delay = super::home()
                     .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
                     .and_then(|ms| ms.parse::<u32>().ok())
                     .map(|ms| Duration::from_millis(ms.into()));
                 host.connection_failed_at(message.into(), transient, Instant::now(), delay);
-                true
+                false
             }
         };
         if let Some(failure) = &host.failure {

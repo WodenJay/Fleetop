@@ -103,7 +103,11 @@ fn check_inventory(aliases: &[String], inventory: &[String]) -> io::Result<()> {
 }
 
 pub(super) fn alert_label(a: &fleetop_core::daemon::Alert, gpu: bool) -> String {
-    let pending = if gpu { "armed" } else { "paused" };
+    let pending = if a.state(gpu) == fleetop_core::daemon::AlertState::Paused {
+        "paused"
+    } else {
+        "armed"
+    };
     let state = a.triggered.as_ref().map_or(pending.into(), |t| {
         format!("triggered {} · {} · {}", t.alias, t.at, t.device_labels())
     });

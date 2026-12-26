@@ -11,6 +11,17 @@ mod startup;
 
 use support::Fleet;
 
+impl Fleet {
+    fn set_monitoring(&self, mode: fleetop_core::daemon::Monitoring) {
+        let mut client = self.client();
+        let mut frame = client.dashboard().next_frame().unwrap();
+        frame.settings.monitoring = Some(mode);
+        client
+            .commit(frame.settings_revision, frame.settings)
+            .unwrap();
+    }
+}
+
 #[test]
 fn interrupted_test_runner_releases_its_resident_and_home() {
     const NAME: &str = "interrupted_test_runner_releases_its_resident_and_home";

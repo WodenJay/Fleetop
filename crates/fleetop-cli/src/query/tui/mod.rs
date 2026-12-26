@@ -504,7 +504,7 @@ impl App {
             self.statistics(f);
         }
         if let Some(panel) = &mut self.panel {
-            panel.draw(f);
+            panel.draw(f, self.monitoring);
         }
         for cell in &mut f.buffer_mut().content {
             if self.mono {

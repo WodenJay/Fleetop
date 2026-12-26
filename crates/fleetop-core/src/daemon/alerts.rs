@@ -7,6 +7,14 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertState {
+    Waiting,
+    Paused,
+    Triggered,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alert {
     pub id: String,
@@ -152,6 +160,16 @@ impl Alert {
         })
     }
 
+    pub fn state(&self, gpu_enabled: bool) -> AlertState {
+        if self.triggered.is_some() {
+            AlertState::Triggered
+        } else if gpu_enabled {
+            AlertState::Waiting
+        } else {
+            AlertState::Paused
+        }
+    }
+
     pub fn armed(&self, alias: &str) -> bool {
         self.triggered.is_none()
             && matches!(&self.targets, AlertTarget::Fixed(aliases) if aliases == &[alias])
@@ -173,8 +191,7 @@ impl Alert {
         host: &Snapshot,
         confirmation: &mut Confirmation,
     ) -> Option<Trigger> {
-        // A replacement SSH destination starts a new stream under the same alias.
-        if host.starts_sequence {
+        if host.after_incomplete_frame {
             *confirmation = Confirmation::default();
         }
         let now = OffsetDateTime::now_utc();

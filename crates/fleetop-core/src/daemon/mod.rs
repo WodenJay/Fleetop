@@ -21,7 +21,7 @@ mod autostart;
 pub mod shortcut;
 mod tray;
 pub mod update;
-pub use alerts::{Alert, AlertDevice, AlertTarget, Condition, Trigger};
+pub use alerts::{Alert, AlertDevice, AlertState, AlertTarget, Condition, Trigger};
 pub use tray::show as open_gui;
 mod document;
 pub use document::{Monitoring, Settings};
