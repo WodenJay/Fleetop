@@ -1,6 +1,7 @@
 use super::super::ps;
 use fleetop_core::{
     daemon::{Jobs, StatusOptions},
+    filter::Filter,
     model::Occupancy,
 };
 
@@ -22,6 +23,46 @@ impl View {
         Self::Free,
         Self::Ps,
     ];
+    fn cpu_status(self, cpu: bool) -> bool {
+        self == Self::Status && cpu
+    }
+
+    pub(super) fn filter_hint(self, cpu: bool) -> String {
+        let mut hint = String::from("Alias or --group NAME · --pinned · --search TEXT");
+        if self.cpu_status(cpu) || self == Self::Inspect {
+            return hint;
+        }
+        hint.push_str(" · --vendor NAME");
+        if self != Self::Free {
+            hint.push_str("\n--mine or --user NAME");
+        }
+        match self {
+            Self::Devices => hint.push_str(" · --model NAME · --state free|taken|unknown"),
+            Self::Free => hint.push_str("\n--model NAME · --min-count N · --min-memory 16GiB"),
+            Self::Ps => hint
+                .push_str("\n--all or --ignored · --sort FIELD · --full-command reveals arguments"),
+            _ => {}
+        }
+        hint
+    }
+
+    // Use defaults for a query, but keep suspended conditions across edits.
+    fn inherit_inactive(self, filter: &mut Filter, from: &Filter) {
+        if self == Self::Free {
+            filter.mine = from.mine;
+            filter.user.clone_from(&from.user);
+        } else {
+            filter.min_count = from.min_count;
+            filter.min_memory_mib = from.min_memory_mib;
+        }
+        if self != Self::Devices {
+            filter.state = from.state;
+        }
+        if !matches!(self, Self::Devices | Self::Free) {
+            filter.model.clone_from(&from.model);
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Status => "status",
@@ -52,7 +93,7 @@ impl super::App {
 
     pub(super) fn active_filters(&self, view: View) -> Filters {
         let mut active = self.filters.clone();
-        if self.cpu && view == View::Status {
+        if view.cpu_status(self.cpu) {
             active.options.cpu_search = active.options.filter.search.take();
             active.options.filter = Default::default();
         }
@@ -74,7 +115,7 @@ impl super::App {
         if filters.device_constraints() && self.view == View::Status {
             self.monitoring.require_gpu().map_err(|e| e.to_string())?;
         }
-        if self.cpu && self.view == View::Status {
+        if self.view.cpu_status(self.cpu) {
             filters.restore_device_constraints(&self.filters)?;
         }
         Ok(filters)
@@ -120,19 +161,7 @@ impl Filters {
         q.history = q.inspect;
         q.device_rows = matches!(view, View::Devices | View::Free);
         q.free_only = view == View::Free;
-        if !q.device_rows {
-            q.filter.model = None;
-        }
-        if view != View::Devices {
-            q.filter.state = None;
-        }
-        if q.free_only {
-            q.filter.mine = false;
-            q.filter.user = None;
-        } else {
-            q.filter.min_count = None;
-            q.filter.min_memory_mib = None;
-        }
+        view.inherit_inactive(&mut q.filter, &Filter::default());
         if q.inspect {
             q.scope = Default::default();
             q.filter = Default::default();
@@ -196,19 +225,7 @@ impl Filters {
         } else {
             self.sort = flags.sort;
         }
-        if view == View::Free {
-            q.filter.mine = old.filter.mine;
-            q.filter.user.clone_from(&old.filter.user);
-        } else {
-            q.filter.min_count = old.filter.min_count;
-            q.filter.min_memory_mib = old.filter.min_memory_mib;
-        }
-        if view != View::Devices {
-            q.filter.state = old.filter.state;
-        }
-        if !matches!(view, View::Devices | View::Free) {
-            q.filter.model.clone_from(&old.filter.model);
-        }
+        view.inherit_inactive(&mut q.filter, &old.filter);
         self.aliases = aliases;
         self.options = q;
         Ok(())

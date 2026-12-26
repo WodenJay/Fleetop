@@ -73,7 +73,7 @@ impl Panel {
             .collect()
     }
 
-    pub fn draw(&mut self, f: &mut Frame, monitoring: Monitoring) {
+    pub fn draw(&mut self, f: &mut Frame, view: View, cpu: bool) {
         let area = f.area();
         let width = area.width.min(94);
         let height = area.height.min(21);
@@ -163,17 +163,7 @@ impl Panel {
         } else {
             let hint = match &self.mode {
                 Mode::Input(action, _) => action.command(&self.targets, &self.text),
-                Mode::Filters if !monitoring.gpu() => {
-                    "Alias or --group NAME · --pinned · --search TEXT".into()
-                }
-                Mode::Filters => concat!(
-                    "Alias or --group NAME · --pinned · --search TEXT · --vendor NAME\n",
-                    "Status, devices, ps: --mine or --user NAME\n",
-                    "Devices, free: --model NAME · Devices: --state free|taken|unknown\n",
-                    "Free: --min-count N --min-memory 16GiB\n",
-                    "PS: --all or --ignored · --sort FIELD · --full-command reveals arguments"
-                )
-                .into(),
+                Mode::Filters => view.filter_hint(cpu),
                 _ => "Match text in the current view. Empty clears search.".into(),
             };
             f.render_widget(

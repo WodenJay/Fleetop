@@ -147,6 +147,7 @@ fn cpu_status_suspends_device_filters_and_restores_them_on_return() {
         status: Some(cpu_status()),
         ..Default::default()
     };
+    app.org.create_group("Lab").unwrap();
     app.filters
         .edit(View::Status, "--mine --vendor nvidia --group Lab")
         .unwrap();
@@ -158,16 +159,34 @@ fn cpu_status_suspends_device_filters_and_restores_them_on_return() {
         view.contains("--group Lab") && !view.contains("--mine") && view.contains("1.0/4 cores"),
         "{view}"
     );
+    app.press(KeyCode::Char('f'));
+    let panel = screen(&mut app, 100, 24);
+    assert!(
+        panel.contains("--search") && !panel.contains("--mine") && !panel.contains("--vendor"),
+        "{panel}"
+    );
+    for c in " --search train".chars() {
+        app.press(KeyCode::Char(c));
+    }
+    app.press(KeyCode::Enter);
+    assert_eq!(
+        app.subscription().options.cpu_search.as_deref(),
+        Some("train")
+    );
+    app.update(cpu_status(), std::time::Instant::now());
     app.press(KeyCode::Char('g'));
     let menu = screen(&mut app, 100, 24);
-    assert!(menu.contains("fleetop status --tui"), "{menu}");
+    assert!(
+        menu.contains("fleetop status --search train --tui"),
+        "{menu}"
+    );
     app.press(KeyCode::Esc);
     for c in ":statistics".chars() {
         app.press(KeyCode::Char(c));
     }
     let stats = screen(&mut app, 100, 24);
     assert!(
-        stats.contains("fleetop status --group Lab --by-user --by-group --tui"),
+        stats.contains("fleetop status --group Lab --search train --by-user --by-group --tui"),
         "{stats}"
     );
     app.press(KeyCode::Esc);
