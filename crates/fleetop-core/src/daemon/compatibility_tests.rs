@@ -8,7 +8,7 @@ fn pre_protocol_updates_are_recognized_without_guessing_the_target() {
 
 #[test]
 fn clients_require_matching_protocol_not_matching_release() -> io::Result<()> {
-    for (protocol, compatible) in [(1, true), (2, false)] {
+    for (protocol, compatible) in [(1, false), (2, true), (3, false)] {
         let dir = crate::support::Home::new();
         let endpoint = endpoint(Some(dir.path()))?;
         #[cfg(windows)]
