@@ -103,7 +103,7 @@ struct Readings {
     updates: Arc<super::update::Updates>,
     document: Document,
     file: SettingsFile,
-    confirmations: HashMap<(String, String), crate::model::Confirmation>,
+    confirmations: alerts::Confirmations,
     sources: Sources,
     destinations: Destinations,
     settings_revision: u64,
@@ -129,7 +129,7 @@ impl Live {
             updates: super::update::Updates::start(&document.preferences),
             document,
             file,
-            confirmations: HashMap::new(),
+            confirmations: alerts::Confirmations::default(),
             sources,
             destinations: Destinations::default(),
             // A write queued before replacement must not match the new run.
@@ -595,7 +595,7 @@ impl Live {
                 streams.remove(alias);
                 // A transport failure breaks the streak, a planned CPU probe
                 // change on the same destination does not.
-                confirmations.retain(|(_, target), _| target != alias);
+                confirmations.reset(alias);
                 let delay = super::home()
                     .and_then(|_| std::env::var("FLEETOP_TEST_RETRY_MS").ok())
                     .and_then(|ms| ms.parse::<u32>().ok())
@@ -607,25 +607,11 @@ impl Live {
         if let Some(failure) = &host.failure {
             retries.insert(alias.to_owned(), Retry::new(failure.retry_at));
         }
-        let mut completed = Vec::new();
-        for (index, alert) in document.alerts.iter().enumerate() {
-            if evidence
-                && document.settings.monitoring().gpu()
-                && !destinations.checking(alias)
-                && alert.watches(alias, &document.settings.organization)
-            {
-                let key = (alert.id.clone(), alias.to_owned());
-                if let Some(trigger) = alert.observe(host, confirmations.entry(key).or_default()) {
-                    completed.push((index, trigger));
-                }
-            }
-        }
-        if !completed.is_empty() {
-            let mut next = document.clone();
-            let count = completed.len();
-            for (index, trigger) in completed {
-                next.alerts[index].triggered = Some(trigger);
-            }
+        if evidence
+            && !destinations.checking(alias)
+            && let Some((next, count)) =
+                confirmations.observe(document, host, OffsetDateTime::now_utc())
+        {
             let sound = next
                 .preferences
                 .get("alert_sound")
@@ -784,13 +770,7 @@ impl Readings {
                 }
             }
         }
-        self.confirmations.retain(|(id, alias), _| {
-            monitoring.gpu()
-                && next.alerts.iter().any(|alert| {
-                    alert.id == *id && alert.watches(alias, &next.settings.organization)
-                })
-                && next.settings.ignored.get(alias) == self.document.settings.ignored.get(alias)
-        });
+        self.confirmations.reconcile(&self.document, &next);
         self.document = next;
         self.refresh_streams();
         Ok(())

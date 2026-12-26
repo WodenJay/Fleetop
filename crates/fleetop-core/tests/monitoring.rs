@@ -37,6 +37,21 @@ fn stale_or_disconnected_samples_cannot_prove_availability() {
 }
 
 #[test]
+fn abandoned_frame_starts_a_new_pair_of_live_snapshots() {
+    let mut host = sample(b"@fleetop:gpu\n0,H100,0,0,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\n@fleetop:end\n");
+    let mut confirmation = fleetop_core::model::Confirmation::default();
+    let start = host.last_seen.unwrap();
+    for (seconds, interrupted, confirmed) in
+        [(0, false, false), (5, true, false), (10, false, true)]
+    {
+        let now = start + time::Duration::seconds(seconds);
+        host.last_seen = Some(now);
+        host.after_incomplete_frame = interrupted;
+        assert_eq!(confirmation.observe_at(Some(&host), now), confirmed);
+    }
+}
+
+#[test]
 fn resume_publishes_only_the_latest_sample_with_adjacent_rates_and_trends() {
     let frames = b"@fleetop:trend 90000000000 22000
 @fleetop:gpu

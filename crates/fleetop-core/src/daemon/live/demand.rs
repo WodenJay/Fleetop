@@ -65,11 +65,10 @@ impl Stream {
 fn needed(document: &Document, clients: usize, alias: &str) -> bool {
     clients > 0
         || !document.settings.lazy_stream()
-        || document.settings.monitoring().gpu()
-            && document
-                .alerts
-                .iter()
-                .any(|a| a.watches(alias, &document.settings.organization))
+        || document
+            .alerts
+            .iter()
+            .any(|a| a.watches(alias, &document.settings))
 }
 
 impl Readings {

@@ -1,7 +1,7 @@
+use super::document::{Document, Settings};
 use crate::{
     filter::Filter,
     model::{Confirmation, Snapshot, Vendor},
-    settings::Organization,
     sounds::{self, AlertSound},
 };
 use serde::{Deserialize, Serialize};
@@ -176,8 +176,10 @@ impl Alert {
             && self.condition == Condition::AnyFree
     }
 
-    pub(super) fn watches(&self, alias: &str, organization: &Organization) -> bool {
-        self.triggered.is_none()
+    pub(super) fn watches(&self, alias: &str, settings: &Settings) -> bool {
+        let organization = &settings.organization;
+        settings.monitoring().gpu()
+            && self.triggered.is_none()
             && !organization.hidden.contains(alias)
             && match &self.targets {
                 AlertTarget::AllVisible => true,
@@ -186,15 +188,12 @@ impl Alert {
             }
     }
 
-    pub(super) fn observe(
+    fn observe(
         &self,
         host: &Snapshot,
         confirmation: &mut Confirmation,
+        now: OffsetDateTime,
     ) -> Option<Trigger> {
-        if host.after_incomplete_frame {
-            *confirmation = Confirmation::default();
-        }
-        let now = OffsetDateTime::now_utc();
         let filter = self.condition.filter();
         let devices = filter.on(host, "").availability().devices;
         if !confirmation.observe_at((!devices.is_empty()).then_some(host), now) {
@@ -212,6 +211,76 @@ impl Alert {
                 .collect(),
         })
     }
+}
+
+#[derive(Default)]
+pub(super) struct Confirmations {
+    streaks: std::collections::HashMap<(String, String), Confirmation>,
+}
+
+impl Confirmations {
+    pub(super) fn reset(&mut self, alias: &str) {
+        self.retain_active(|target| target != alias);
+    }
+
+    pub(super) fn retain_active(&mut self, active: impl Fn(&String) -> bool) {
+        self.streaks.retain(|(_, alias), _| active(alias));
+    }
+
+    pub(super) fn reconcile(&mut self, previous: &Document, next: &Document) {
+        self.streaks.retain(|(id, alias), _| {
+            next.settings.ignored.get(alias) == previous.settings.ignored.get(alias)
+                && next
+                    .alerts
+                    .iter()
+                    .any(|alert| alert.id == *id && alert.watches(alias, &next.settings))
+        });
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        document: &Document,
+        host: &Snapshot,
+        now: OffsetDateTime,
+    ) -> Option<(Document, usize)> {
+        let mut next = None;
+        let mut count = 0;
+        for (index, alert) in document.alerts.iter().enumerate() {
+            if !alert.watches(&host.alias, &document.settings) {
+                continue;
+            }
+            let key = (alert.id.clone(), host.alias.clone());
+            if let Some(trigger) = alert.observe(host, self.streaks.entry(key).or_default(), now) {
+                next.get_or_insert_with(|| document.clone()).alerts[index].triggered =
+                    Some(trigger);
+                count += 1;
+            }
+        }
+        next.map(|doc| (doc, count))
+    }
+}
+
+#[test]
+fn cpu_restart_preserves_a_pair_but_connection_loss_breaks_it() {
+    let mut document = Document::open(Default::default()).unwrap();
+    document
+        .alerts
+        .push(Alert::new(AlertTarget::AllVisible, Condition::AnyFree).unwrap());
+    let mut host = crate::monitor::sample_frame(b"@fleetop:gpu\n0,H100,0,0,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\n@fleetop:end\n");
+    let mut evidence = Confirmations::default();
+    let start = OffsetDateTime::UNIX_EPOCH;
+    let mut sample = |evidence: &mut Confirmations, doc: &Document, seconds| {
+        let now = start + time::Duration::seconds(seconds);
+        host.last_seen = Some(now);
+        evidence.observe(doc, &host, now).is_some()
+    };
+    assert!(!sample(&mut evidence, &document, 0));
+    evidence.reset("train");
+    assert!(!sample(&mut evidence, &document, 5));
+    let mut gpu_only = document.clone();
+    gpu_only.settings.monitoring = Some(super::Monitoring::GpuOnly);
+    evidence.reconcile(&document, &gpu_only);
+    assert!(sample(&mut evidence, &gpu_only, 10));
 }
 
 pub(super) fn deliver(alias: &str, sound: AlertSound) {

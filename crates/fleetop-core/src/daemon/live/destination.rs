@@ -107,7 +107,7 @@ impl Readings {
             host.failure.take()
         };
         self.streams.remove(alias);
-        self.confirmations.retain(|(_, target), _| target != alias);
+        self.confirmations.reset(alias);
         *host = Snapshot {
             alias: alias.to_owned(),
             destination: self.revision + 1,
@@ -153,7 +153,7 @@ impl Readings {
                 && (needed(alias) || self.destinations.parked.contains_key(alias))
         });
         let active = |alias: &String| aliases.contains(alias) && needed(alias);
-        self.confirmations.retain(|(_, alias), _| active(alias));
+        self.confirmations.retain_active(active);
         self.destinations
             .fingerprints
             .retain(|alias, _| aliases.contains(alias));

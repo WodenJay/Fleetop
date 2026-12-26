@@ -26,6 +26,9 @@ impl Confirmation {
     }
 
     pub fn observe_at(&mut self, reading: Option<&Snapshot>, now: OffsetDateTime) -> bool {
+        if reading.is_some_and(|host| host.after_incomplete_frame) {
+            self.previous_free = None;
+        }
         let free = reading
             .filter(|host| host.live_at(now) && host.gpus.iter().any(Gpu::idle))
             .and_then(|host| Some((host.destination, host.last_seen?)));
