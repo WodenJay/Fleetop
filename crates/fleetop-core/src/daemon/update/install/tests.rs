@@ -64,11 +64,29 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             r#"{"updated":1,"previous":null,"version":"0.8.0","automatic":false}"#,
         )?;
         let messages = || fs::read_to_string(home.join("notifications")).unwrap_or_default();
-        let arm = |alias: &str| -> Result<()> {
-            connect()?.set_alert(alias, true)?;
+        let first_sample = |alias: &str| -> Result<()> {
             fleet.sample(alias, 1024);
-            fleet.wait_for(&format!("{alias}-1024"));
-            Ok(())
+            let mut client = connect()?;
+            let mut feed = client.dashboard();
+            wait(|| {
+                feed.next_frame().is_ok_and(|frame| {
+                    frame
+                        .hosts
+                        .iter()
+                        .any(|h| h.alias == alias && h.ram.total_mib == Some(1024))
+                })
+            })
+            .context("first alert sample")
+        };
+        let arm = |alias: &str| -> Result<()> {
+            // Finish waking the stream before arming: cached samples cannot confirm an alert.
+            let mut client = connect()?;
+            fleet.sample(alias, 512);
+            let status = client.status(&[alias.to_owned()])?;
+            assert_eq!(status.servers[0].memory.total_mib, Some(512));
+            client.set_alert(alias, true)?;
+            drop(client);
+            first_sample(alias)
         };
         arm("train")?;
         fleet.sample("train", 2048);
@@ -97,7 +115,6 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
             // Startup verification may outlast the freshness window. Hold the
             // first post-restart sample until the final resident is ready.
             fs::remove_file(home.join(format!("{alias}.sample")))?;
-            fs::remove_file(home.join(format!("{alias}-1024")))?;
             // On an interactive Windows station, reject a version-correct GUI
             // after resident readiness, not merely a mismatched resident.
             #[cfg(windows)]
@@ -161,8 +178,7 @@ fn packaged_resident_recovers_alerts_after_upgrade_and_rollback() -> Result<()> 
                 let status = connect()?.update(set.component, super::super::Action::Status)?;
                 assert!(status.error.unwrap().contains("restored"));
             }
-            fleet.sample(alias, 1024);
-            fleet.wait_for(&format!("{alias}-1024"));
+            first_sample(alias)?;
             assert_eq!(connect()?.dashboard().next_frame()?.alerts, before);
             assert_eq!(messages(), expected);
             fleet.sample(alias, 2048);

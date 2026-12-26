@@ -47,7 +47,7 @@ fn main() {
         }
     });
     let paused = root.join(format!("{alias}.stream-paused"));
-    let mut sending = false;
+    let mut sending = None;
     let mut cached = None;
     let emit = |(frame, marker): (String, Option<PathBuf>)| {
         println!("{}", frame);
@@ -58,8 +58,9 @@ fn main() {
     let mut last = String::new();
     while root.join(".ssh").exists() {
         if let Ok(command) = commands.recv_timeout(Duration::from_millis(40)) {
-            sending = command.starts_with('+');
-            if sending {
+            let active = command.starts_with('+');
+            sending = Some(active);
+            if active {
                 let _ = fs::remove_file(&paused);
                 if let Some((at, frame)) = cached.take() {
                     if root.join(format!("{alias}.in-flight")).exists() {
@@ -75,6 +76,8 @@ fn main() {
                 fs::write(&paused, "").unwrap();
             }
         }
+        // Like the real collector, wait for initial demand before sampling.
+        let Some(sending) = sending else { continue; };
         let path = root.join(format!("{alias}.sample"));
         let value = fs::read_to_string(&path).unwrap_or_default();
         if value.is_empty() || (last == value && !smoke && !stream) { continue; }

@@ -127,17 +127,20 @@ fn reconnect_reports_each_attempt_and_leaves_healthy_sessions_alone() {
 #[test]
 fn overlapping_fresh_queries_share_the_next_frame_and_disconnect_invalidates_it() {
     let fleet = Fleet::new();
-    fleet.configure("Host train", "{}");
+    fleet.configure("Host train x y", r#"{"hidden":["x","y"]}"#);
     fleet.sample("train", 1024);
     fleet.json(&["status"], 0);
+    let fresh = |alias| fleet.json(&["status", "train", alias, "--fresh", "--timeout", "5"], 0);
     std::thread::scope(|scope| {
-        let fresh = || fleet.json(&["status", "--fresh", "--timeout", "5"], 0);
-        let a = scope.spawn(fresh);
-        let b = scope.spawn(fresh);
-        let start = std::time::Instant::now();
-        while fleet.json(&["daemon", "status"], 0)["data"]["clients"] != 3 {
-            assert!(start.elapsed().as_secs() < 4);
-        }
+        // Each hidden alias starts only after its query has set the freshness cutoff.
+        let a = scope.spawn(|| fresh("x"));
+        let b = scope.spawn(|| fresh("y"));
+        fleet.wait_for("x.sessions");
+        fleet.wait_for("y.sessions");
+        // A normal query also waits for the shared stream to finish waking.
+        fleet.json(&["status"], 0);
+        fleet.sample("x", 1024);
+        fleet.sample("y", 1024);
         fleet.sample("train", 2048);
         for result in [a.join().unwrap(), b.join().unwrap()] {
             assert_eq!(result["data"]["servers"][0]["memory"]["total_mib"], 2048);
