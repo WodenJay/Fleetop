@@ -21,9 +21,20 @@ pub struct AbsentChart {
 }
 
 impl Snapshot {
-    pub fn observe(&mut self, mut next: Snapshot) {
+    pub fn observe(&mut self, next: Snapshot) {
+        self.observe_reading(next, false);
+    }
+
+    pub(crate) fn observe_reading(&mut self, mut next: Snapshot, deferred: bool) {
         let at = next.last_seen.unwrap_or_else(OffsetDateTime::now_utc);
         let append = |series: &mut Vec<Sample>, value| {
+            // Wake latency can backdate a cached reading past the previous point.
+            // Keep collection order on the chart without changing freshness.
+            let at = if deferred && let Some(last) = series.last() {
+                at.max(last.at)
+            } else {
+                at
+            };
             series.retain(|s| s.at <= at && at - s.at < Sample::WINDOW);
             // Slow collection changes point spacing. Only a failed connection breaks all lines.
             if self.failure.is_some() && series.last().is_some_and(|s| s.value.is_some()) {

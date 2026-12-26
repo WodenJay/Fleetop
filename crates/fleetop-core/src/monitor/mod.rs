@@ -100,9 +100,9 @@ pub(crate) struct Reading {
 impl Reading {
     pub fn apply(self, host: &mut Snapshot) {
         for point in self.trends {
-            host.observe(point);
+            host.observe_reading(point, true);
         }
-        host.observe(self.latest);
+        host.observe_reading(self.latest, self.deferred);
     }
 }
 
@@ -252,6 +252,25 @@ pub(crate) fn sample_frame(output: &[u8]) -> Snapshot {
 mod tests {
     use super::*;
     use futures_lite::future::block_on;
+
+    #[test]
+    fn delayed_wake_keeps_both_chart_points_without_refreshing_the_sample() {
+        let at = |sec| time::OffsetDateTime::from_unix_timestamp(sec).unwrap();
+        let mut host = Snapshot::default();
+        host.observe(Snapshot {
+            last_seen: Some(at(10)),
+            ..Default::default()
+        });
+        let mut cached = Reading {
+            deferred: true,
+            ..Default::default()
+        };
+        cached.latest.last_seen = Some(at(9));
+        cached.apply(&mut host);
+        assert_eq!(host.last_seen, Some(at(9)));
+        assert_eq!(host.cpu_history.len(), 2);
+        assert!(host.cpu_history[0].at <= host.cpu_history[1].at);
+    }
 
     #[test]
     fn incomplete_frame_expires_even_with_an_open_transport() {

@@ -137,16 +137,26 @@ fn dashboard_reopens_on_the_same_live_readings_and_trends() {
         );
         assert_eq!(host.processes.as_ref().unwrap()[0].pid, 1);
         assert_eq!(host.gpus_used_by_login(), 1);
+        // Finish this wake so the pause marker cannot belong to the earlier CLI exit.
+        assert_eq!(
+            client.status(&[]).unwrap().servers[0].memory.total_mib,
+            Some(1024)
+        );
     }
+    fleet.wait_for("train.stream-paused");
     fleet.sample("train", 2048);
-    fleet.wait_for("train-2048");
+    fleet.wait_deferred("train-2048");
     let mut client = fleet.client();
     let mut feed = client.dashboard();
+    let start = std::time::Instant::now();
     let mut frame = feed.next_frame().unwrap();
-    if frame.hosts[0].ram.total_mib != Some(2048) {
+    while frame.hosts[0].ram.total_mib != Some(2048) {
+        assert!(
+            start.elapsed().as_secs() < 5,
+            "missing deferred dashboard sample"
+        );
         frame = feed.next_frame().unwrap();
     }
-    assert_eq!(frame.hosts[0].ram.total_mib, Some(2048));
     assert_eq!(frame.hosts[0].gpus[0].memory_history.len(), 2);
     assert_eq!(fleet.sessions("train"), 1);
 }
