@@ -755,6 +755,7 @@ function Test-Interaction($process) {
         }
         'tile' {
             Click 932 24
+            $null = Move-Pointer 100 40
             Capture pinned
             $tile = Get-Bounds $window
             if ($tile[3] -ge $before[3] -or ($tile[0..2] -join ',') -ne ($before[0..2] -join ',')) { throw "Unexpected tile bounds: $tile" }
@@ -762,7 +763,7 @@ function Test-Interaction($process) {
             $a = [Drawing.Bitmap]::new("$shots\before.png")
             $b = [Drawing.Bitmap]::new("$shots\pinned.png")
             try {
-                if ($a.GetPixel([int](700*$dpi),[int](125*$dpi)) -ne $b.GetPixel([int](700*$dpi),[int](13*$dpi))) { throw 'Tile background left the theme' }
+                if ($a.GetPixel([int](700*$dpi),[int](125*$dpi)) -ne $b.GetPixel([int](240*$dpi),[int](13*$dpi))) { throw 'Tile background left the theme' }
                 $moved = 0
                 for ($i = 40; $i -lt 1060; $i += 3) {
                     for ($j = 4; $j -lt 40; $j += 3) {
@@ -772,6 +773,34 @@ function Test-Interaction($process) {
                 }
                 if ($moved -gt 20) { throw "Bottom edge content moved: $moved" }
             } finally { $a.Dispose(); $b.Dispose() }
+            $null = Move-Pointer 900 14
+            Capture hovered
+            if ((Changes pinned hovered 240 3 620 20) -gt 10 -or (Changes pinned hovered 1040 3 45 20) -lt 3) {
+                throw 'Exit tile button missing or moved the summary'
+            }
+            $null = Move-Pointer 100 40
+            foreach ($width in 560,360,180,1100) {
+                if (![Shot]::MoveWindow($window,$tile[0],$tile[1],[int]($width*$dpi),$tile[3],$true)) { throw 'Resize failed' }
+                Capture "tile-$width"
+                # Window borders would make even a left-aligned summary look centered.
+                $frame = [Drawing.Bitmap]::new("$shots\tile-$width.png")
+                try {
+                    $left = $width; $right = 0
+                    for ($x = 15; $x -lt $width-15; $x += 2) {
+                        for ($y = 4; $y -lt 22; $y += 2) {
+                            if ($frame.GetPixel([int]($x*$dpi),[int]($y*$dpi)).B -gt 100) {
+                                $left = [Math]::Min($left,$x); $right = $x
+                                break
+                            }
+                        }
+                    }
+                    if ($right -le $left -or [Math]::Abs($left+$right-$width) -gt 12) { throw "Off-center tile summary at $width" }
+                    $span = $right - $left
+                    if ($width -le 360 -and ($span -lt 110 -or $span -gt 220)) { throw 'Expected free and yours only' }
+                    if ($width -eq 560 -and ($span -lt 300 -or $span -gt 415)) { throw 'Expected compact summary' }
+                    if ($width -eq 1100 -and $span -lt 420) { throw 'Expected full summary' }
+                } finally { $frame.Dispose() }
+            }
             Click 1060 14
             Capture restored
         }

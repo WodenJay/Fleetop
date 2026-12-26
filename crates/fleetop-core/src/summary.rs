@@ -54,6 +54,16 @@ impl Totals {
         self.vendors.keys().all(|v| *v == Vendor::Nvidia)
     }
 
+    pub fn combined(&self) -> Counts {
+        let mut counts = Counts::default();
+        for vendor in self.vendors.values() {
+            counts.devices += vendor.devices;
+            counts.free += vendor.free;
+            counts.mine += vendor.mine;
+        }
+        counts
+    }
+
     pub fn nvidia(&self) -> Counts {
         self.vendors
             .get(&Vendor::Nvidia)

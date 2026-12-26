@@ -180,43 +180,51 @@ impl Fleetop {
         width: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let counts = self.filter(cx).totals(self.sessions.hosts(), &self.layout);
+        // Reserve both sides before hover so Exit tile never shifts the summary.
+        let tiny = width < 220.;
+        let inset = if tiny { 20. } else { 40. };
+        let available = width - 2. * inset;
         row()
             .id("tile-summary")
             .flex_shrink_0()
             .h(dp(26. * tile))
-            .px(dp(12.))
+            .relative()
             .overflow_hidden()
             .opacity(tile)
-            .text_size(dp(11.))
-            .text_color(rgb(palette(cx).muted))
-            .map(|row| {
-                if self.layout.cpu_view() {
-                    row.child(super::cpu::summary(self.sessions.hosts()))
-                } else if counts.nvidia_only() {
-                    let c = counts.nvidia();
-                    row.child(format!("{}/{} free · {} yours", c.free, c.devices, c.mine))
-                } else {
-                    row.child(vendor_summary(&counts, width < 650.))
-                }
-            })
-            .child(div().flex_1())
+            .whitespace_nowrap()
+            .child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .mx(dp(inset))
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(self.summary(available, true, cx).flex_shrink_0()),
+            )
             .on_hover(cx.listener(|app, hovered, _, cx| {
                 app.motion.restore_hover = *hovered;
                 cx.notify();
             }))
-            .when(self.motion.restore_hover, |row| {
-                row.child(
-                    Button::new("restore-tile")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Maximize))
-                        .tooltip("Exit tile")
-                        .on_click(cx.listener(|app, _, window, cx| app.toggle_tile(window, cx)))
-                        .with_animation(
-                            "restore-fade",
-                            Animation::new(Duration::from_millis(120)),
-                            |button, t| button.opacity(t),
+            .when(self.motion.restore_hover, |bar| {
+                bar.child(
+                    row()
+                        .absolute()
+                        .right(dp(if tiny { 0. } else { 12. }))
+                        .h_full()
+                        .child(
+                            Button::new("restore-tile")
+                                .ghost()
+                                .map(|b| if tiny { b.xsmall() } else { b.small() })
+                                .icon(Icon::new(IconName::Maximize))
+                                .tooltip("Exit tile")
+                                .on_click(
+                                    cx.listener(|app, _, window, cx| app.toggle_tile(window, cx)),
+                                )
+                                .with_animation(
+                                    "restore-fade",
+                                    Animation::new(Duration::from_millis(120)),
+                                    |button, t| button.opacity(t),
+                                ),
                         ),
                 )
             })
@@ -251,7 +259,6 @@ impl Fleetop {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let p = palette(cx);
-        let totals = self.filter(cx).totals(self.sessions.hosts(), &self.layout);
         let live = self.sessions.hosts().any(|host| host.live());
         let inline = self.bar_height(width) == BAR;
         let labels = width >= 850.;
@@ -412,21 +419,7 @@ impl Fleetop {
                 )
             })
             .child(gear);
-        let summary = || {
-            if self.layout.cpu_view() && (!settings || !self.layout.shared.monitoring().gpu()) {
-                row()
-                    .text_size(dp(12.))
-                    .text_color(rgb(p.secondary))
-                    .child(format!(
-                        "{} online  ·  {}  ·  {} unreachable",
-                        totals.online,
-                        super::cpu::summary(self.sessions.hosts()),
-                        totals.unreachable
-                    ))
-            } else {
-                Self::summary(&totals, width, p)
-            }
-        };
+        let summary = || self.summary(width, false, cx);
         let content = row()
             .flex_1()
             .px(dp(10.))
@@ -461,9 +454,24 @@ impl Fleetop {
         })
     }
 
-    fn summary(totals: &Totals, width: f32, p: Colors) -> Div {
+    fn summary(&self, width: f32, tile: bool, cx: &Context<Self>) -> Div {
+        let totals = self.filter(cx).totals(self.sessions.hosts(), &self.layout);
+        let p = palette(cx);
         let (online, unreachable) = (totals.online, totals.unreachable);
-        if !totals.nvidia_only() {
+        if self.layout.cpu_view()
+            && (self.settings.is_none() || !self.layout.shared.monitoring().gpu())
+        {
+            let usage = super::cpu::summary(self.sessions.hosts());
+            return row()
+                .text_size(dp(12.))
+                .text_color(rgb(p.secondary))
+                .child(if tile {
+                    usage
+                } else {
+                    format!("{online} online  ·  {usage}  ·  {unreachable} unreachable")
+                });
+        }
+        if !tile && !totals.nvidia_only() {
             return row()
                 .gap(dp(10.))
                 .text_color(rgb(p.secondary))
@@ -475,41 +483,74 @@ impl Fleetop {
                         format!("{online} online · {unreachable} unreachable")
                     })
                 })
-                .child(vendor_summary(totals, width < 850.));
+                .child(vendor_summary(&totals, width < 850.));
         }
         let Counts {
             devices,
             free,
             mine,
-        } = totals.nvidia();
+        } = totals.combined();
         let compact = width <= 600.;
         let tight = width < 420.;
-        row()
-            .text_size(dp(if tight { 11. } else { 12.5 }))
-            .text_color(rgb(p.secondary))
-            .gap(dp(if tight { 3. } else { 8. }))
-            .children(
+        if tile && tight {
+            return summary_line(
                 [
-                    (
-                        online,
-                        if compact {
-                            "online"
-                        } else if online == 1 {
-                            "host online"
-                        } else {
-                            "hosts online"
-                        },
-                        None,
-                    ),
-                    (devices, if devices == 1 { "GPU" } else { "GPUs" }, None),
-                    (free, "free", None),
-                    (
-                        mine,
-                        if compact { "yours" } else { "in use by you" },
-                        Some(p.mine),
-                    ),
-                    (unreachable, "unreachable", None),
-                ]
+                    (format!("{free}/{devices}"), "free", None),
+                    (mine.to_string(), "yours", Some(p.mine)),
+                ],
+                width < 200.,
+                p,
+            );
+        }
+        let gpu_only = totals
+            .vendors
+            .keys()
+            .all(|v| matches!(v, crate::model::Vendor::Nvidia | crate::model::Vendor::Amd));
+        let device_label = match (gpu_only, devices) {
+            (true, 1) => "GPU",
+            (true, _) => "GPUs",
+            (false, 1) => "device",
+            (false, _) => "devices",
+        };
+        summary_line(
+            [
+                (
+                    online.to_string(),
+                    if compact {
+                        "online"
+                    } else if online == 1 {
+                        "host online"
+                    } else {
+                        "hosts online"
+                    },
+                    None,
+                ),
+                (devices.to_string(), device_label, None),
+                (free.to_string(), "free", None),
+                (
+                    mine.to_string(),
+                    if compact { "yours" } else { "in use by you" },
+                    Some(p.mine),
+                ),
+                (unreachable.to_string(), "unreachable", None),
+            ],
+            tight,
+            p,
+        )
+    }
+}
+
+fn summary_line<const N: usize>(
+    items: [(String, &'static str, Option<u32>); N],
+    tight: bool,
+    p: Colors,
+) -> Div {
+    row()
+        .text_size(dp(if tight { 11. } else { 12.5 }))
+        .text_color(rgb(p.secondary))
+        .gap(dp(if tight { 3. } else { 8. }))
+        .children(
+            items
                 .into_iter()
                 .enumerate()
                 .map(|(i, (count, label, accent))| {
@@ -523,12 +564,11 @@ impl Fleetop {
                             div()
                                 .font_family(MONO)
                                 .text_color(rgb(accent.unwrap_or(p.text)))
-                                .child(count.to_string()),
+                                .child(count),
                         )
                         .child(label)
                 }),
-            )
-    }
+        )
 }
 
 #[cfg(test)]
