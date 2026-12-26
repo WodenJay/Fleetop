@@ -83,8 +83,7 @@ mod tests {
                 let mut upload = Vec::new();
                 let mut stream = start(&mut upload, output, "sample\r\n").await?;
                 let mut script = String::new();
-                let end = upload.iter().position(|b| *b == b'\n').unwrap();
-                let (length, data) = (&upload[..end], &upload[end + 1..]);
+                let (length, data) = upload.split_once(|&b| b == b'\n').unwrap();
                 assert_eq!(length, data.len().to_string().as_bytes());
                 GzipDecoder::new(data).read_to_string(&mut script).await?;
                 assert_eq!(script, "sample\n");

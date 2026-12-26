@@ -2,6 +2,7 @@
 name = "fleetop-gui"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "Desktop dashboard for monitoring remote Linux hosts and GPUs over SSH"
 license.workspace = true
 repository.workspace = true

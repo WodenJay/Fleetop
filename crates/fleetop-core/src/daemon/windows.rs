@@ -4,7 +4,9 @@ use std::{
     os::windows::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        process::CommandExt,
     },
+    process::Command,
     ptr::null_mut,
 };
 use windows_sys::Win32::{
@@ -17,44 +19,13 @@ use windows_sys::Win32::{
 pub(super) type Stream = File;
 
 pub(super) fn launch(generation: u128) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    let exe: Vec<_> = super::installation::Installed::resident_executable()?
-        .as_os_str()
-        .encode_wide()
-        .chain([0])
-        .collect();
-    let mut args: Vec<_> = format!("fleetop {} {generation}", super::ENTRY)
-        .encode_utf16()
-        .chain([0])
-        .collect();
-    let startup = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
-        ..Default::default()
-    };
-    let mut process = PROCESS_INFORMATION::default();
-    // No inherited handles: even unused copies of the invoking terminal's
-    // redirected pipes would keep a caller waiting for EOF indefinitely.
-    // SAFETY: both strings are terminated, the command line is writable and
-    // the two returned handles are closed exactly once on success.
-    unsafe {
-        if CreateProcessW(
-            exe.as_ptr(),
-            args.as_mut_ptr(),
-            null_mut(),
-            null_mut(),
-            0,
-            CREATE_NO_WINDOW,
-            null_mut(),
-            null_mut(),
-            &startup,
-            &mut process,
-        ) == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-    }
+    Command::new(super::installation::Installed::resident_executable()?)
+        .arg(super::ENTRY)
+        .arg(generation.to_string())
+        .creation_flags(CREATE_NO_WINDOW)
+        // Inherited pipe handles would keep the caller waiting for EOF.
+        .inherit_handles(false)
+        .spawn()?;
     Ok(())
 }
 
