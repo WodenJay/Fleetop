@@ -259,11 +259,7 @@ pub(super) fn render(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Div {
             .on_click(cx.listener(move |app, _, _, cx| {
                 let s = &mut app.stats;
                 if board {
-                    s.leaderboard = Some(s.query.clone());
-                    s.query.view = View::Me;
-                    s.query.user = Some(name.clone());
-                    s.tab = Tab::Overview;
-                    s.day = None;
+                    s.open_person(name.clone());
                     app.load_stats(cx);
                 } else if by_model {
                     s.query.model = Some(name.clone());

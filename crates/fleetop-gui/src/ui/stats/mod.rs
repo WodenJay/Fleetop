@@ -74,6 +74,32 @@ impl Statistics {
         self.by_model = by_model && self.query.model.is_none();
         self.expanded = None;
     }
+    fn open_person(&mut self, login: String) {
+        self.leaderboard = Some(self.query.clone());
+        self.query.view = View::Me;
+        self.query.user = Some(login);
+        self.tab = Tab::Overview;
+        self.day = None;
+    }
+
+    fn back_to_leaderboard(&mut self) {
+        if let Some(query) = self.leaderboard.take() {
+            self.query = query;
+            self.tab = Tab::Overview;
+            self.day = None;
+            self.calendar_scope = None;
+        }
+    }
+
+    fn has_context(&self) -> bool {
+        self.leaderboard.is_some()
+            || self.calendar_scope.is_some()
+            || self.query.user.is_some()
+            || self.query.server.is_some()
+            || self.query.group.is_some()
+            || self.query.model.is_some()
+    }
+
     fn back_to_calendar(&mut self) {
         if let Some(query) = self.calendar_scope.take() {
             self.query = query;
@@ -267,7 +293,23 @@ impl Fleetop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Period, Statistics};
+    use super::{Period, Statistics, View};
+
+    #[test]
+    fn my_activity_keeps_the_return_to_an_unfiltered_leaderboard() {
+        let mut s = Statistics::default();
+        s.navigate(View::Leaderboard);
+        s.period(Period::Week, -1);
+        let original = s.query.clone();
+        s.open_person("lee".into());
+        s.query.user = None;
+        s.period(Period::Today, 0);
+        assert!(s.has_context());
+        s.back_to_leaderboard();
+        assert_eq!(s.query, original);
+        assert!(!s.has_context());
+    }
+
     #[test]
     fn day_model_drilldown_keeps_the_person_and_restores_calendar_scope() {
         let mut s = Statistics::default();

@@ -417,6 +417,9 @@ pub(super) fn context(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Optio
     if s.storage {
         extra = extra.child(storage(r, cx));
     }
+    if !s.has_context() {
+        return s.storage.then_some(extra);
+    }
     let mut links = row().gap(dp(10.)).flex_wrap();
     if let Some(user) = &q.user {
         links = links.child(overview::heading(user.clone()));
@@ -428,12 +431,8 @@ pub(super) fn context(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Optio
                 .ghost()
                 .label("Back to leaderboard")
                 .on_click(cx.listener(|app, _, _, cx| {
-                    if let Some(q) = app.stats.leaderboard.take() {
-                        app.stats.query = q;
-                        app.stats.tab = Tab::Overview;
-                        app.stats.calendar_scope = None;
-                        app.load_stats(cx);
-                    }
+                    app.stats.back_to_leaderboard();
+                    app.load_stats(cx);
                 })),
         );
     }
@@ -453,12 +452,7 @@ pub(super) fn context(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Optio
     for value in filters.into_iter().flatten() {
         links = links.child(div().text_color(rgb(p.mine)).child(value.clone()));
     }
-    if q.user.is_some() || s.calendar_scope.is_some() || filters.iter().any(|v| v.is_some()) {
-        extra = extra.child(links)
-    } else if !s.storage {
-        return None;
-    }
-    Some(extra)
+    Some(extra.child(links))
 }
 
 fn storage(report: &Report, cx: &Context<Fleetop>) -> Div {
