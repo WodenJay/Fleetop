@@ -18,8 +18,10 @@ pub(crate) mod session;
 pub(crate) mod settings;
 mod shortcuts;
 pub(crate) mod stage;
+mod stats;
 pub(crate) mod theme;
 mod titlebar;
+pub(crate) use stats::Statistics;
 pub(crate) mod updates;
 
 use crate::{app::Fleetop, model::Snapshot};
@@ -377,9 +379,14 @@ impl Render for Fleetop {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.dashboard(width, &filter, tile, window, cx))
-                    .children(self.selection_bar(cx))
-                    .children(layer)
+                    .when(self.stats.open, |root| {
+                        root.child(self.statistics(width, cx))
+                    })
+                    .when(!self.stats.open, |root| {
+                        root.child(self.dashboard(width, &filter, tile, window, cx))
+                            .children(self.selection_bar(cx))
+                            .children(layer)
+                    })
                     .children(self.settings_layer(cx).map(|layer| {
                         layer.when(staged, |layer| layer.rounded_b(px(crate::peek::RADIUS)))
                     })),

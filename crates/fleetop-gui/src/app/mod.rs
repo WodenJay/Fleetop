@@ -32,6 +32,7 @@ pub struct Fleetop {
     pub layout: Layout,
     pub selection: crate::ui::selection::Selection,
     pub users: crate::ui::Users,
+    pub stats: crate::ui::Statistics,
     pub hotkey: crate::hotkey::Registration,
     pub peek: crate::peek::Peek,
 }
@@ -100,6 +101,7 @@ impl Fleetop {
             layout,
             selection: Default::default(),
             users: Default::default(),
+            stats: Default::default(),
             hotkey: Default::default(),
             peek: Default::default(),
         };

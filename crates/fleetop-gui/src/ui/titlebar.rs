@@ -327,9 +327,9 @@ impl Fleetop {
             // Windows treats unoccluded title bar content as a drag area and swallows clicks.
             .occlude()
             .gap(dp(4.))
-            .when(!settings, |bar| {
+            .when(!settings && !self.stats.open, |bar| {
                 let switch = self.layout.shared.monitoring() == Monitoring::Both;
-                let reserved = if labels { 746. } else { 643. } - if switch { 0. } else { 94. };
+                let reserved = if labels { 782. } else { 679. } - if switch { 0. } else { 94. };
                 let full = (width - reserved).clamp(70., 260.);
                 let t = self.motion.search;
                 let search = div()
@@ -371,7 +371,7 @@ impl Fleetop {
                     )
                 })
             })
-            .when(!settings && !hidden.is_empty(), |bar| {
+            .when(!settings && !self.stats.open && !hidden.is_empty(), |bar| {
                 bar.child(
                     Button::new("hidden")
                         .ghost()
@@ -408,16 +408,21 @@ impl Fleetop {
                         .anchor(Anchor::TopRight),
                 )
             })
-            .when(!settings && self.overlays.detail().is_none(), |bar| {
-                bar.child(
-                    Button::new("tile")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(IconName::Pin))
-                        .tooltip("Pin as tile")
-                        .on_click(cx.listener(|app, _, window, cx| app.toggle_tile(window, cx))),
-                )
-            })
+            .when(
+                !settings && !self.stats.open && self.overlays.detail().is_none(),
+                |bar| {
+                    bar.child(
+                        Button::new("tile")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Pin))
+                            .tooltip("Pin as tile")
+                            .on_click(
+                                cx.listener(|app, _, window, cx| app.toggle_tile(window, cx)),
+                            ),
+                    )
+                },
+            )
             .child(gear);
         let summary = || self.summary(width, false, cx);
         let content = row()
@@ -426,6 +431,22 @@ impl Fleetop {
             .gap(dp(if width > 550. { 16. } else { 4. }))
             .whitespace_nowrap()
             .child(brand)
+            .when(!settings, |bar| {
+                bar.child(
+                    div().occlude().child(
+                        Button::new("statistics")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::ChartColumn))
+                            .tooltip("Statistics")
+                            .when(self.stats.open, |b| b.bg(rgb(p.mine).opacity(0.16)))
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                window.blur(cx);
+                                app.toggle_stats(cx)
+                            })),
+                    ),
+                )
+            })
             .when(inline, |bar| bar.child(summary()))
             .child(div().flex_1())
             .child(controls);

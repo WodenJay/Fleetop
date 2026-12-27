@@ -17,6 +17,7 @@ enum Shortcut {
     ToggleMode,
     ToggleResource,
     ToggleSettings,
+    CloseStats,
     Capture(ViewKey),
 }
 
@@ -99,6 +100,15 @@ impl Fleetop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Shortcut {
+        if self.stats.open && self.settings.is_none() && !window.has_active_dialog(cx) {
+            return match stroke.key.as_str() {
+                "escape" => Shortcut::CloseStats,
+                "," if stroke.modifiers.control || stroke.modifiers.platform => {
+                    Shortcut::ToggleSettings
+                }
+                _ => Shortcut::Pass,
+            };
+        }
         KeyState {
             monitoring: self.layout.shared.monitoring(),
             dialog: window.has_active_dialog(cx),
@@ -153,6 +163,7 @@ impl Fleetop {
                     }
                     Shortcut::SelectAll => app.select_all(cx),
                     Shortcut::FocusSearch => app.focus_search(window, cx),
+                    Shortcut::CloseStats => app.toggle_stats(cx),
                     Shortcut::ToggleSettings => app.toggle_settings(window, cx),
                     Shortcut::ToggleResource => app.set_cpu_view(!app.layout.cpu_view, cx),
                     Shortcut::ToggleMode => {

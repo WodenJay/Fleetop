@@ -387,42 +387,65 @@ function Test-Interaction($process) {
     }
     switch ($Scenario) {
         'monitoring' {
-            Click 968 24
-            Capture general
-            Click 1050 355
+            Wait-Frames $window 1200
+            Click 199 24
+            Capture stats
+            Click 1035 421
+            Capture calendar
+            if ((Changes stats calendar 225 175 810 480) -lt 500) { throw 'Daily trend did not open calendar' }
+            Click 890 522
+            Capture explorer
+            if ((Changes calendar explorer 225 175 810 480) -lt 500) { throw 'Model did not open explorer' }
+            Click 290 298
+            Capture stats-devices
+            Click 80 216
+            Capture fleet
+            Click 80 257
+            Capture leaderboard
+            Click 333 255
+            Capture stats-person
+            if ((Changes leaderboard stats-person 225 175 810 480) -lt 500) { throw 'Missing personal statistics' }
+            Click 80 298
+            Capture traffic
+            Click 86 743
+            Capture storage
+            Click 430 254
             Capture reset-confirmation
-            if ((Changes general reset-confirmation 325 80 450 125) -lt 300) { throw 'Missing usage reset confirmation' }
-            Click 658 175
+            if ((Changes storage reset-confirmation 320 80 460 160) -lt 300) { throw 'Missing statistics reset confirmation' }
+            Click 640 198
             Wait-Frames $window 300
             function Read-Usage {
-                $cli.Arguments = 'usage --json'
+                $cli.Arguments = 'stats monitoring --json'
                 $query = [Diagnostics.Process]::Start($cli)
                 try {
                     $reply = $query.StandardOutput.ReadToEnd() | ConvertFrom-Json
-                    if (!$query.WaitForExit(5000) -or $query.ExitCode) { throw 'Failed: usage' }
-                    $reply.data.bytes
+                    if (!$query.WaitForExit(5000) -or $query.ExitCode) { throw 'Failed: stats monitoring' }
+                    $reply.data.lifetime_bytes
                 } finally { $query.Dispose() }
             }
             if ((Read-Usage) -lt 128000000) { throw 'Cancel cleared network usage' }
-            Click 1050 355
+            Click 430 254
             Wait-Frames $window 300
-            Click 728 175
-            Capture usage-reset
+            Click 720 198
+            Capture statistics-reset
+            Click 32 110
+            Click 968 24
+            Capture general
             # Monitoring continues, so another sample may already be saved.
             if ((Read-Usage) -ge 128000000) { throw 'Network usage did not reset' }
             if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Usage reset restarted monitoring' }
-            Click 1058 576
+            Click 1058 516
             Capture gpu-settings
-            Click 1058 635
+            Click 1058 575
             Wait-Frames $window 300
             if ((Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).monitoring -ne 'gpu_only') { throw 'Last monitor was not locked' }
             Click 48 102
             Capture gpu-only
             Click 968 24
             Wait-Frames $window 400
-            Click 1058 576
+            Click 1058 516
             Wait-Frames $window 400
-            Click 1058 635
+            Click 1058 575
             Capture cpu-settings
             if ((Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).monitoring -ne 'cpu_only') { throw 'GPU did not switch off' }
             Click 48 102
