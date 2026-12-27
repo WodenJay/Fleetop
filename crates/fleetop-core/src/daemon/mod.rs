@@ -165,6 +165,7 @@ enum Request {
     Alerts,
     EditAlert(AlertEdit),
     Dashboard(Option<u64>),
+    SyncStats,
     Release,
     Change(live::Change),
     Reconnect {

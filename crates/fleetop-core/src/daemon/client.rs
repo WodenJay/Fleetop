@@ -208,8 +208,9 @@ impl Client {
         receive::<Result<u64, String>>(&mut self.conn)?.map_err(io::Error::other)
     }
 
-    pub fn reset_network_usage(&mut self) -> io::Result<()> {
-        self.change(live::Change::ResetNetworkUsage).map(|_| ())
+    pub fn sync_stats(&mut self) -> io::Result<()> {
+        send(&mut self.conn, Request::SyncStats)?;
+        receive(&mut self.conn)
     }
 
     pub fn commit(&mut self, revision: u64, settings: Settings) -> io::Result<u64> {

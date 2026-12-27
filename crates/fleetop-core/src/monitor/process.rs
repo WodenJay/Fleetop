@@ -94,7 +94,7 @@ impl Rows {
                 job.start_ticks = start;
                 job.command = command;
             }
-            (_, [] | ["ps" | "args", ..]) | (None, _) => {}
+            (_, [] | ["ps" | "args" | "digest", ..]) | (None, _) => {}
             (Some(vendor), _) => {
                 host.report(vendor, None, Measurement::Processes, Cause::Malformed);
             }

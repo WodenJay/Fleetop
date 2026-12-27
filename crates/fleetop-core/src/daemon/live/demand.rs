@@ -3,6 +3,7 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 
 pub(super) struct Stream {
+    pub(super) recording: super::recording::Recording,
     control: async_channel::Sender<Option<OffsetDateTime>>,
     state: State,
 }
@@ -75,6 +76,11 @@ impl Readings {
     pub(super) fn open_stream(&mut self, alias: &str) -> crate::monitor::Demand {
         let (control, demand) = async_channel::bounded(1);
         let mut stream = Stream {
+            recording: super::recording::Recording::new(
+                alias,
+                &self.document.settings,
+                &self.traffic,
+            ),
             control,
             state: State::Streaming,
         };
@@ -123,12 +129,28 @@ impl Live {
         Viewer(self.clone())
     }
 
+    pub(in crate::daemon) fn sync_stats(&self) {
+        let _guard = self
+            .changed
+            .wait_timeout_while(
+                self.readings.lock().unwrap(),
+                std::time::Duration::from_millis(1500),
+                |r| {
+                    r.streams
+                        .keys()
+                        .any(|alias| r.connected(alias) && r.waking(alias))
+                },
+            )
+            .unwrap();
+    }
+
     pub(super) fn ready(&self, alias: &str, ticket: OffsetDateTime) {
         let mut r = self.readings.lock().unwrap();
-        if r.streams
-            .get_mut(alias)
-            .is_some_and(|stream| stream.ready(ticket))
-        {
+        if r.streams.get_mut(alias).is_some_and(|stream| {
+            stream.recording.ready();
+            stream.ready(ticket)
+        }) {
+            r.revision += 1;
             self.changed.notify_all();
         }
     }
@@ -152,6 +174,11 @@ mod tests {
     fn only_the_current_wake_can_release_live_evidence() {
         let (control, _demand) = async_channel::bounded(1);
         let mut stream = Stream {
+            recording: super::super::recording::Recording::new(
+                "lab",
+                &Default::default(),
+                &Default::default(),
+            ),
             control,
             state: State::Streaming,
         };

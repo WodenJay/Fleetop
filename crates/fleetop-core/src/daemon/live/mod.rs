@@ -1,6 +1,7 @@
 mod demand;
 pub(super) use demand::Viewer;
 mod destination;
+mod recording;
 mod retry;
 
 use super::{
@@ -8,7 +9,6 @@ use super::{
     document::{Document, Fields},
     session::Scope,
     status::eligible,
-    usage::{self, NetworkUsage},
 };
 use crate::{
     inventory::{self, Sources},
@@ -37,7 +37,6 @@ pub struct Dashboard {
     pub aliases: Vec<String>,
     pub settings: Settings,
     pub settings_revision: u64,
-    pub network_usage: Option<NetworkUsage>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,7 +53,6 @@ pub(super) enum Change {
         expected: Option<IgnoreTarget>,
     },
     Preferences(Fields),
-    ResetNetworkUsage,
     #[serde(skip)]
     Discover,
     #[serde(skip)]
@@ -114,9 +112,9 @@ impl Live {
         let run_id = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         let mut readings = Readings {
             updates: super::update::Updates::start(&document.preferences),
+            traffic: transport::Traffic::start(&document.settings.organization),
             document,
             file,
-            traffic: usage::meter(),
             confirmations: alerts::Confirmations::default(),
             sources,
             destinations: Destinations::default(),
@@ -190,7 +188,7 @@ impl Live {
                         executor.spawn(self.clone().collect(
                             host.alias.clone(),
                             resolved.remove(&host.alias),
-                            readings.traffic.clone(),
+                            readings.traffic.server(&host.alias),
                             monitoring,
                         ))
                     });
@@ -278,7 +276,6 @@ impl Live {
         };
         match change {
             Change::Discover => unreachable!(),
-            Change::ResetNetworkUsage => r.traffic.reset()?,
             Change::Ignore {
                 alias,
                 pid,
@@ -521,6 +518,15 @@ impl Live {
                             self.ready(&alias, ticket);
                             continue;
                         }
+                        monitor::Update::History(mut history) => {
+                            if let Some(stream) =
+                                self.readings.lock().unwrap().streams.get_mut(&alias)
+                            {
+                                stream.recording.history(&mut history);
+                            }
+                            futures_lite::future::yield_now().await;
+                            continue;
+                        }
                         monitor::Update::Sample(sample) => sample,
                     };
                     // Hold evidence until ssh -G confirms the destination. A
@@ -540,6 +546,9 @@ impl Live {
             let Err(error) = result else {
                 return;
             };
+            if self.readings.lock().unwrap().streams.contains_key(&alias) {
+                traffic.disconnected();
+            }
             let failure = monitor::failure(&error);
             let message = failure.message;
             self.update(&alias, Err(failure));
@@ -565,9 +574,10 @@ impl Live {
         };
         let evidence = match reading {
             Ok(mut sample) => {
-                let Some(stream) = streams.get(alias) else {
+                let Some(stream) = streams.get_mut(alias) else {
                     return;
                 };
+                stream.recording.sample(&sample.latest, sample.deferred);
                 if let Some(rules) = document.settings.ignored.get(alias) {
                     sample.latest.apply_rules(rules);
                 }
@@ -640,7 +650,6 @@ impl Live {
                 alerts: readings.document.alerts.clone(),
                 settings: readings.document.settings.clone(),
                 settings_revision: readings.settings_revision,
-                network_usage: readings.traffic.bytes().map(|bytes| NetworkUsage { bytes }),
             },
         )
     }
@@ -756,6 +765,10 @@ impl Readings {
             }
         }
         self.confirmations.reconcile(&self.document, &next);
+        self.traffic.configure(&next.settings.organization);
+        for (alias, stream) in &mut self.streams {
+            stream.recording.configure(alias, &next.settings)
+        }
         self.document = next;
         self.refresh_streams();
         Ok(())

@@ -164,6 +164,10 @@ impl Session {
                     options,
                     wait,
                 } => self.status(&mut conn, live, aliases, after, options, wait),
+                Request::SyncStats => {
+                    live.sync_stats();
+                    send(&mut conn, ())
+                }
                 Request::Dashboard(after) => send(&mut conn, live.dashboard(after)),
                 Request::Release => self.release(),
                 Request::Reconnect { aliases, wait } => {
@@ -178,6 +182,7 @@ impl Session {
                         }
                         break;
                     }
+                    live.sync_stats();
                     let _ = stop.send_blocking(Ok(conn));
                     break;
                 }
@@ -188,6 +193,7 @@ impl Session {
                         let _ = writeln!(conn.get_mut(), "Cannot stop Fleetop: {e}");
                         break;
                     }
+                    live.sync_stats();
                     let _ = stop.send_blocking(Ok(conn));
                     break;
                 }

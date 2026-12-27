@@ -1,6 +1,7 @@
 mod collector;
 mod frame;
 mod gpu;
+pub(crate) mod history;
 mod process;
 mod system;
 
@@ -86,6 +87,7 @@ impl Control<'_> {
 }
 
 pub(crate) enum Update {
+    History(Box<history::History>),
     Ready(time::OffsetDateTime),
     Sample(Box<Reading>),
 }
@@ -156,7 +158,7 @@ pub async fn stream(
                 sample.apply(&mut host);
                 updates.send(host).await.is_ok()
             }
-            Update::Ready(_) => true,
+            Update::Ready(_) | Update::History(_) => true,
         },
         None,
         Duration::from_secs(15),
@@ -182,6 +184,7 @@ async fn read_frames(
     let mut deadline = Timer::after(timeout);
     let mut lines = BufReader::new(output).lines();
     let mut decoder = frame::Decoder::new(alias, user);
+    let mut archive = None;
     loop {
         let change = async {
             let Some(control) = &control else {
@@ -223,11 +226,26 @@ async fn read_frames(
                 "remote collector stalled",
             ));
         }
+        if let Some(header) = line.strip_prefix("@fleetop:history ") {
+            archive = history::Archive::new(alias, user, header);
+            continue;
+        }
         let event = if let Some(id) = line
             .strip_prefix("@fleetop:ready ")
             .and_then(|id| time::OffsetDateTime::from_unix_timestamp_nanos(id.parse().ok()?).ok())
         {
+            if let Some(batch) = archive.take().and_then(history::Archive::finish)
+                && !emit(Update::History(batch)).await
+            {
+                break;
+            }
             Update::Ready(id)
+        } else if let Some(history) = &mut archive {
+            if let Some(batch) = history.read(line) {
+                Update::History(batch)
+            } else {
+                continue;
+            }
         } else if let Some(snapshot) = decoder.read(&line) {
             // Subsequent frames can also spend an interval waiting for the next round.
             budget = SAMPLE_INTERVAL + timeout;
@@ -363,5 +381,51 @@ mod tests {
         ] {
             assert_eq!(failure(&io::Error::other(diagnostic)).message, message);
         }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    #[test]
+    fn wake_reports_masked_history_separately_from_live_samples() {
+        let data = b"@fleetop:history 100000000000 50000
+@fleetop:state
+@fleetop:gpu
+@fleetop:source nvidia
+0,A100,-,-,100,-,GPU-a
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 0 1 -
+ps 1 lee - -
+digest 1 1234567890123456789012345678901234567890123456789012345678901234
+@fleetop:end
+@fleetop:points
+20000 50 0,24,35,42.5
+30000 75 0,33,34,43
+@fleetop:ready 100000000000\n";
+        let mut samples = Vec::new();
+        futures_lite::future::block_on(read_frames(
+            "lab",
+            "lee",
+            &data[..],
+            async |event| {
+                match event {
+                    Update::History(mut batch) => batch.visit(|s| samples.push(s.clone())),
+                    Update::Ready(_) => {}
+                    Update::Sample(_) => panic!("history leaked into live stream"),
+                }
+                true
+            },
+            None,
+            Duration::from_secs(5),
+        ))
+        .unwrap();
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0].last_seen.unwrap().unix_timestamp(), 70);
+        assert_eq!(samples[1].cpu_percent, Some(75));
+        assert_eq!(samples[0].gpus[0].power_w, Some(42.5));
+        assert_eq!(samples[0].gpus[0].allocations[0].user, "lee");
     }
 }

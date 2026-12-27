@@ -1,0 +1,337 @@
+use super::{Metric, Range, period};
+use crate::model::{Occupancy, Snapshot};
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub(crate) struct Store {
+    pub(super) db: Connection,
+    pub(super) path: PathBuf,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(super) struct State {
+    pub login: String,
+    pub incomplete: bool,
+    pub cards: Vec<Card>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+pub(super) struct Card {
+    pub id: String,
+    pub model: String,
+    pub users: Vec<String>,
+    pub complete: bool,
+    pub busy: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Metrics {
+    pub cpu: Metric,
+    pub cards: Vec<[Metric; 4]>,
+}
+
+impl Metric {
+    pub(super) fn add(&mut self, other: &Self) {
+        if other.seconds == 0 {
+            return;
+        }
+        self.mean +=
+            (other.mean - self.mean) * other.seconds as f64 / (self.seconds + other.seconds) as f64;
+        self.peak = if self.seconds == 0 {
+            other.peak
+        } else {
+            self.peak.max(other.peak)
+        };
+        self.seconds += other.seconds;
+    }
+    fn sample(&mut self, value: Option<f64>, seconds: u64) {
+        if let Some(x) = value.filter(|x| x.is_finite()) {
+            self.add(&Self {
+                mean: x,
+                peak: x,
+                seconds,
+            })
+        }
+    }
+}
+
+impl State {
+    fn from(host: &Snapshot) -> Self {
+        Self {
+            login: host.ssh_user.clone(),
+            incomplete: host.inventory_failed(),
+            cards: host
+                .gpus
+                .iter()
+                .map(|g| {
+                    let mut users: Vec<_> = g.allocations.iter().map(|a| a.user.clone()).collect();
+                    users.sort();
+                    users.dedup();
+                    Card {
+                        id: g.id.vendor.device_label(&g.id.physical),
+                        model: g.model.clone(),
+                        users,
+                        complete: g.processes_complete && !super::anonymous(host, &g.id),
+                        busy: g.occupancy() == Occupancy::Taken,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Metrics {
+    fn observe(&mut self, host: &Snapshot, seconds: u64) {
+        self.cpu.sample(host.cpu_percent.map(f64::from), seconds);
+        self.cards.resize_with(host.gpus.len(), Default::default);
+        for ([util, memory, temp, power], g) in self.cards.iter_mut().zip(&host.gpus) {
+            util.sample(g.utilization.map(f64::from), seconds);
+            memory.sample(g.memory.used_mib.map(|n| n as f64), seconds);
+            temp.sample(g.temperature_c.map(f64::from), seconds);
+            power.sample(g.power_w.map(f64::from), seconds);
+        }
+    }
+}
+
+struct Run {
+    alias: String,
+    group: String,
+    start: i64,
+    end: i64,
+    boundary: i64,
+    state: State,
+    metrics: Metrics,
+}
+
+// Fold an archive chunk before taking the database write lock. Stable
+// ownership costs one update per hour, not one per ten-second sample.
+#[derive(Default)]
+pub(crate) struct Batch {
+    runs: Vec<Run>,
+    cutoff: i64,
+}
+
+impl Batch {
+    pub fn push(&mut self, host: &Snapshot, group: &str, mut start: i64, end: i64) {
+        if start < self.cutoff || start >= end {
+            return;
+        }
+        let state = State::from(host);
+        while start < end {
+            if !self.runs.last().is_some_and(|r| {
+                r.alias == host.alias
+                    && r.group == group
+                    && r.end == start
+                    && r.boundary > start
+                    && r.state == state
+            }) {
+                self.runs.push(Run {
+                    alias: host.alias.clone(),
+                    group: group.into(),
+                    start,
+                    end: start,
+                    boundary: period::hour(start).2,
+                    state: State::from(host),
+                    metrics: Metrics::default(),
+                });
+            }
+            let r = self.runs.last_mut().unwrap();
+            r.end = end.min(r.boundary);
+            r.metrics.observe(host, (r.end - start) as u64);
+            start = r.end;
+        }
+    }
+}
+
+impl Metrics {
+    fn merge(&mut self, other: &Self) {
+        self.cpu.add(&other.cpu);
+        for (a, b) in self.cards.iter_mut().zip(&other.cards) {
+            for (x, y) in a.iter_mut().zip(b) {
+                x.add(y)
+            }
+        }
+    }
+}
+
+impl Store {
+    #[cfg(test)]
+    pub(super) fn memory() -> Result<Self> {
+        Self::open(Path::new(":memory:"))
+    }
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path)?;
+        db.busy_timeout(Duration::from_secs(2))?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS states(id INTEGER PRIMARY KEY, state TEXT UNIQUE);
+             CREATE TABLE IF NOT EXISTS runs(
+                alias TEXT, team TEXT, start INTEGER, stop INTEGER, state_id INTEGER, metrics TEXT,
+                PRIMARY KEY(alias,start)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS by_time ON runs(stop);
+             CREATE INDEX IF NOT EXISTS by_team ON runs(alias,team);
+             CREATE TABLE IF NOT EXISTS traffic(
+                alias TEXT, team TEXT, day TEXT, bucket INTEGER, first INTEGER, up INTEGER, down INTEGER, breaks INTEGER, events BLOB,
+                PRIMARY KEY(alias,team,day,bucket)
+             ) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS traffic_time ON traffic(bucket);
+             CREATE TABLE IF NOT EXISTS metadata(id INTEGER PRIMARY KEY,cutoff INTEGER,legacy INTEGER);"
+        )?;
+        let old = path.with_file_name("usage.bytes");
+        if !db.prepare("SELECT 1 FROM metadata")?.exists([])? {
+            let legacy =
+                if path != Path::new(":memory:") && old.exists() && old.metadata()?.len() > 0 {
+                    u64::from_le_bytes(
+                        std::fs::read(&old)?
+                            .try_into()
+                            .map_err(|_| anyhow::anyhow!("Invalid usage total"))?,
+                    )
+                } else {
+                    0
+                };
+            db.execute(
+                "INSERT OR IGNORE INTO metadata VALUES(1,0,?)",
+                [i64::try_from(legacy)?],
+            )?;
+        }
+        Ok(Self {
+            db,
+            path: path.into(),
+        })
+    }
+
+    pub(crate) fn batch(&self) -> Result<Batch> {
+        let cutoff = self
+            .db
+            .query_row("SELECT cutoff FROM metadata", [], |r| r.get(0))?;
+        Ok(Batch {
+            cutoff,
+            ..Default::default()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn record(&self, host: &Snapshot, group: &str, start: i64, end: i64) -> Result<()> {
+        let mut batch = self.batch()?;
+        batch.push(host, group, start, end);
+        self.write(&batch)
+    }
+
+    pub(crate) fn write(&self, batch: &Batch) -> Result<()> {
+        if batch.runs.is_empty() {
+            return Ok(());
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let cutoff: i64 = tx.query_row("SELECT cutoff FROM metadata", [], |r| r.get(0))?;
+        for run in &batch.runs {
+            if run.start < cutoff {
+                continue;
+            }
+            let state = serde_json::to_string(&run.state)?;
+            tx.execute("INSERT OR IGNORE INTO states(state) VALUES(?)", [&state])?;
+            let id: i64 = tx.query_row("SELECT id FROM states WHERE state=?", [&state], |r| {
+                r.get(0)
+            })?;
+            let previous = tx
+                .query_row(
+                    "SELECT start,stop,team,state_id,metrics FROM runs
+                 WHERE alias=? ORDER BY start DESC LIMIT 1",
+                    [&run.alias],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, String>(4)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let mut start = run.start;
+            let mut merged = None;
+            if let Some((begin, until, team, prior, data)) = previous {
+                if until > start {
+                    continue;
+                }
+                if until == start
+                    && team == run.group
+                    && prior == id
+                    && period::hour(begin).2 == run.boundary
+                {
+                    start = begin;
+                    let mut metrics: Metrics = serde_json::from_str(&data)?;
+                    metrics.merge(&run.metrics);
+                    merged = Some(metrics);
+                }
+            }
+            let metrics = serde_json::to_string(merged.as_ref().unwrap_or(&run.metrics))?;
+            tx.execute(
+                "INSERT OR REPLACE INTO runs VALUES(?,?,?,?,?,?)",
+                params![run.alias, run.group, start, run.end, id, metrics],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn runs(
+        &self,
+        range: Range,
+        mut visit: impl FnMut(&str, &str, Range, State, Metrics),
+    ) -> Result<()> {
+        let mut stmt = self.db.prepare(
+            "SELECT alias,team,start,stop,state,metrics FROM runs JOIN states ON state_id=states.id
+             WHERE stop>? AND stop<=? AND start<? ORDER BY stop",
+        )?;
+        let mut rows = stmt.query([range.start, range.end + 3600, range.end])?;
+        while let Some(r) = rows.next()? {
+            let state: State = serde_json::from_str(r.get_ref(4)?.as_str()?)?;
+            let mut metrics: Metrics = serde_json::from_str(r.get_ref(5)?.as_str()?)?;
+            let (start, stop) = (r.get::<_, i64>(2)?, r.get::<_, i64>(3)?);
+            let span = stop.min(range.end) - start.max(range.start);
+            if span < stop - start {
+                // Continuous measurements are hourly means, not point samples.
+                for m in std::iter::once(&mut metrics.cpu).chain(metrics.cards.iter_mut().flatten())
+                {
+                    m.seconds =
+                        (m.seconds as f64 * span as f64 / (stop - start) as f64).round() as u64;
+                }
+            }
+            visit(
+                r.get_ref(0)?.as_str()?,
+                r.get_ref(1)?.as_str()?,
+                Range {
+                    start: r.get::<_, i64>(2)?.max(range.start),
+                    end: r.get::<_, i64>(3)?.min(range.end),
+                },
+                state,
+                metrics,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear(&mut self, cutoff: i64) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute_batch("DELETE FROM runs; DELETE FROM states; DELETE FROM traffic;")?;
+        tx.execute(
+            "UPDATE metadata SET legacy=0,cutoff=max(cutoff,?)",
+            [cutoff],
+        )?;
+        tx.commit()?;
+        self.db
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+}

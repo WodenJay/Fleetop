@@ -25,9 +25,100 @@ function uptime(    line) {
     return int(line * 1000 + 0.5)
 }
 
-# On replacement keep only chart inputs. The adjacent sample also supplies
+# Store repeated state once, with numeric observations in bounded chunks.
+# Replace process IDs with per-template ordinals and keep only argv digests.
+function archive(    i,s,f,n,section,key,state,point,vendor,jobs,id,devices,cpu,dt,di,total,idle,k,idx,stat,job,values,sensor) {
+    if (full) return
+    cpu = "-"
+    for (i = 1; i <= size; i++) {
+        s = row[latest,i]
+        if (s ~ /^(t |cpu[0-9]+ |args )/) continue
+        if (s ~ /^@fleetop:source /) {
+            vendor = substr(s,17)
+            section = "inventory"
+        } else if (s ~ /^@fleetop:gpu-status /) section = ""
+        else if (s == "@fleetop:process") section = "jobs"
+        else if (s == "@fleetop:conditions") section = "conditions"
+        else if (s == "@fleetop:system") { section = "system"; continue }
+        else if (s ~ /^cpu /) {
+            split(s,f)
+            total = f[2]; idle = f[3]
+            dt = total - prior_total; di = idle - prior_idle
+            if (prior_total && dt > 0 && di >= 0 && di <= dt)
+                cpu = int(100 * (dt-di) / dt + 0.5)
+            continue
+        } else if (s == "@fleetop:end") section = ""
+        else if (section == "inventory") {
+            n = split(s,f,",")
+            if (n >= 5 && n <= 7) {
+                gsub(/^ +| +$/, "", f[1])
+                key = vendor SUBSEP f[1]
+                idx[++devices] = key
+                values[key] = f[3] "," f[4]
+                s = f[1] "," f[2] ",-,-," f[5]
+                if (n >= 6) s = s "," f[6]
+                if (n >= 7) s = s "," f[7]
+            }
+        } else if (section == "conditions") {
+            if (s ~ /^(inventory-failed|query-failed) /) state = state s "\n"
+            if (split(s,f,",") >= 3) {
+                gsub(/^ +| +$/, "", f[1])
+                sensor[vendor,f[1]] = f[2] "," f[3]
+            }
+            continue
+        } else if (s ~ /^job /) {
+            split(s,f)
+            if (!(f[3] in job)) job[f[3]] = ++jobs
+            s = "job " f[2] " " job[f[3]] " -"
+        } else if (s ~ /^(ps|digest) /) {
+            split(s,f)
+            if (!(f[2] in job)) continue
+            s = f[1] " " job[f[2]] " " f[3] (f[1]=="ps" ? " - -" : "")
+        } else if (section == "system") continue
+        state = state s "\n"
+    }
+    prior_total = total
+    prior_idle = idle
+    point = sprintf("%.0f %s",at,cpu)
+    for (i = 1; i <= devices; i++) {
+        key = idx[i]
+        stat = values[key] "," sensor[key]
+        gsub(/[ \t]/,"",stat)
+        point = point " " stat
+    }
+    point = point "\n"
+    if (state != last_state || points >= 360 || length(block) > 16384) {
+        if (chunks >= 8192 || stored + length(state) > 2097152) { full=1; return }
+        if (chunks) data[chunks] = block
+        chunks++
+        last_state = state
+        block = "@fleetop:state\n" state "@fleetop:points\n"
+        stored += length(block)
+        points = 0
+    }
+    stored += length(point)
+    if (stored > 2097152) { full=1; return }
+    block = block point
+    points++
+}
+
+function sync_history(ticket, now,    i) {
+    if (chunks) {
+        printf "@fleetop:history %s %.0f\n",ticket,now
+        data[chunks] = block
+        for (i=1; i<=chunks; i++) {
+            printf "%s", data[i]
+            delete data[i]
+        }
+    }
+    chunks = stored = points = full = prior_total = prior_idle = 0
+    block = last_state = ""
+}
+
+# The adjacent sample also supplies
 # per-core and per-PID counters, never command lines or process names.
 function remember(    i, line, fields, inventory, slot) {
+    archive()
     slot = count % 7
     times[slot] = at
     chart[slot] = ""
@@ -64,11 +155,12 @@ function send_latest(ticket,    i, j, slot, now) {
         printf "@fleetop:deferred %s %.0f\n", ticket, now - at
     }
     for (i = 1; i <= size; i++) {
-        print row[latest, i]
+        if (row[latest,i] !~ /^digest /) print row[latest, i]
         delete row[latest, i]
     }
     size = count = 0
     fflush()
+    if (ticket != "") sync_history(ticket, now)
 }
 
 index($0, "\001") {

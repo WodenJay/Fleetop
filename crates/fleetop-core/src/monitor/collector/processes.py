@@ -63,6 +63,10 @@ def sample(pid, directory, lifetime=None):
             argv = b''
         if os.fstat(directory).st_uid != uid:
             return
+        if argv:
+            import hashlib
+            digest = hashlib.sha256(argv).hexdigest().encode()
+            details.extend(b'digest ' + pid + b' ' + digest + b'\n')
         cpu, elapsed = lifetime
         details.extend(b' '.join((b'ps', pid, owner, cpu, elapsed)) + b'\n')
         details.extend(b'args ' + pid + b' ' + start + b' ' + argv.hex().encode() + b'\n')

@@ -96,7 +96,12 @@ processes() {
                 ticks=$(awk 'END { sub(/^.*\) /, ""); if ($20 ~ /^[0-9]+$/) print $20 }' stat)
                 [ -n "$ticks" ] || exit 0
                 args=$(od -An -v -tx1 cmdline) || args=
+                digest=
+                if [ -n "$args" ] && command -v sha256sum >/dev/null; then
+                    digest=$(sha256sum cmdline) || digest=
+                fi
                 read_uid && [ "$uid" = "$effective" ] || exit 0
+                [ -z "$digest" ] || printf 'digest %s %s\n' "$pid" "${digest%% *}"
                 printf 'args %s %s %s ' "$pid" "$uid" "$ticks"
                 printf '%s' "$args" | tr -d ' \n'
                 printf '\n'
@@ -106,6 +111,7 @@ processes() {
         if [ "$fleetop_cpu" = 1 ]; then fields=pid=,euid=,user:256=,pcpu=,etimes=; fi
         ps -ww -p "$(printf '%s' "$pids" | tr '\n' ',')" -o "$fields"
     } | awk '
+        $1 == "digest" { digest[$2] = $3; next }
         $1 == "args" { uid[$2] = $3; start[$2] = $4; argv[$2] = $5; next }
         (NF == 4 || NF == 5) && ($1 in uid) && $2 == uid[$1] {
             path = "/proc/" $1 "/stat"
@@ -114,6 +120,7 @@ processes() {
             if (ok != 1 || !sub(/^.*\) /, "", stat)) next
             split(stat, f, " ")
             if (f[20] != start[$1]) next
+            if (digest[$1]) print "digest", $1, digest[$1]
             print "ps", $1, $3, (NF == 5 ? $4 : "-"), $NF
             print "args", $1, start[$1], argv[$1]
         }

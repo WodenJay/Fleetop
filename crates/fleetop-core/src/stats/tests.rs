@@ -1,0 +1,229 @@
+use super::*;
+use crate::model::{Allocation, Gpu, Snapshot};
+
+fn host(alias: &str, model: &str, n: usize, users: &[&str]) -> Snapshot {
+    Snapshot {
+        alias: alias.into(),
+        ssh_user: "lee".into(),
+        gpus: (0..n)
+            .map(|i| {
+                let mut g = Gpu {
+                    index: i.to_string(),
+                    model: model.into(),
+                    has_jobs: !users.is_empty(),
+                    processes_complete: true,
+                    allocations: users
+                        .iter()
+                        .map(|u| Allocation {
+                            user: u.to_string(),
+                            mib: None,
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                g.id.physical = i.to_string();
+                g
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn simultaneous_servers_count_time_once_and_cards_independently() {
+    let store = Store::memory().unwrap();
+    let hour = 3600;
+    let at = day_start("2026-12-23").unwrap();
+    store
+        .record(
+            &host("alpha", "A5000", 2, &["lee"]),
+            "Lab",
+            at + 10 * hour,
+            at + 16 * hour,
+        )
+        .unwrap();
+    store
+        .record(
+            &host("beta", "4090", 4, &["lee"]),
+            "Lab",
+            at + 14 * hour,
+            at + 18 * hour,
+        )
+        .unwrap();
+    let report = store
+        .report(&Query::default(), at + 19 * hour, &[])
+        .unwrap();
+    assert_eq!(report.totals.seconds, 8 * 3600);
+    assert_eq!(report.totals.card_seconds, 28 * 3600);
+    assert_eq!(report.totals.peak, 6);
+    assert_eq!(report.servers[0].totals.seconds, 4 * 3600);
+}
+
+#[test]
+fn shared_card_and_incomplete_inventory_are_not_double_counted_or_idle() {
+    let store = Store::memory().unwrap();
+    let at = day_start("2026-12-23").unwrap();
+    let mut sample = host("alpha", "A5000", 1, &["lee", "lee", "sam"]);
+    sample.gpus[0].power_w = Some(200.);
+    sample.gpus[0].utilization = Some(0);
+    store.record(&sample, "Lab", at, at + 3600).unwrap();
+    let mut missing = host("alpha", "A5000", 1, &[]);
+    missing.gpus[0].processes_complete = false;
+    store
+        .record(&missing, "New", at + 7200, at + 10800)
+        .unwrap();
+    let run = |view| {
+        store
+            .report(
+                &Query {
+                    view,
+                    period: Period::Today,
+                    ..Default::default()
+                },
+                at + 10800,
+                &[],
+            )
+            .unwrap()
+    };
+    let fleet = run(View::Fleet);
+    assert_eq!(fleet.totals.card_seconds, 3600);
+    assert_eq!(fleet.totals.unknown_seconds, 3600);
+    assert_eq!(fleet.totals.idle_seconds, 0);
+    assert_eq!(fleet.totals.energy_kwh, 0.2);
+    let people = run(View::Leaderboard);
+    assert_eq!(people.users.len(), 2);
+    for row in people.users {
+        assert_eq!(row.totals.shared_seconds, 3600);
+        assert_eq!(row.totals.power_w.seconds, 0);
+    }
+    let mine = run(View::Me);
+    assert_eq!(mine.totals.card_seconds, 3600);
+    assert_eq!(mine.totals.coverage, 1. / 3.);
+    assert!(mine.servers[0].removed);
+    let old = store
+        .report(
+            &Query {
+                group: Some("Lab".into()),
+                view: View::Fleet,
+                ..Default::default()
+            },
+            at + 10800,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(old.totals.unknown_seconds, 0);
+}
+
+#[test]
+fn reset_excludes_pending_samples_and_unknown_legacy_bytes_from_daily_exports() {
+    let mut db = Store::memory().unwrap();
+    let at = day_start("2026-12-23").unwrap();
+    let q = Query {
+        view: View::Monitoring,
+        period: Period::All,
+        ..Default::default()
+    };
+    db.traffic("a,b", "lab", at, 30, 45, 1).unwrap();
+    let report = db.report(&q, at + 10, &[]).unwrap();
+    assert_eq!(report.totals.bytes(), 75);
+    assert!(report.csv().contains("\"a,b\""));
+    db.clear(at + 20).unwrap();
+    db.record(&host("a,b", "A", 1, &["lee"]), "lab", at, at + 10)
+        .unwrap();
+    let report = db.report(&q, at + 30, &[]).unwrap();
+    assert_eq!(report.lifetime_bytes, 0);
+    assert!(report.days.is_empty());
+}
+
+#[test]
+fn one_day_of_paused_observations_preserves_peaks_and_gaps() {
+    let store = Store::memory().unwrap();
+    let start = day_start("2026-12-23").unwrap();
+    let mut sample = host("train", "A100", 8, &["lee"]);
+    for hour in 0..24 {
+        let mut batch = Batch::default();
+        for step in 0..360 {
+            if step == 60 {
+                continue;
+            }
+            let at = start + hour * 3600 + step * 10;
+            sample.cpu_percent = Some(if step == 20 { 100 } else { 25 });
+            batch.push(&sample, "lab", at, at + 10);
+        }
+        store.write(&batch).unwrap();
+    }
+    let report = store
+        .report(
+            &Query {
+                view: View::Fleet,
+                period: Period::All,
+                ..Default::default()
+            },
+            start + 86400,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(report.hourly.len(), 24);
+    assert_eq!(report.totals.cpu.peak, 100.);
+    assert_eq!(report.totals.cpu.seconds, 86160);
+    assert_eq!(report.totals.card_seconds, 689280);
+}
+
+#[test]
+fn comparisons_do_not_include_later_traffic_or_a_whole_partial_hour() {
+    let store = Store::memory().unwrap();
+    let before = day_start("2026-12-22").unwrap();
+    let now = day_start("2026-12-23").unwrap() + 1800;
+    store
+        .traffic("train", "Lab", before + 100, 4040, 100, 1)
+        .unwrap();
+    store
+        .traffic("train", "Lab", before + 1900, 60, 200, 0)
+        .unwrap();
+    let mut h = host("train", "T4", 1, &[]);
+    h.gpus[0].power_w = Some(100.);
+    store.record(&h, "Lab", before, before + 3600).unwrap();
+    let previous = |view| {
+        store
+            .report(
+                &Query {
+                    view,
+                    period: Period::Today,
+                    ..Default::default()
+                },
+                now,
+                &[],
+            )
+            .unwrap()
+            .previous
+            .unwrap()
+    };
+    let traffic = previous(View::Monitoring);
+    assert_eq!(
+        (traffic.upload, traffic.download, traffic.interruptions),
+        (4040, 100, 1)
+    );
+    let fleet = previous(View::Fleet);
+    assert_eq!(fleet.power_w.seconds, 1800);
+    assert_eq!(fleet.energy_kwh, 0.05);
+}
+
+#[test]
+fn unnamed_process_does_not_establish_exclusivity() {
+    let store = Store::memory().unwrap();
+    let h=crate::monitor::sample_frame(b"@fleetop:gpu\n0,T4,0,10,20\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\njob 0 1 5\njob 0 2 5\nps 1 lee 0 1\n@fleetop:end\n");
+    store.record(&h, "lab", 10, 20).unwrap();
+    let me = store
+        .report(
+            &Query {
+                period: Period::All,
+                ..Default::default()
+            },
+            20,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(me.totals.card_seconds, 10);
+    assert_eq!(me.totals.exclusive_seconds, 0);
+    assert_eq!(me.totals.coverage, 0.);
+}

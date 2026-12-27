@@ -1,6 +1,5 @@
-use crate::{settings, transport::Traffic};
 use serde::{Deserialize, Serialize};
-use std::{fmt, io, path::PathBuf};
+use std::fmt;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 pub struct NetworkUsage {
@@ -23,36 +22,6 @@ impl fmt::Display for NetworkUsage {
             value /= 1000.;
         }
         write!(f, "{value:.1} GB")
-    }
-}
-
-fn path() -> io::Result<PathBuf> {
-    settings::path()
-        .map(|path| path.with_file_name("usage.bytes"))
-        .ok_or_else(|| io::Error::other("No settings directory"))
-}
-
-pub(super) fn meter() -> Traffic {
-    path()
-        .and_then(|path| Traffic::open(&path))
-        .inspect_err(|e| eprintln!("Cannot load network usage: {e}"))
-        .unwrap_or_default()
-}
-
-impl NetworkUsage {
-    pub fn reset() -> io::Result<Self> {
-        match Traffic::open(&path()?) {
-            Ok(traffic) => traffic.reset()?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        Ok(Self::default())
-    }
-
-    pub fn load() -> io::Result<Self> {
-        Ok(Self {
-            bytes: Traffic::saved(&path()?)?,
-        })
     }
 }
 

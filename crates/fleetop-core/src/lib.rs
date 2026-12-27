@@ -18,6 +18,7 @@ pub mod monitor;
 pub mod process;
 pub mod settings;
 pub mod sounds;
+pub mod stats;
 pub mod summary;
 mod transport;
 pub mod users;

@@ -45,7 +45,7 @@ pub(super) async fn start(
         }
     };
     // The greeting confirms that SSH delivered the command outside stdin.
-    input.traffic.add(COMMAND.len());
+    input.traffic.upload(COMMAND.len());
     let script = script.replace("\r\n", "\n");
     let mut gzip = Vec::new();
     let upload = if compressed {
@@ -83,7 +83,7 @@ mod tests {
         block_on(async {
             let home = crate::support::Home::new();
             let path = home.path().join("usage");
-            let traffic = Traffic::open(&path).unwrap();
+            let traffic = Traffic::test(&path);
             let sample = "@fleetop:end\n".repeat(4096);
             let mut response = b"@fleetop:xz\n".to_vec();
             XzEncoder::with_quality(sample.as_bytes(), Level::Precise(1))
@@ -100,8 +100,20 @@ mod tests {
             stream.read_to_string(&mut decoded).await.unwrap();
             assert_eq!(decoded, sample);
             let expected = (COMMAND.len() + sent.len() + received) as u64;
-            assert_eq!(traffic.bytes(), Some(expected));
-            assert_eq!(Traffic::saved(&path).unwrap(), expected);
+            let report = crate::stats::Store::open(&path)
+                .unwrap()
+                .report(
+                    &crate::stats::Query {
+                        view: crate::stats::View::Monitoring,
+                        period: crate::stats::Period::All,
+                        ..Default::default()
+                    },
+                    crate::stats::now(),
+                    &[],
+                )
+                .unwrap();
+            assert_eq!(report.lifetime_bytes, expected);
+            assert_eq!(report.totals.download, received as u64);
         });
     }
 
@@ -227,6 +239,10 @@ mod tests {
                 assert!(frames.contains("@fleetop:deferred 1798217398765432100 "));
                 assert_eq!(frames.matches("model ").count(), 1);
                 assert!(frames.contains("model latest\n"));
+                assert_eq!(frames.matches("@fleetop:history ").count(), 1);
+                assert!(
+                    frames.find("model latest").unwrap() < frames.find("@fleetop:history").unwrap()
+                );
                 drop(input);
                 assert!(child.status().await?.success());
                 Ok(())
