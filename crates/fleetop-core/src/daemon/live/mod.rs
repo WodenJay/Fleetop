@@ -8,7 +8,7 @@ use super::{
     document::{Document, Fields},
     session::Scope,
     status::eligible,
-    usage::{NetworkUsage, UsageMeter},
+    usage::{self, NetworkUsage},
 };
 use crate::{
     inventory::{self, Sources},
@@ -89,7 +89,7 @@ struct Readings {
     updates: Arc<super::update::Updates>,
     document: Document,
     file: SettingsFile,
-    usage: UsageMeter,
+    traffic: transport::Traffic,
     confirmations: alerts::Confirmations,
     sources: Sources,
     destinations: Destinations,
@@ -116,7 +116,7 @@ impl Live {
             updates: super::update::Updates::start(&document.preferences),
             document,
             file,
-            usage: UsageMeter::new(),
+            traffic: usage::meter(),
             confirmations: alerts::Confirmations::default(),
             sources,
             destinations: Destinations::default(),
@@ -143,14 +143,6 @@ impl Live {
         self.readings.lock().unwrap().updates.clone()
     }
 
-    pub fn network_usage(&self) -> Option<NetworkUsage> {
-        self.readings.lock().unwrap().usage.total()
-    }
-
-    pub fn save_usage(&self) {
-        self.readings.lock().unwrap().usage.checkpoint();
-    }
-
     pub async fn manage(
         self: Arc<Self>,
         executor: &LocalExecutor<'_>,
@@ -168,7 +160,6 @@ impl Live {
         let mut results = async_channel::unbounded::<Resolution>();
         let mut resolved = HashMap::new();
         let mut tick = async_io::Timer::interval(Duration::from_secs(1));
-        let mut last_save = Instant::now();
         loop {
             {
                 let readings = self.readings.lock().unwrap();
@@ -199,7 +190,7 @@ impl Live {
                         executor.spawn(self.clone().collect(
                             host.alias.clone(),
                             resolved.remove(&host.alias),
-                            readings.usage.traffic.clone(),
+                            readings.traffic.clone(),
                             monitoring,
                         ))
                     });
@@ -232,10 +223,6 @@ impl Live {
                 Event::Scan | Event::Request(Ok((Change::Discover, _))) => {
                     let sources = inventory::scan();
                     let mut r = self.readings.lock().unwrap();
-                    if last_save.elapsed() >= Duration::from_secs(10) {
-                        r.usage.checkpoint();
-                        last_save = Instant::now();
-                    }
                     if sources != r.sources {
                         // Discard results from superseded edits. A slow ssh -G
                         // must not hold up leases, queries or a healthy peer.
@@ -291,7 +278,7 @@ impl Live {
         };
         match change {
             Change::Discover => unreachable!(),
-            Change::ResetNetworkUsage => r.usage.reset()?,
+            Change::ResetNetworkUsage => r.traffic.reset()?,
             Change::Ignore {
                 alias,
                 pid,
@@ -653,7 +640,7 @@ impl Live {
                 alerts: readings.document.alerts.clone(),
                 settings: readings.document.settings.clone(),
                 settings_revision: readings.settings_revision,
-                network_usage: readings.usage.total(),
+                network_usage: readings.traffic.bytes().map(|bytes| NetworkUsage { bytes }),
             },
         )
     }

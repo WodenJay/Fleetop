@@ -97,16 +97,11 @@ impl Session {
     pub fn run(
         mut self,
         mut conn: Connection,
-        live: &std::sync::Arc<Live>,
+        live: &Live,
         updates: &update::Updates,
         stop: &async_channel::Sender<io::Result<Connection>>,
     ) -> io::Result<()> {
-        let mut viewer = None;
         while let Ok(request) = receive(&mut conn) {
-            // Reading the counter must not resume the very streams it measures.
-            if !matches!(request, Request::NetworkUsage) {
-                viewer.get_or_insert_with(|| live.viewing());
-            }
             self.activity.streaming(match &request {
                 Request::Dashboard(_) => Some(Component::Gui),
                 Request::Status { options, .. } if options.watch => Some(Component::Cli),
@@ -170,7 +165,6 @@ impl Session {
                     wait,
                 } => self.status(&mut conn, live, aliases, after, options, wait),
                 Request::Dashboard(after) => send(&mut conn, live.dashboard(after)),
-                Request::NetworkUsage => send(&mut conn, live.network_usage()),
                 Request::Release => self.release(),
                 Request::Reconnect { aliases, wait } => {
                     send(&mut conn, live.reconnect(&aliases, wait))

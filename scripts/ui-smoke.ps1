@@ -41,7 +41,7 @@ if ($OwnFixture) {
 }
 
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
-$usesCli = $Scenario -in 'incompatible','stop','tray','select','notes','users','alerts','filters','accelerators'
+$usesCli = $Scenario -in 'monitoring','incompatible','stop','tray','select','notes','users','alerts','filters','accelerators'
 $desktop = $null
 
 $info = [Diagnostics.ProcessStartInfo]::new('powershell.exe', "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Mode $Mode -OwnFixture")
@@ -73,7 +73,7 @@ $desktop = & "$PSScriptRoot\enter-worktree-lock.ps1" -Desktop
 Write-Output $root
 New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
 if ($Scenario -eq 'monitoring') {
-    '{"bytes":128000000}' | Set-Content "$root\Fleetop\usage.json" -Encoding ASCII
+    [IO.File]::WriteAllBytes("$root\Fleetop\usage.bytes", [BitConverter]::GetBytes([long]128000000))
 }
 function Get-FixtureGui {
     $gui = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
@@ -394,14 +394,22 @@ function Test-Interaction($process) {
             if ((Changes general reset-confirmation 325 80 450 125) -lt 300) { throw 'Missing usage reset confirmation' }
             Click 658 175
             Wait-Frames $window 300
-            $usage = "$root\Fleetop\usage.json"
-            if ((Get-Content $usage -Raw | ConvertFrom-Json).bytes -lt 128000000) { throw 'Cancel cleared network usage' }
+            function Read-Usage {
+                $cli.Arguments = 'usage --json'
+                $query = [Diagnostics.Process]::Start($cli)
+                try {
+                    $reply = $query.StandardOutput.ReadToEnd() | ConvertFrom-Json
+                    if (!$query.WaitForExit(5000) -or $query.ExitCode) { throw 'Failed: usage' }
+                    $reply.data.bytes
+                } finally { $query.Dispose() }
+            }
+            if ((Read-Usage) -lt 128000000) { throw 'Cancel cleared network usage' }
             Click 1050 355
             Wait-Frames $window 300
             Click 728 175
             Capture usage-reset
             # Monitoring continues, so another sample may already be saved.
-            if ((Get-Content $usage -Raw | ConvertFrom-Json).bytes -ge 128000000) { throw 'Network usage did not reset' }
+            if ((Read-Usage) -ge 128000000) { throw 'Network usage did not reset' }
             if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Usage reset restarted monitoring' }
             Click 1058 576
             Capture gpu-settings

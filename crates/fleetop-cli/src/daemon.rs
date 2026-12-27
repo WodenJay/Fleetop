@@ -41,17 +41,17 @@ Examples:
   fleetop usage --json",
         );
     } else {
-        match Client::network_usage() {
+        match fleetop_core::daemon::NetworkUsage::load() {
             Ok(total) if options.json => output::report("usage", "success", total, &[]),
             Ok(total) => output::line(total),
-            Err(error) => {
+            Err(_) => {
                 return output::failure(
                     "usage",
                     options.json,
                     1,
                     &[Error {
                         code: "usage_unavailable",
-                        ..Error::input(error.to_string())
+                        ..Error::input("Could not read saved network usage.")
                     }],
                 );
             }

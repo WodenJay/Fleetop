@@ -122,30 +122,24 @@ fn monitoring_traffic_survives_restart_until_reset() {
         fleet.json(&["daemon", "start"], 0);
         fleet.client()
     };
-    let usage = |client: &mut fleetop_core::daemon::Client| {
-        client
-            .dashboard()
-            .next_frame()
-            .unwrap()
-            .network_usage
-            .unwrap()
-            .bytes
+    let usage = |feed: &mut fleetop_core::daemon::DashboardFeed<'_>| {
+        feed.next_frame().unwrap().network_usage.unwrap().bytes
     };
     let mut client = start();
     fleet.sample("train", 1024);
     fleet.sample("twin", 2048);
     client.status(&[]).unwrap();
-    assert!(usage(&mut client) > 0);
+    assert!(usage(&mut client.dashboard()) > 0);
     client.reset_network_usage().unwrap();
 
-    // Both existing streams keep counting, once per line including its newline.
+    // The SSH fixture appends one newline to each frame.
     let sample = "@fleetop:gpu\n@fleetop:system\nMemTotal: 4194304\n@fleetop:end";
     fleet.frame("train", sample);
     fleet.frame("twin", sample);
     let total = 2 * (sample.len() as u64 + 1);
     let mut feed = client.dashboard();
     let start_wait = std::time::Instant::now();
-    while feed.next_frame().unwrap().network_usage.unwrap().bytes != total {
+    while usage(&mut feed) != total {
         assert!(start_wait.elapsed().as_secs() < 5, "wrong traffic total");
     }
     client.shutdown().unwrap();
@@ -154,11 +148,11 @@ fn monitoring_traffic_survives_restart_until_reset() {
     // Restart without new connections so even a single lost byte is visible.
     std::fs::write(fleet.0.path().join(".ssh/config"), "").unwrap();
     let mut client = start();
-    assert_eq!(usage(&mut client), total);
+    assert_eq!(usage(&mut client.dashboard()), total);
     client.reset_network_usage().unwrap();
-    assert_eq!(usage(&mut client), 0);
+    assert_eq!(usage(&mut client.dashboard()), 0);
     client.shutdown().unwrap();
-    assert_eq!(usage(&mut start()), 0);
+    assert_eq!(usage(&mut start().dashboard()), 0);
 }
 
 #[test]

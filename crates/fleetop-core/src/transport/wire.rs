@@ -1,3 +1,4 @@
+use super::traffic::Metered;
 use async_compression::{
     Level,
     futures::bufread::{GzipEncoder, XzDecoder},
@@ -21,7 +22,7 @@ pub(super) const COMMAND: &str = concat!(
 pub(super) type Output = Box<dyn AsyncRead + Unpin + Send>;
 
 pub(super) async fn start(
-    mut input: impl AsyncWrite + Unpin,
+    input: &mut Metered<impl AsyncWrite + Unpin>,
     output: impl AsyncRead + Unpin + Send + 'static,
     script: &str,
 ) -> io::Result<Output> {
@@ -43,6 +44,8 @@ pub(super) async fn start(
             _ => continue,
         }
     };
+    // The greeting confirms that SSH delivered the command outside stdin.
+    input.traffic.add(COMMAND.len());
     let script = script.replace("\r\n", "\n");
     let mut gzip = Vec::new();
     let upload = if compressed {
@@ -70,6 +73,7 @@ pub(super) async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::Traffic;
     use futures_lite::{AsyncReadExt, future::block_on};
 
     #[test]
@@ -77,7 +81,9 @@ mod tests {
         use async_compression::futures::bufread::XzEncoder;
 
         block_on(async {
-            let traffic = crate::transport::Traffic::default();
+            let home = crate::support::Home::new();
+            let path = home.path().join("usage");
+            let traffic = Traffic::open(&path).unwrap();
             let sample = "@fleetop:end\n".repeat(4096);
             let mut response = b"@fleetop:xz\n".to_vec();
             XzEncoder::with_quality(sample.as_bytes(), Level::Precise(1))
@@ -93,7 +99,9 @@ mod tests {
             let mut decoded = String::new();
             stream.read_to_string(&mut decoded).await.unwrap();
             assert_eq!(decoded, sample);
-            assert_eq!(traffic.bytes(), (sent.len() + received) as u64);
+            let expected = (COMMAND.len() + sent.len() + received) as u64;
+            assert_eq!(traffic.bytes(), Some(expected));
+            assert_eq!(Traffic::saved(&path).unwrap(), expected);
         });
     }
 
@@ -106,7 +114,12 @@ mod tests {
                 let (output, mut server) = piper::pipe(8192);
                 server.write_all(b"@fleetop:xz\n").await?;
                 let mut upload = Vec::new();
-                let mut stream = start(&mut upload, output, "sample\r\n").await?;
+                let mut stream = start(
+                    &mut Traffic::default().meter(&mut upload),
+                    output,
+                    "sample\r\n",
+                )
+                .await?;
                 let mut script = String::new();
                 let (length, data) = upload.split_once(|&b| b == b'\n').unwrap();
                 assert_eq!(length, data.len().to_string().as_bytes());
@@ -142,7 +155,11 @@ mod tests {
     fn oversized_banner_rejects_the_handshake_before_upload() {
         let mut upload = Vec::new();
         let invalid = futures_lite::io::repeat(b'x');
-        let Err(error) = block_on(start(&mut upload, invalid, "sample\n")) else {
+        let Err(error) = block_on(start(
+            &mut Traffic::default().meter(&mut upload),
+            invalid,
+            "sample\n",
+        )) else {
             panic!("unexpected handshake success");
         };
         assert!(upload.is_empty());
@@ -154,7 +171,12 @@ mod tests {
         let warning = b"Warning: connection uses a legacy algorithm\n";
         let error = block_on(crate::transport::with_diagnostics(&warning[..], async {
             let response = b"@fleetop:xz\n@fleetop:gpu\n@fleetop:end\n";
-            let mut stream = start(Vec::new(), &response[..], "sample\n").await?;
+            let mut stream = start(
+                &mut Traffic::default().meter(Vec::new()),
+                &response[..],
+                "sample\n",
+            )
+            .await?;
             stream.read(&mut [0; 256]).await?;
             Ok(())
         }))
@@ -187,7 +209,7 @@ mod tests {
                     .stderr(Stdio::piped())
                     .kill_on_drop(true)
                     .spawn()?;
-                let mut input = child.stdin.take().unwrap();
+                let mut input = Traffic::default().meter(child.stdin.take().unwrap());
                 let output = start(&mut input, child.stdout.take().unwrap(), script).await?;
                 input.write_all(b"-\n").await?;
                 let mut signal = String::new();
@@ -242,9 +264,13 @@ mod tests {
         block_on(async {
             let mut upload = Vec::new();
             let response = b"welcome\n@fleetop:plain\n@fleetop:gpu\n@fleetop:end\n";
-            let mut stream = start(&mut upload, &response[..], "sample\r\n")
-                .await
-                .unwrap();
+            let mut stream = start(
+                &mut Traffic::default().meter(&mut upload),
+                &response[..],
+                "sample\r\n",
+            )
+            .await
+            .unwrap();
             upload.extend_from_slice(b"+1\n");
             assert_eq!(upload, b"7\nsample\n+1\n");
             let mut frame = String::new();
