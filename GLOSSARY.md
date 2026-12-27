@@ -3,10 +3,11 @@
 Fleetop shows the state of your SSH servers. Terms here are names for talking
 about it; code and UI may name things differently, given under _Code_.
 
-**Conversation rule:** When talking to the user, prefix each glossary term used
-in its Fleetop sense with `__GLOSSARY__` and wrap the entire term together
-in one pair of backticks, e.g. `__group__` or `__pin group__`. Leave ordinary words,
-literal quotes, code, commands and file paths unchanged.
+**Conversation rule:** When talking to the user, wrap each glossary
+term used in its Fleetop sense in double underscores, then wrap
+the result in a single pair of backticks, e.g. `__server__`,
+`__group__` or `__pin group__`. Leave ordinary words, literal
+quotes, code, commands and file paths unchanged.
 
 ## Monitoring
 
