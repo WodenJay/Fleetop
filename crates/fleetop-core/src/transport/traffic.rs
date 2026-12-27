@@ -16,7 +16,7 @@ pub(crate) struct Traffic {
 
 impl Traffic {
     #[cfg(test)]
-    pub(super) fn test(path: &std::path::Path) -> Self {
+    pub(crate) fn test(path: &std::path::Path) -> Self {
         Self {
             db: Some(Arc::new(Mutex::new(stats::Store::open(path).unwrap()))),
             alias: "lab".into(),

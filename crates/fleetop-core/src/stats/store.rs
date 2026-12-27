@@ -1,5 +1,5 @@
 use super::{Metric, Range, period};
-use crate::model::{Occupancy, Snapshot};
+use crate::model::{IgnoreRule, Occupancy, Snapshot};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -13,14 +13,14 @@ pub(crate) struct Store {
     pub(super) path: PathBuf,
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(super) struct State {
     pub login: String,
     pub incomplete: bool,
     pub cards: Vec<Card>,
 }
 
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub(super) struct Card {
     pub id: String,
     pub model: String,
@@ -60,25 +60,66 @@ impl Metric {
     }
 }
 
-impl State {
-    fn from(host: &Snapshot) -> Self {
+// Retain only what the next interval needs, never the process list or commands.
+pub(crate) struct Observation {
+    alias: String,
+    state: State,
+    cpu_percent: Option<u8>,
+    sensors: Vec<[Option<f64>; 4]>,
+}
+
+impl Observation {
+    pub fn new(sample: &Snapshot, rules: &[IgnoreRule]) -> Self {
+        let mut filtered;
+        let host = if rules.is_empty() {
+            sample
+        } else {
+            filtered = Snapshot {
+                gpus: sample.gpus.clone(),
+                processes: sample.processes.clone(),
+                ..Default::default()
+            };
+            filtered.apply_rules(rules);
+            &filtered
+        };
+        let cards = host
+            .gpus
+            .iter()
+            .map(|g| {
+                let mut users: Vec<_> = g.allocations.iter().map(|a| a.user.clone()).collect();
+                users.sort();
+                users.dedup();
+                // A complete process list can still contain an unidentified job.
+                let anonymous = host.processes.iter().flatten().any(|job| {
+                    job.user.is_none() && job.devices.iter().any(|device| device.id == g.id)
+                });
+                Card {
+                    id: g.id.vendor.device_label(&g.id.physical),
+                    model: g.model.clone(),
+                    users,
+                    complete: g.processes_complete && !anonymous,
+                    busy: g.occupancy() == Occupancy::Taken,
+                }
+            })
+            .collect();
         Self {
-            login: host.ssh_user.clone(),
-            incomplete: host.inventory_failed(),
-            cards: host
+            alias: sample.alias.clone(),
+            state: State {
+                login: sample.ssh_user.clone(),
+                incomplete: sample.inventory_failed(),
+                cards,
+            },
+            cpu_percent: sample.cpu_percent,
+            sensors: sample
                 .gpus
                 .iter()
                 .map(|g| {
-                    let mut users: Vec<_> = g.allocations.iter().map(|a| a.user.clone()).collect();
-                    users.sort();
-                    users.dedup();
-                    Card {
-                        id: g.id.vendor.device_label(&g.id.physical),
-                        model: g.model.clone(),
-                        users,
-                        complete: g.processes_complete && !super::anonymous(host, &g.id),
-                        busy: g.occupancy() == Occupancy::Taken,
-                    }
+                    [
+                        g.utilization.map(f64::from),
+                        g.memory.used_mib.map(|n| n as f64),
+                        g.temperature_c.map(f64::from),
+                        g.power_w.map(f64::from),
+                    ]
                 })
                 .collect(),
         }
@@ -86,14 +127,13 @@ impl State {
 }
 
 impl Metrics {
-    fn observe(&mut self, host: &Snapshot, seconds: u64) {
+    fn observe(&mut self, host: &Observation, seconds: u64) {
         self.cpu.sample(host.cpu_percent.map(f64::from), seconds);
-        self.cards.resize_with(host.gpus.len(), Default::default);
-        for ([util, memory, temp, power], g) in self.cards.iter_mut().zip(&host.gpus) {
-            util.sample(g.utilization.map(f64::from), seconds);
-            memory.sample(g.memory.used_mib.map(|n| n as f64), seconds);
-            temp.sample(g.temperature_c.map(f64::from), seconds);
-            power.sample(g.power_w.map(f64::from), seconds);
+        self.cards.resize_with(host.sensors.len(), Default::default);
+        for (metrics, values) in self.cards.iter_mut().zip(&host.sensors) {
+            for (metric, &value) in metrics.iter_mut().zip(values) {
+                metric.sample(value, seconds);
+            }
         }
     }
 }
@@ -117,18 +157,17 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
-    pub fn push(&mut self, host: &Snapshot, group: &str, mut start: i64, end: i64) {
+    pub fn push(&mut self, host: &Observation, group: &str, mut start: i64, end: i64) {
         if start < self.cutoff || start >= end {
             return;
         }
-        let state = State::from(host);
         while start < end {
             if !self.runs.last().is_some_and(|r| {
                 r.alias == host.alias
                     && r.group == group
                     && r.end == start
                     && r.boundary > start
-                    && r.state == state
+                    && r.state == host.state
             }) {
                 self.runs.push(Run {
                     alias: host.alias.clone(),
@@ -136,7 +175,7 @@ impl Batch {
                     start,
                     end: start,
                     boundary: period::hour(start).2,
-                    state: State::from(host),
+                    state: host.state.clone(),
                     metrics: Metrics::default(),
                 });
             }
@@ -220,7 +259,7 @@ impl Store {
     #[cfg(test)]
     pub(super) fn record(&self, host: &Snapshot, group: &str, start: i64, end: i64) -> Result<()> {
         let mut batch = self.batch()?;
-        batch.push(host, group, start, end);
+        batch.push(&Observation::new(host, &[]), group, start, end);
         self.write(&batch)
     }
 

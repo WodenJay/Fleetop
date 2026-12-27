@@ -19,7 +19,7 @@ impl Policy {
 pub(super) struct Recording {
     traffic: Traffic,
     policies: Vec<(i64, Policy)>,
-    previous: Option<(i64, String, Snapshot)>,
+    previous: Option<(i64, String, stats::Observation)>,
     deferred: Option<Snapshot>,
 }
 
@@ -77,28 +77,53 @@ impl Recording {
             .saturating_sub(1);
         self.policies.drain(..index);
         let policy = &self.policies[0].1;
-        let mut observed = Snapshot {
-            alias: sample.alias.clone(),
-            ssh_user: sample.ssh_user.clone(),
-            gpus: sample.gpus.clone(),
-            vendor_errors: sample.vendor_errors.clone(),
-            diagnostics: sample.diagnostics.clone(),
-            cpu_percent: sample.cpu_percent,
-            ..Default::default()
-        };
-        if !policy.ignored.is_empty() {
-            observed.processes = sample.processes.clone();
-            observed.apply_rules(&policy.ignored);
-            observed.processes = None;
-            observed.ignored_processes.clear();
-        }
-        // Even with a complete device list, an unidentified job prevents
-        // proving that the one known login had this card to themselves.
-        for gpu in &mut observed.gpus {
-            if stats::anonymous(sample, &gpu.id) {
-                gpu.processes_complete = false;
-            }
-        }
+        let observed = stats::Observation::new(sample, &policy.ignored);
         self.previous = Some((at, policy.group.clone(), observed));
     }
+}
+
+#[test]
+fn recording_applies_ignore_rules_without_claiming_unidentified_time_as_exclusive() {
+    let home = crate::support::Home::new();
+    let path = home.path().join("statistics.sqlite");
+    let mut sample = crate::monitor::sample_frame(
+        b"@fleetop:gpu
+0,T4,0,10,20
+@fleetop:gpu-status 0
+@fleetop:process
+gpu 0
+job 0 1 5
+job 0 2 3
+job 0 3 2
+ps 1 lee 0 1
+ps 2 sam 0 1
+args 2 10 747261696e657200
+@fleetop:end\n",
+    );
+    let rule = IgnoreRule::from_process(&sample.processes.as_ref().unwrap()[1]).unwrap();
+    let mut settings = Settings::default();
+    settings.ignored.insert(sample.alias.clone(), vec![rule]);
+    let mut recording = Recording::new(&sample.alias, &settings, &Traffic::test(&path));
+    for at in [10, 20] {
+        sample.last_seen = Some(time::OffsetDateTime::from_unix_timestamp(at).unwrap());
+        recording.sample(&sample, false);
+    }
+    let report = stats::Store::open(&path)
+        .unwrap()
+        .report(
+            &stats::Query {
+                view: stats::View::Leaderboard,
+                period: stats::Period::All,
+                ..Default::default()
+            },
+            20,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(report.users.len(), 1);
+    assert_eq!(report.users[0].name, "lee");
+    let totals = &report.users[0].totals;
+    assert_eq!(totals.card_seconds, 10);
+    assert_eq!(totals.exclusive_seconds, 0);
+    assert_eq!(totals.coverage, 0.);
 }

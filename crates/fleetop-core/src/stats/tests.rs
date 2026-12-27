@@ -148,7 +148,7 @@ fn one_day_of_paused_observations_preserves_peaks_and_gaps() {
             }
             let at = start + hour * 3600 + step * 10;
             sample.cpu_percent = Some(if step == 20 { 100 } else { 25 });
-            batch.push(&sample, "lab", at, at + 10);
+            batch.push(&Observation::new(&sample, &[]), "lab", at, at + 10);
         }
         store.write(&batch).unwrap();
     }
@@ -206,26 +206,6 @@ fn comparisons_do_not_include_later_traffic_or_a_whole_partial_hour() {
     let fleet = previous(View::Fleet);
     assert_eq!(fleet.power_w.seconds, 1800);
     assert_eq!(fleet.energy_kwh, 0.05);
-}
-
-#[test]
-fn unnamed_process_does_not_establish_exclusivity() {
-    let store = Store::memory().unwrap();
-    let h=crate::monitor::sample_frame(b"@fleetop:gpu\n0,T4,0,10,20\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\njob 0 1 5\njob 0 2 5\nps 1 lee 0 1\n@fleetop:end\n");
-    store.record(&h, "lab", 10, 20).unwrap();
-    let me = store
-        .report(
-            &Query {
-                period: Period::All,
-                ..Default::default()
-            },
-            20,
-            &[],
-        )
-        .unwrap();
-    assert_eq!(me.totals.card_seconds, 10);
-    assert_eq!(me.totals.exclusive_seconds, 0);
-    assert_eq!(me.totals.coverage, 0.);
 }
 
 #[test]

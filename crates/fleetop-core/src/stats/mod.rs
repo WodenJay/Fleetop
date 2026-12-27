@@ -2,7 +2,7 @@ mod period;
 mod query;
 mod store;
 mod traffic;
-pub(crate) use store::{Batch, Store};
+pub(crate) use store::{Batch, Observation, Store};
 mod report;
 mod sort;
 pub use period::{Period, Range, date, day_start};
@@ -22,13 +22,6 @@ fn path() -> io::Result<PathBuf> {
 
 pub(crate) fn open() -> io::Result<Store> {
     Store::open(&path()?).map_err(io::Error::other)
-}
-
-pub(crate) fn anonymous(host: &crate::model::Snapshot, id: &crate::model::DeviceId) -> bool {
-    host.processes
-        .iter()
-        .flatten()
-        .any(|job| job.user.is_none() && job.devices.iter().any(|device| &device.id == id))
 }
 
 pub(crate) fn now() -> i64 {

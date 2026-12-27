@@ -247,7 +247,7 @@ fn stats_queries_and_confirmed_reset_work_without_monitoring() {
 fn stopping_a_paused_collector_flushes_once_and_reset_rejects_late_history() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
-    let archive = "@fleetop:state\n@fleetop:gpu\n@fleetop:source nvidia\n0,A100,-,-,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\njob 0 1 -\nps 1 lee - -\n@fleetop:end\n@fleetop:points\n10000 0 0,100,41,60\n20000 0 0,100,40,60\n30000 0 0,100,40,60";
+    let archive = "@fleetop:state\n@fleetop:gpu\n@fleetop:source nvidia\n0,A100,-,-,81920\n@fleetop:gpu-status 0\n@fleetop:process\ngpu 0\njob 0 1 -\njob 0 2 -\nps 1 lee - -\n@fleetop:end\n@fleetop:points\n10000 0 0,100,41,60\n20000 0 0,100,40,60\n30000 0 0,100,40,60";
     let queue = || {
         fleet.json(&["daemon", "start"], 0);
         fleet.wait_for("train.stream-paused");
@@ -255,14 +255,13 @@ fn stopping_a_paused_collector_flushes_once_and_reset_rejects_late_history() {
     };
     queue();
     fleet.json(&["daemon", "stop"], 0);
-    let seconds = || {
-        fleet.json(&["stats", "--period", "all"], 0)["data"]["totals"]["card_seconds"]
-            .as_u64()
-            .unwrap()
-    };
-    assert_eq!(seconds(), 20);
+    let report = fleet.json(&["stats", "--period", "all"], 0);
+    let totals = &report["data"]["totals"];
+    assert_eq!(totals["card_seconds"], 20);
+    assert_eq!(totals["exclusive_seconds"], 0);
     queue();
     fleet.json(&["stats", "--reset", "--yes"], 0);
-    assert_eq!(seconds(), 0);
+    let reset = fleet.json(&["stats", "--period", "all"], 0);
+    assert_eq!(reset["data"]["totals"]["card_seconds"], 0);
     assert!(!fleet.0.path().join("train.history").exists());
 }
