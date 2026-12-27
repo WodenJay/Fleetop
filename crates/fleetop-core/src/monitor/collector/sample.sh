@@ -46,7 +46,11 @@ printf '%s\n' '@fleetop:system'
 if [ "$fleetop_cpu" = 1 ]; then
     hz=$(getconf CLK_TCK)
     model=$(awk -F ': ' '/^model name[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo 2>/dev/null | tr -cd '\40-\176')
-    grep -E '^cpu[0-9]* ' /proc/stat
+    awk '/^cpu[0-9]* / && NF >= 9 {
+        total = 0
+        for (i = 2; i <= 9; i++) total += $i
+        printf "%s %.0f %.0f\n", $1, total, $5 + $6
+    }' /proc/stat
     [ -z "$model" ] || printf 'model %s\n' "$model"
     cores=$(getconf _NPROCESSORS_ONLN) && printf 'cores %s\n' "$cores"
     read -r load < /proc/loadavg && printf 'load %s\n' "$load"
@@ -129,7 +133,7 @@ cpu_tasks() {
             gsub(/[^ -~]/, "?", name)
             split(substr(stat, RLENGTH+1), f, " ")
             if (f[12] ~ /^[0-9]+$/ && f[13] ~ /^[0-9]+$/ && f[20] ~ /^[0-9]+$/)
-                print "task", $1, $2, f[20], f[12], f[13], name
+                printf "t %s %s %s %.0f %s\n", $1, $2, f[20], f[12]+f[13], name
         }
     ' | tr -cd '\12\40-\176'
 }

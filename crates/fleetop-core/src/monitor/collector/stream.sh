@@ -40,9 +40,9 @@ function remember(    i, line, fields, inventory, slot) {
             chart[slot] = chart[slot] line "\n"
         if (line ~ /^@fleetop:gpu-status /) inventory = 0
         if (line ~ /^(cpu[0-9]+|clock) /) base[++bases] = line
-        if (line ~ /^task /) {
+        if (line ~ /^t /) {
             split(line, fields)
-            base[++bases] = "task " fields[2] " - " fields[4] " " fields[5] " " fields[6] " -"
+            base[++bases] = "t " fields[2] " - " fields[4] " " fields[5] " -"
         }
         delete row[latest, i]
     }

@@ -23,6 +23,13 @@ struct Ticks {
 
 impl Ticks {
     fn parse(mut fields: std::str::SplitWhitespace<'_>) -> Option<Self> {
+        let mut compact = fields.clone();
+        if let (Some(total), Some(idle), None) = (compact.next(), compact.next(), compact.next()) {
+            return Some(Self {
+                total: total.parse().ok()?,
+                idle: idle.parse().ok()?,
+            });
+        }
         // guest and guest_nice are already included in user and nice.
         let mut counters = [0u64; 8];
         for value in &mut counters {
@@ -44,12 +51,17 @@ impl Ticks {
 
 impl Counters {
     fn read_task(&mut self, line: &str) -> Option<CpuProcess> {
-        let mut fields = line.strip_prefix("task ")?.splitn(6, ' ');
+        let (kind, row) = line.split_once(' ')?;
+        let mut fields = row.splitn(if kind == "t" { 5 } else { 6 }, ' ');
         let pid = fields.next()?.parse().ok()?;
         let user = fields.next()?.to_owned();
         let start = fields.next()?.parse().ok()?;
         let user_ticks: u64 = fields.next()?.parse().ok()?;
-        let ticks = user_ticks.checked_add(fields.next()?.parse().ok()?)?;
+        let ticks = if kind == "t" {
+            user_ticks
+        } else {
+            user_ticks.checked_add(fields.next()?.parse().ok()?)?
+        };
         let program = fields.next()?.to_owned();
         if self.tasks.contains_key(&pid) {
             return None;
@@ -120,7 +132,7 @@ impl System {
                     .map(|(hz, seconds)| f64::from(hz) * seconds)
                     .filter(|t| t.is_finite() && *t > 0.);
             }
-            Some("task") => {
+            Some("task" | "t") => {
                 if let Some(task) = self.counters.read_task(line) {
                     host.cpu.processes.get_or_insert_default().push(task);
                 }

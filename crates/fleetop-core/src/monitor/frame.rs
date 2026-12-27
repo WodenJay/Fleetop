@@ -140,6 +140,31 @@ mod tests {
     use futures_lite::future::block_on;
 
     #[test]
+    fn compact_cpu_counters_keep_per_core_and_task_rates() {
+        let mut decoder = Decoder::new("lab", "lee");
+        let mut sample = |cpu: &str, task: &str, clock: &str| {
+            for line in [
+                "@fleetop:gpu",
+                "@fleetop:system",
+                cpu,
+                &cpu.replacen("cpu", "cpu2", 1),
+                task,
+                clock,
+            ] {
+                decoder.read(line);
+            }
+            decoder.read("@fleetop:end").unwrap().latest
+        };
+        sample("cpu 200 100", "t 42 lee 120 10 old name", "clock 100 20");
+        let host = sample("cpu 300 140", "t 42 sam 120 60 new name", "clock 100 21");
+        assert_eq!(host.cpu_percent, Some(60));
+        assert_eq!(host.cpu.logical[0].percent, Some(60));
+        let tasks = host.cpu.processes.unwrap();
+        assert_eq!(tasks[0].percent, Some(50.));
+        assert_eq!(tasks[0].program, "new name");
+    }
+
+    #[test]
     fn unknown_sources_cannot_supply_evidence_for_other_devices() {
         let host = sample_frame(
             b"@fleetop:gpu

@@ -75,7 +75,8 @@ def sample(pid, directory, lifetime=None):
     if not (user.isdigit() and system.isdigit()):
         return
     name = comm[len(pid) + 2:].translate(printable)
-    out.write(b' '.join((b'task', pid, owner, start, user, system, name)) + b'\n')
+    ticks = str(int(user) + int(system)).encode()
+    out.write(b' '.join((b't', pid, owner, start, ticks, name)) + b'\n')
 
 
 def open_pid(pid):
