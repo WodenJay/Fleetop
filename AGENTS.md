@@ -11,6 +11,7 @@
 - To publish a committed version bump, use `bash scripts/release.sh vX.Y.Z < notes.md` (Markdown bullets). It waits for Desktop CI before tagging.
 - For agents: do NOT change or create `README.md`.
 - Add or change a `GLOSSARY.md` term only after discussing it with the user and getting their explicit approval.
+- CLI commands, arguments, validation, and help: see `docs/agents/cli-help-design.md`.
 
 ## Agent skills
 
