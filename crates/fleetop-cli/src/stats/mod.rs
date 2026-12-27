@@ -16,28 +16,32 @@ use std::{
 
 const HELP: &str = "Explore saved statistics. Defaults to your activity this month.
 Reading statistics syncs pending samples if monitoring is already running.
+If sync is still pending after 1.5 seconds, the report is partial (exit 3).
 
 Usage: fleetop stats [fleet | leaderboard | monitoring] [OPTIONS]
-       fleetop stats --reset [--yes] | --open-folder
+       fleetop stats --reset [--yes]
+       fleetop stats --open-folder
 
 Options:
   --period NAME      today, yesterday, week, last-week, month, last-month,
                      year, last-year or all (local time; weeks start Monday)
   --from DATE --to DATE  Inclusive local dates (YYYY-MM-DD) instead of --period
-  --offset N         Shift by N periods, e.g. -1 for the previous period
+  --offset N         Shift by N whole periods or custom ranges (default 0).
+                     Use -1 for the previous period. Cannot shift --period all.
   --server ALIAS     Filter by SSH alias, including removed servers
   --group NAME       Filter by group at the time of sampling
   --model NAME       Filter by accelerator model (except monitoring)
-  --user LOGIN       Show one person's activity or filter the leaderboard
-  --free-cards N     Minimum free cards per server for fleet availability
+  --user LOGIN       Select a login for personal statistics or leaderboard only
+  --free-cards N     Minimum free cards per server (fleet only; positive, default 1)
   --sort COLUMN      name, hours (card time), time, days, peak, exclusive, shared
                      Fleet also: occupancy, idle, unknown, efficiency
                      Monitoring: name, bytes, upload, download, time, coverage, breaks
+                     Defaults to bytes for monitoring and hours otherwise.
   --ascending        Sort smallest first (default for names)
   --descending       Sort largest first (default for numbers)
-  --devices          Show individual cards under each server
+  --devices          Show cards under each server (personal or fleet only)
   --daily            Include daily activity for each resource
-  --hourly           Show hourly server CPU readings (fleet)
+  --hourly           Show hourly server CPU readings (fleet only)
   --csv              Export the selected report as CSV to stdout
   --json             Print results as JSON
   --wide             Show full table values
@@ -45,6 +49,11 @@ Options:
   --reset            Permanently clear all statistics and monitoring traffic
   --yes              Confirm --reset (required with --json or in scripts)
   -h, --help         Show this guide
+
+Select 1 to 36,600 days. The start after any shift cannot be in the future.
+Choose either --csv or --json. The --devices, --daily, --hourly and --wide
+flags affect terminal output only, not CSV or JSON.
+Use --reset or --open-folder alone, without report options.
 
 Examples:
   fleetop stats --period year
@@ -131,6 +140,27 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             "Use --reset --yes to confirm without a prompt.",
         ));
     }
+    if view != View::Fleet && flags.contains_key("--hourly") {
+        errors.push(Error::input("Use --hourly with fleet."));
+    }
+    if view != View::Fleet && flags.contains_key("--free-cards") {
+        errors.push(Error::input("Use --free-cards with fleet."));
+    }
+    if matches!(view, View::Fleet | View::Monitoring) && flags.contains_key("--user") {
+        errors.push(Error::input(
+            "Use --user with personal statistics or leaderboard.",
+        ));
+    }
+    if view == View::Monitoring && flags.contains_key("--model") {
+        errors.push(Error::input("Monitoring does not support --model."));
+    }
+    if matches!(view, View::Monitoring | View::Leaderboard) && flags.contains_key("--devices") {
+        errors.push(Error::input(
+            "Use --devices with personal or fleet statistics.",
+        ));
+    }
+    let report_query = parse_query(view, &mut flags, &mut errors);
+    let column = sort_column(view, &flags, &mut errors);
     if !errors.is_empty() {
         return output::failure("stats", options.json, 2, &errors);
     }
@@ -149,18 +179,20 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
             } else {
                 output::line("All statistics and monitoring traffic cleared.");
             }
+            ExitCode::SUCCESS
         })
     } else if open {
         stats::open_folder().map(|()| {
             if options.json {
                 output::report("stats", "success", serde_json::json!({"opened": true}), &[]);
             }
+            ExitCode::SUCCESS
         })
     } else {
-        query(&options, view, flags)
+        query(&options, report_query, column, &flags)
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(ref e) if let Some(code) = options.mismatch("stats", e) => code,
         Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
             output::failure("stats", options.json, 2, &[Error::input(e.to_string())])
@@ -177,64 +209,51 @@ pub fn run(mut options: Options, args: Vec<String>, mut errors: Vec<Error>) -> E
     }
 }
 
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-
-fn query(options: &Options, view: View, mut flags: BTreeMap<String, String>) -> io::Result<()> {
-    let period = match (
-        flags.remove("--period").as_deref(),
-        flags.remove("--from"),
-        flags.remove("--to"),
-    ) {
-        (None, Some(from), Some(to)) => {
-            if stats::day_start(&from).map_err(|e| invalid(&e))?
-                > stats::day_start(&to).map_err(|e| invalid(&e))?
-            {
-                return Err(invalid("--from must not be after --to."));
-            }
-            Period::Custom { from, to }
+fn parse_query(view: View, flags: &mut BTreeMap<String, String>, errors: &mut Vec<Error>) -> Query {
+    let prior_errors = errors.len();
+    let name = flags.remove("--period");
+    let mut period = match name.as_deref().unwrap_or("month") {
+        "today" => Period::Today,
+        "yesterday" => Period::Yesterday,
+        "week" => Period::Week,
+        "last-week" => Period::LastWeek,
+        "month" => Period::Month,
+        "last-month" => Period::LastMonth,
+        "year" => Period::Year,
+        "last-year" => Period::LastYear,
+        "all" => Period::All,
+        _ => {
+            errors.push(Error::input("Unknown --period. See fleetop stats --help."));
+            Period::Month
         }
-        (name, None, None) => match name.unwrap_or("month") {
-            "today" => Period::Today,
-            "yesterday" => Period::Yesterday,
-            "week" => Period::Week,
-            "last-week" => Period::LastWeek,
-            "month" => Period::Month,
-            "last-month" => Period::LastMonth,
-            "year" => Period::Year,
-            "last-year" => Period::LastYear,
-            "all" => Period::All,
-            _ => return Err(invalid("Unknown period. See fleetop stats --help.")),
-        },
-        _ => return Err(invalid("Use --from and --to together without --period.")),
     };
+    for flag in ["--from", "--to"] {
+        if let Some(date) = flags.get(flag)
+            && let Err(message) = stats::day_start(date)
+        {
+            errors.push(Error::input(format!("{flag}: {message}")));
+        }
+    }
+    match (flags.remove("--from"), flags.remove("--to")) {
+        (Some(from), Some(to)) if name.is_none() => period = Period::Custom { from, to },
+        (None, None) => {}
+        _ => errors.push(Error::input(
+            "Use --from and --to together without --period.",
+        )),
+    }
     let offset = flags
         .remove("--offset")
         .as_deref()
         .unwrap_or("0")
         .parse()
-        .map_err(|_| invalid("--offset needs an integer."))?;
+        .unwrap_or_else(|_| {
+            errors.push(Error::input("--offset needs an integer."));
+            0
+        });
     if period == Period::All && offset != 0 {
-        return Err(invalid("Cannot shift --period all."));
+        errors.push(Error::input("Cannot shift --period all."));
     }
-    if view != View::Fleet && flags.contains_key("--hourly") {
-        return Err(invalid("Use --hourly with fleet."));
-    }
-    if view != View::Fleet && flags.contains_key("--free-cards") {
-        return Err(invalid("Use --free-cards with fleet."));
-    }
-    if matches!(view, View::Fleet | View::Monitoring) && flags.contains_key("--user") {
-        return Err(invalid(
-            "Use --user with personal statistics or leaderboard.",
-        ));
-    }
-    if view == View::Monitoring && flags.contains_key("--model") {
-        return Err(invalid("Monitoring has no model filter."));
-    }
-    if matches!(view, View::Monitoring | View::Leaderboard) && flags.contains_key("--devices") {
-        return Err(invalid("Use --devices with personal or fleet statistics."));
-    }
+    let valid_period_args = errors.len() == prior_errors;
     let query = Query {
         view,
         period,
@@ -250,8 +269,21 @@ fn query(options: &Options, view: View, mut flags: BTreeMap<String, String>) -> 
             .parse()
             .ok()
             .filter(|n| *n > 0)
-            .ok_or_else(|| invalid("--free-cards needs a positive integer."))?,
+            .unwrap_or_else(|| {
+                errors.push(Error::input("--free-cards needs a positive integer."));
+                1
+            }),
     };
+    if valid_period_args && let Err(message) = query.validate_period() {
+        errors.push(Error::input(message));
+    }
+    query
+}
+
+fn sort_column(view: View, flags: &BTreeMap<String, String>, errors: &mut Vec<Error>) -> Column {
+    if flags.contains_key("--ascending") && flags.contains_key("--descending") {
+        errors.push(Error::input("Choose either --ascending or --descending."));
+    }
     let sort = flags
         .get("--sort")
         .map(String::as_str)
@@ -260,7 +292,7 @@ fn query(options: &Options, view: View, mut flags: BTreeMap<String, String>) -> 
         } else {
             "hours"
         });
-    let column = match (view, sort) {
+    match (view, sort) {
         (_, "name") => Column::Name,
         (_, "time") => Column::Time,
         (View::Monitoring, "bytes") => Column::Usage,
@@ -269,9 +301,10 @@ fn query(options: &Options, view: View, mut flags: BTreeMap<String, String>) -> 
         (View::Monitoring, "coverage") => Column::Coverage,
         (View::Monitoring, "breaks") => Column::Breaks,
         (View::Monitoring, _) => {
-            return Err(invalid(
-                "Invalid monitoring sort column. See fleetop stats --help.",
+            errors.push(Error::input(
+                "Invalid monitoring --sort column. See fleetop stats --help.",
             ));
+            Column::Usage
         }
         (View::Fleet, "occupancy") => Column::Occupancy,
         (View::Fleet, "idle") => Column::Idle,
@@ -283,20 +316,39 @@ fn query(options: &Options, view: View, mut flags: BTreeMap<String, String>) -> 
         (_, "shared") => Column::Shared,
         (_, "exclusive") => Column::Exclusive,
         _ => {
-            return Err(invalid(
-                "Invalid sort column for this report. See fleetop stats --help.",
+            errors.push(Error::input(
+                "Invalid --sort column for this report. See fleetop stats --help.",
             ));
+            Column::Usage
         }
-    };
-    if flags.contains_key("--ascending") && flags.contains_key("--descending") {
-        return Err(invalid("Choose either --ascending or --descending."));
     }
+}
+
+fn query(
+    options: &Options,
+    query: Query,
+    column: Column,
+    flags: &BTreeMap<String, String>,
+) -> io::Result<ExitCode> {
+    let view = query.view;
+    let mut errors = Vec::new();
     if let Some(mut client) = Client::connect()? {
-        client.sync_stats()?;
+        for alias in client.sync_stats()? {
+            if query.server.as_ref().is_none_or(|name| *name == alias) {
+                errors.push(Error {
+                    code: "sync_pending",
+                    message: format!(
+                        "{alias}: History sync pending. Run stats again for updated results."
+                    ),
+                    alias: Some(alias),
+                    vendor: None,
+                });
+            }
+        }
     }
     let mut report = stats::query(&query)?;
     let ascending = flags.contains_key("--ascending")
-        || (sort == "name" && !flags.contains_key("--descending"));
+        || (column.default_ascending() && !flags.contains_key("--descending"));
     let order = |a: &Row, b: &Row| {
         if ascending {
             column.compare(view, a, b)
@@ -310,12 +362,22 @@ fn query(options: &Options, view: View, mut flags: BTreeMap<String, String>) -> 
             row.devices.sort_by(order);
         }
     }
-    if options.json {
-        output::report("stats", "success", report, &[]);
-    } else if flags.contains_key("--csv") {
-        output::line(report.csv().trim_end_matches('\n'));
+    let (status, code) = if errors.is_empty() {
+        ("success", 0)
     } else {
-        display::show(options, &query, &report, &flags);
+        ("partial", 3)
+    };
+    if options.json {
+        output::report("stats", status, report, &errors);
+    } else {
+        for error in errors {
+            eprintln!("{}", error.message);
+        }
+        if flags.contains_key("--csv") {
+            output::line(report.csv().trim_end_matches('\n'));
+        } else {
+            display::show(options, &query, &report, flags);
+        }
     }
-    Ok(())
+    Ok(ExitCode::from(code))
 }

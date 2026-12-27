@@ -1,6 +1,79 @@
 use crate::support::Fleet;
 
 #[test]
+fn stats_reports_syntax_and_report_errors_together() {
+    let fleet = Fleet::new();
+    let result = fleet.json(
+        &[
+            "stats",
+            "monitoring",
+            "--bad",
+            "--hourly",
+            "--devices",
+            "--model",
+            "H100",
+            "--sort",
+            "hours",
+            "--ascending",
+            "--descending",
+            "--free-cards",
+            "0",
+            "--offset",
+            "bad",
+            "--from",
+            "2024-02-30",
+            "--to",
+            "invalid",
+        ],
+        2,
+    );
+    let errors = result["errors"].as_array().unwrap();
+    for flag in [
+        "--bad",
+        "--hourly",
+        "--devices",
+        "--model",
+        "--sort",
+        "--ascending",
+        "--free-cards",
+        "positive integer",
+        "--offset",
+        "--from",
+        "--to",
+    ] {
+        assert!(
+            errors
+                .iter()
+                .any(|error| error["message"].as_str().unwrap().contains(flag)),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn invalid_periods_fail_before_connecting_to_an_incompatible_daemon() {
+    let fleet = Fleet::new();
+    fleet.configure("", "{}");
+    fleet.json(&["daemon", "start"], 0);
+    std::fs::write(fleet.0.path().join("incompatible"), "2.0.0").unwrap();
+    for period in [
+        ["--period", "today", "--offset", "1"],
+        ["--from", "1900-01-01", "--to", "2001-01-01"],
+        ["--period", "all", "--offset", "1"],
+    ] {
+        let output = fleet
+            .cli(&["stats", "--json"])
+            .args(period)
+            .env("FLEETOP_TEST_OLD_CLIENT", "1")
+            .output()
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{period:?}: {result}");
+        assert_eq!(result["errors"][0]["code"], "invalid_argument");
+    }
+}
+
+#[test]
 fn monitoring_shows_directions_coverage_and_saved_history() {
     let fleet = Fleet::new();
     fleet.configure("", "{}");

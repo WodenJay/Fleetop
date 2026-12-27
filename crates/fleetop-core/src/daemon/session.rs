@@ -164,10 +164,7 @@ impl Session {
                     options,
                     wait,
                 } => self.status(&mut conn, live, aliases, after, options, wait),
-                Request::SyncStats => {
-                    live.sync_stats();
-                    send(&mut conn, ())
-                }
+                Request::SyncStats => send(&mut conn, live.sync_stats()),
                 Request::Dashboard(after) => send(&mut conn, live.dashboard(after)),
                 Request::Release => self.release(),
                 Request::Reconnect { aliases, wait } => {

@@ -208,7 +208,7 @@ impl Client {
         receive::<Result<u64, String>>(&mut self.conn)?.map_err(io::Error::other)
     }
 
-    pub fn sync_stats(&mut self) -> io::Result<()> {
+    pub fn sync_stats(&mut self) -> io::Result<Vec<String>> {
         send(&mut self.conn, Request::SyncStats)?;
         receive(&mut self.conn)
     }

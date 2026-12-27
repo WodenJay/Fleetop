@@ -129,8 +129,8 @@ impl Live {
         Viewer(self.clone())
     }
 
-    pub(in crate::daemon) fn sync_stats(&self) {
-        let _guard = self
+    pub(in crate::daemon) fn sync_stats(&self) -> Vec<String> {
+        let (readings, _) = self
             .changed
             .wait_timeout_while(
                 self.readings.lock().unwrap(),
@@ -142,6 +142,12 @@ impl Live {
                 },
             )
             .unwrap();
+        readings
+            .streams
+            .keys()
+            .filter(|alias| readings.connected(alias) && readings.waking(alias))
+            .cloned()
+            .collect()
     }
 
     pub(super) fn ready(&self, alias: &str, ticket: OffsetDateTime) {
@@ -150,7 +156,8 @@ impl Live {
             stream.recording.ready();
             stream.ready(ticket)
         }) {
-            r.revision += 1;
+            // Acknowledge sync waiters without publishing a second dashboard
+            // frame: readiness by itself is not a new observation.
             self.changed.notify_all();
         }
     }

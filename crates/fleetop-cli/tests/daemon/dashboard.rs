@@ -337,3 +337,18 @@ fn dashboard_rules_reclassify_cached_jobs_without_losing_diagnostics() {
     );
     assert_eq!(fleet.sessions("train"), 1);
 }
+
+#[test]
+fn stats_reports_pending_history_when_a_collector_has_not_acknowledged() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.json(&["daemon", "start"], 0);
+    fleet.wait_for("train.stream-paused");
+    std::fs::write(fleet.0.path().join("train.hold-ready"), "").unwrap();
+    let reply = fleet.json(&["stats", "monitoring"], 3);
+    assert_eq!(reply["status"], "partial");
+    assert_eq!(reply["errors"][0]["code"], "sync_pending");
+    assert_eq!(reply["errors"][0]["alias"], "train");
+    assert_eq!(reply["data"]["view"], "Monitoring");
+    std::fs::remove_file(fleet.0.path().join("train.hold-ready")).unwrap();
+}

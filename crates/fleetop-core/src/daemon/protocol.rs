@@ -5,7 +5,8 @@ use std::{fmt, io};
 // Bump only for incompatible monitoring or settings changes. Info and
 // component-scoped update requests must remain usable across this boundary.
 // Protocol 1 clients mistake disabled monitoring for an empty inventory.
-const PROTOCOL: u32 = 2;
+// Protocol 2 residents do not record statistics or understand SyncStats.
+const PROTOCOL: u32 = 3;
 
 #[derive(Serialize)]
 pub(super) struct Hello {

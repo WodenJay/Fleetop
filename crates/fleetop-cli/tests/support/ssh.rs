@@ -75,6 +75,7 @@ fn main() {
                     fs::remove_file(pending).unwrap();
                     println!("@fleetop:history {} 40000\n{archive}", &command[1..]);
                 }
+                if root.join(format!("{alias}.hold-ready")).exists() { continue; }
                 println!("@fleetop:ready {}", &command[1..]);
                 io::stdout().flush().unwrap();
             } else {
