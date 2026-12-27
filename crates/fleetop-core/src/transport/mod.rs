@@ -1,3 +1,5 @@
+mod traffic;
+pub(crate) use traffic::Traffic;
 #[cfg(windows)]
 mod windows;
 mod wire;
@@ -194,7 +196,8 @@ pub async fn run(
     alias: &str,
     resolved: Resolved,
     script: &str,
-    consume: impl AsyncFnOnce(String, wire::Output, ChildStdin) -> io::Result<()>,
+    traffic: &Traffic,
+    consume: impl AsyncFnOnce(String, wire::Output, traffic::Metered<ChildStdin>) -> io::Result<()>,
 ) -> io::Result<()> {
     let cmd = command(alias, false);
     #[cfg(target_os = "macos")]
@@ -209,8 +212,14 @@ pub async fn run(
         resolved.executable,
     )?;
     with_diagnostics(monitor.stderr, async move {
-        let mut input = monitor.input;
-        let output = connecting(wire::start(&mut input, monitor.output, script)).await?;
+        // Meter the pipes outside both codecs, including later stream controls.
+        let mut input = traffic.meter(monitor.input);
+        let output = connecting(wire::start(
+            &mut input,
+            traffic.meter(monitor.output),
+            script,
+        ))
+        .await?;
         consume(resolved.user, output, input).await
     })
     .await

@@ -25,6 +25,8 @@ pub use alerts::{Alert, AlertDevice, AlertState, AlertTarget, Condition, Trigger
 pub use tray::show as open_gui;
 mod document;
 pub use document::{Monitoring, Settings};
+mod usage;
+pub use usage::NetworkUsage;
 mod live;
 pub use live::{Dashboard, Outcome, Reconnect};
 mod status;
@@ -163,6 +165,7 @@ enum Request {
     Alerts,
     EditAlert(AlertEdit),
     Dashboard(Option<u64>),
+    NetworkUsage,
     Release,
     Change(live::Change),
     Reconnect {
@@ -372,7 +375,6 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
             let (updates, live, stop) = (updates.clone(), live.clone(), stop.clone());
             let changes = changes.clone();
             thread::spawn(move || {
-                let _viewer = live.viewing();
                 let session = session::Session::new(changes, activity);
                 let _ = session.run(BufReader::new(stream), &live, &updates, &stop);
             });
@@ -381,12 +383,13 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
     let result = futures_lite::future::block_on(executor.run(futures_lite::future::or(
         stopped.recv(),
         async {
-            resident.manage(&executor, pending).await;
+            resident.clone().manage(&executor, pending).await;
             Err(async_channel::RecvError)
         },
     )))
     .map_err(io::Error::other)?;
     // Cancel SSH children before releasing the requesting client.
     drop(executor);
+    resident.save_usage();
     result
 }

@@ -110,6 +110,7 @@ pub(crate) async fn run(
     alias: String,
     resolved: transport::Resolved,
     monitoring: crate::daemon::Monitoring,
+    traffic: &transport::Traffic,
     updates: Sender<Update>,
     connected: impl FnOnce() -> Demand,
 ) -> io::Result<()> {
@@ -117,6 +118,7 @@ pub(crate) async fn run(
         &alias,
         resolved,
         &collector::streaming_script(monitoring),
+        traffic,
         async |user, output, mut input| {
             read_frames(
                 &alias,

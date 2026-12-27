@@ -3,7 +3,7 @@ use crate::{
     model::Snapshot,
     settings::{Layout, Section, report},
 };
-use fleetop_core::daemon::{Alert, Client};
+use fleetop_core::daemon::{Alert, Client, NetworkUsage};
 use gpui_kit::Context;
 
 #[derive(Default)]
@@ -11,6 +11,7 @@ pub(crate) struct Sessions {
     run_id: Option<u64>,
     sections: Vec<Section>,
     pub(crate) alerts: Vec<Alert>,
+    pub(crate) network_usage: Option<NetworkUsage>,
     pub(crate) error: Option<String>,
 }
 
@@ -144,6 +145,7 @@ impl Fleetop {
                                 app.motion.retain_visible(&app.layout);
                                 app.selection.retain_visible(&app.layout);
                                 app.sessions.alerts = frame.alerts;
+                                app.sessions.network_usage = frame.network_usage;
                                 app.sessions.sections = app.layout.regroup(frame.hosts);
                             }
                             Err(error) if error.kind() == std::io::ErrorKind::ConnectionAborted => {
@@ -163,6 +165,7 @@ impl Fleetop {
                                 app.sessions.error =
                                     Some(report("Cannot connect to Fleetop. Restart Fleetop to resume monitoring.", error));
                                 app.sessions.sections.clear();
+                                app.sessions.network_usage = None;
                             }
                         }
                         cx.notify();

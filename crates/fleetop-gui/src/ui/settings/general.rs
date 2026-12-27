@@ -3,12 +3,13 @@ use crate::{
     settings::ShortcutMode,
     ui::{dp, palette, row},
 };
-use fleetop_core::daemon::Monitoring;
+use fleetop_core::daemon::{Client, Monitoring};
 use gpui_kit::{
     assets::IconName,
     component::{
-        Disableable, Sizable,
+        Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        notification::Notification,
         setting::{SettingField, SettingGroup, SettingItem, SettingPage},
     },
     prelude::*,
@@ -65,6 +66,10 @@ pub(super) fn page(
                         .description("Save bandwidth when the desktop app and CLI are closed. Monitoring and alerts stay active."),
                 )
                 .item(
+                    SettingItem::new("Network usage", usage_field(view.clone()))
+                        .description("Total monitoring traffic since last reset."),
+                )
+                .item(
                     SettingItem::new(
                         "Show or hide Fleetop",
                         hotkey(view.clone(), panel.recorder.clone()),
@@ -80,6 +85,48 @@ pub(super) fn page(
                 .item(monitor_switch(view, monitoring, Monitoring::CpuOnly,
                     "GPU Monitoring", "Track GPUs, NPUs and TPUs. Turning this off pauses availability alerts.")),
         )
+}
+
+fn usage_field(view: WeakEntity<Fleetop>) -> SettingField<SharedString> {
+    SettingField::render(move |_, _, cx| {
+        let usage = view
+            .upgrade()
+            .and_then(|app| app.read(cx).sessions.network_usage);
+        row()
+            .gap(dp(8.))
+            .child(usage.map_or_else(|| "—".into(), |total| total.to_string()))
+            .child(
+                Button::new("reset-network-usage")
+                    .small()
+                    .ghost()
+                    .label("Reset")
+                    .disabled(usage.is_none_or(|total| total.bytes == 0))
+                    .on_click(confirm_reset),
+            )
+    })
+}
+
+fn confirm_reset(_: &ClickEvent, window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, |dialog, _, _| {
+        dialog
+            .title("Reset network usage?")
+            .description("Clear the total for all hosts and start counting again.")
+            .show_cancel(true)
+            .ok_text("Reset")
+            .on_ok(|_, window, cx| {
+                let result = Client::connect()
+                    .and_then(|client| client.ok_or(std::io::ErrorKind::NotConnected.into()))
+                    .and_then(|mut client| client.reset_network_usage());
+                if let Err(error) = result {
+                    eprintln!("Cannot reset network usage: {error}");
+                    window.push_notification(
+                        Notification::error("Could not reset network usage. Try again."),
+                        cx,
+                    );
+                }
+                true
+            })
+    });
 }
 
 fn monitor_switch(

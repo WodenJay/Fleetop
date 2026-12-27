@@ -72,6 +72,9 @@ try {
 $desktop = & "$PSScriptRoot\enter-worktree-lock.ps1" -Desktop
 Write-Output $root
 New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
+if ($Scenario -eq 'monitoring') {
+    '{"bytes":128000000}' | Set-Content "$root\Fleetop\usage.json" -Encoding ASCII
+}
 function Get-FixtureGui {
     $gui = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
     if ($gui.MainModule.FileName -ne "$root\fleetop-gui.exe") { throw 'Stale fixture PID' }
@@ -386,18 +389,32 @@ function Test-Interaction($process) {
         'monitoring' {
             Click 968 24
             Capture general
-            Click 1058 518
+            Click 1050 355
+            Capture reset-confirmation
+            if ((Changes general reset-confirmation 325 80 450 125) -lt 300) { throw 'Missing usage reset confirmation' }
+            Click 658 175
+            Wait-Frames $window 300
+            $usage = "$root\Fleetop\usage.json"
+            if ((Get-Content $usage -Raw | ConvertFrom-Json).bytes -lt 128000000) { throw 'Cancel cleared network usage' }
+            Click 1050 355
+            Wait-Frames $window 300
+            Click 728 175
+            Capture usage-reset
+            # Monitoring continues, so another sample may already be saved.
+            if ((Get-Content $usage -Raw | ConvertFrom-Json).bytes -ge 128000000) { throw 'Network usage did not reset' }
+            if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Usage reset restarted monitoring' }
+            Click 1058 576
             Capture gpu-settings
-            Click 1058 577
+            Click 1058 635
             Wait-Frames $window 300
             if ((Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).monitoring -ne 'gpu_only') { throw 'Last monitor was not locked' }
             Click 48 102
             Capture gpu-only
             Click 968 24
             Wait-Frames $window 400
-            Click 1058 518
+            Click 1058 576
             Wait-Frames $window 400
-            Click 1058 577
+            Click 1058 635
             Capture cpu-settings
             if ((Get-Content "$root\Fleetop\layout.json" -Raw | ConvertFrom-Json).monitoring -ne 'cpu_only') { throw 'GPU did not switch off' }
             Click 48 102
@@ -613,7 +630,7 @@ function Test-Interaction($process) {
             Assert-OneActivationRequest $window 'cold Toggle'
             Click 968 24
             Capture general
-            Click 922 273
+            Click 922 425
             Capture recording
             Show-FromTray '--press'
             Wait-Frames $window 250

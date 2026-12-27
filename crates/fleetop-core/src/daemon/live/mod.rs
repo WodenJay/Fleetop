@@ -8,6 +8,7 @@ use super::{
     document::{Document, Fields},
     session::Scope,
     status::eligible,
+    usage::{NetworkUsage, UsageMeter},
 };
 use crate::{
     inventory::{self, Sources},
@@ -36,6 +37,7 @@ pub struct Dashboard {
     pub aliases: Vec<String>,
     pub settings: Settings,
     pub settings_revision: u64,
+    pub network_usage: Option<NetworkUsage>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,6 +54,7 @@ pub(super) enum Change {
         expected: Option<IgnoreTarget>,
     },
     Preferences(Fields),
+    ResetNetworkUsage,
     #[serde(skip)]
     Discover,
     #[serde(skip)]
@@ -86,6 +89,7 @@ struct Readings {
     updates: Arc<super::update::Updates>,
     document: Document,
     file: SettingsFile,
+    usage: UsageMeter,
     confirmations: alerts::Confirmations,
     sources: Sources,
     destinations: Destinations,
@@ -112,6 +116,7 @@ impl Live {
             updates: super::update::Updates::start(&document.preferences),
             document,
             file,
+            usage: UsageMeter::new(),
             confirmations: alerts::Confirmations::default(),
             sources,
             destinations: Destinations::default(),
@@ -138,6 +143,14 @@ impl Live {
         self.readings.lock().unwrap().updates.clone()
     }
 
+    pub fn network_usage(&self) -> Option<NetworkUsage> {
+        self.readings.lock().unwrap().usage.total()
+    }
+
+    pub fn save_usage(&self) {
+        self.readings.lock().unwrap().usage.checkpoint();
+    }
+
     pub async fn manage(
         self: Arc<Self>,
         executor: &LocalExecutor<'_>,
@@ -155,6 +168,7 @@ impl Live {
         let mut results = async_channel::unbounded::<Resolution>();
         let mut resolved = HashMap::new();
         let mut tick = async_io::Timer::interval(Duration::from_secs(1));
+        let mut last_save = Instant::now();
         loop {
             {
                 let readings = self.readings.lock().unwrap();
@@ -185,6 +199,7 @@ impl Live {
                         executor.spawn(self.clone().collect(
                             host.alias.clone(),
                             resolved.remove(&host.alias),
+                            readings.usage.traffic.clone(),
                             monitoring,
                         ))
                     });
@@ -217,6 +232,10 @@ impl Live {
                 Event::Scan | Event::Request(Ok((Change::Discover, _))) => {
                     let sources = inventory::scan();
                     let mut r = self.readings.lock().unwrap();
+                    if last_save.elapsed() >= Duration::from_secs(10) {
+                        r.usage.checkpoint();
+                        last_save = Instant::now();
+                    }
                     if sources != r.sources {
                         // Discard results from superseded edits. A slow ssh -G
                         // must not hold up leases, queries or a healthy peer.
@@ -272,6 +291,7 @@ impl Live {
         };
         match change {
             Change::Discover => unreachable!(),
+            Change::ResetNetworkUsage => r.usage.reset()?,
             Change::Ignore {
                 alias,
                 pid,
@@ -469,6 +489,7 @@ impl Live {
         self: Arc<Self>,
         alias: String,
         mut resolved: Option<io::Result<transport::Resolved>>,
+        traffic: transport::Traffic,
         monitoring: Monitoring,
     ) {
         let mut attempt: Option<mpsc::Sender<Result<(), String>>> = None;
@@ -501,7 +522,7 @@ impl Live {
                         self.changed.notify_all();
                     }
                 }
-                monitor::run(alias.clone(), config, monitoring, send, || {
+                monitor::run(alias.clone(), config, monitoring, &traffic, send, || {
                     self.readings.lock().unwrap().open_stream(&alias)
                 })
                 .await
@@ -632,6 +653,7 @@ impl Live {
                 alerts: readings.document.alerts.clone(),
                 settings: readings.document.settings.clone(),
                 settings_revision: readings.settings_revision,
+                network_usage: readings.usage.total(),
             },
         )
     }

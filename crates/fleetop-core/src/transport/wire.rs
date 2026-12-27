@@ -73,6 +73,31 @@ mod tests {
     use futures_lite::{AsyncReadExt, future::block_on};
 
     #[test]
+    fn traffic_counts_compressed_upload_download_and_stream_controls() {
+        use async_compression::futures::bufread::XzEncoder;
+
+        block_on(async {
+            let traffic = crate::transport::Traffic::default();
+            let sample = "@fleetop:end\n".repeat(4096);
+            let mut response = b"@fleetop:xz\n".to_vec();
+            XzEncoder::with_quality(sample.as_bytes(), Level::Precise(1))
+                .read_to_end(&mut response)
+                .await
+                .unwrap();
+            let received = response.len();
+            let mut sent = Vec::new();
+            let mut input = traffic.meter(&mut sent);
+            let output = traffic.meter(futures_lite::io::Cursor::new(response));
+            let mut stream = start(&mut input, output, &sample).await.unwrap();
+            input.write_all(b"-\n").await.unwrap();
+            let mut decoded = String::new();
+            stream.read_to_string(&mut decoded).await.unwrap();
+            assert_eq!(decoded, sample);
+            assert_eq!(traffic.bytes(), (sent.len() + received) as u64);
+        });
+    }
+
+    #[test]
     fn compressed_sessions_deliver_each_flush_before_and_after_reconnect() {
         use async_compression::futures::{bufread::GzipDecoder, write::XzEncoder};
 

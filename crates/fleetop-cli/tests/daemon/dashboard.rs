@@ -90,6 +90,78 @@ fn layout_writes_preserve_alerts_but_hiding_cancels_them_even_offline() {
 }
 
 #[test]
+fn usage_does_not_start_monitoring_or_wake_paused_streams() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    let usage = || fleet.json(&["usage"], 0)["data"]["bytes"].as_u64().unwrap();
+    assert_eq!(usage(), 0);
+    let text = fleet.cli(&["usage"]).output().unwrap();
+    assert_eq!(text.stdout, b"0 KB\n");
+    assert_eq!(
+        fleet.json(&["daemon", "status"], 0)["data"]["running"],
+        false
+    );
+
+    fleet.sample("train", 1024);
+    fleet.json(&["status"], 0);
+    fleet.wait_for("train.stream-paused");
+    fleet.sample("train", 2048);
+    fleet.wait_deferred("train-2048");
+    let bytes = usage();
+    assert!(bytes > 0);
+    assert_eq!(usage(), bytes);
+    assert!(!fleet.0.path().join("train-2048.sent").exists());
+    assert_eq!(fleet.sessions("train"), 1);
+}
+
+#[test]
+fn monitoring_traffic_survives_restart_until_reset() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train twin", r#"{"lazy_stream":false}"#);
+    let start = || {
+        fleet.json(&["daemon", "start"], 0);
+        fleet.client()
+    };
+    let usage = |client: &mut fleetop_core::daemon::Client| {
+        client
+            .dashboard()
+            .next_frame()
+            .unwrap()
+            .network_usage
+            .unwrap()
+            .bytes
+    };
+    let mut client = start();
+    fleet.sample("train", 1024);
+    fleet.sample("twin", 2048);
+    client.status(&[]).unwrap();
+    assert!(usage(&mut client) > 0);
+    client.reset_network_usage().unwrap();
+
+    // Both existing streams keep counting, once per line including its newline.
+    let sample = "@fleetop:gpu\n@fleetop:system\nMemTotal: 4194304\n@fleetop:end";
+    fleet.frame("train", sample);
+    fleet.frame("twin", sample);
+    let total = 2 * (sample.len() as u64 + 1);
+    let mut feed = client.dashboard();
+    let start_wait = std::time::Instant::now();
+    while feed.next_frame().unwrap().network_usage.unwrap().bytes != total {
+        assert!(start_wait.elapsed().as_secs() < 5, "wrong traffic total");
+    }
+    client.shutdown().unwrap();
+
+    assert_eq!(fleet.json(&["usage"], 0)["data"]["bytes"], total);
+    // Restart without new connections so even a single lost byte is visible.
+    std::fs::write(fleet.0.path().join(".ssh/config"), "").unwrap();
+    let mut client = start();
+    assert_eq!(usage(&mut client), total);
+    client.reset_network_usage().unwrap();
+    assert_eq!(usage(&mut client), 0);
+    client.shutdown().unwrap();
+    assert_eq!(usage(&mut start()), 0);
+}
+
+#[test]
 fn disabling_lazy_stream_keeps_the_existing_session_streaming() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");

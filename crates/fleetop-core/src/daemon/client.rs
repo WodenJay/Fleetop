@@ -208,6 +208,20 @@ impl Client {
         receive::<Result<u64, String>>(&mut self.conn)?.map_err(io::Error::other)
     }
 
+    pub fn network_usage() -> io::Result<NetworkUsage> {
+        // This standalone query must be the first request: Info starts a viewer.
+        let Some(mut client) = Self::attach(&endpoint(home().as_deref())?, None)? else {
+            return Ok(usage::open()?.1);
+        };
+        send(&mut client.conn, Request::NetworkUsage)?;
+        receive::<Option<NetworkUsage>>(&mut client.conn)?
+            .ok_or_else(|| io::Error::other("Network usage unavailable."))
+    }
+
+    pub fn reset_network_usage(&mut self) -> io::Result<()> {
+        self.change(live::Change::ResetNetworkUsage).map(|_| ())
+    }
+
     pub fn commit(&mut self, revision: u64, settings: Settings) -> io::Result<u64> {
         self.change(live::Change::Commit {
             revision,

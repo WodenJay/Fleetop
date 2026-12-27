@@ -23,6 +23,43 @@ Examples:
   fleetop daemon start
   fleetop daemon status --json";
 
+pub fn usage(options: Options) -> ExitCode {
+    if options.help {
+        output::line(
+            "Show monitoring traffic sent and received across all servers since the last reset.
+Counts compressed data where available and excludes SSH overhead.
+Does not start monitoring or resume paused streams.
+
+Usage: fleetop usage [OPTIONS]
+
+Options:
+  --json      Print the total in bytes as JSON
+  -h, --help  Show this guide
+
+Examples:
+  fleetop usage
+  fleetop usage --json",
+        );
+    } else {
+        match Client::network_usage() {
+            Ok(total) if options.json => output::report("usage", "success", total, &[]),
+            Ok(total) => output::line(total),
+            Err(error) => {
+                return output::failure(
+                    "usage",
+                    options.json,
+                    1,
+                    &[Error {
+                        code: "usage_unavailable",
+                        ..Error::input(error.to_string())
+                    }],
+                );
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 const START: &str = "Start monitoring all unhidden SSH aliases or reuse the running daemon.
 Monitoring continues after the terminal closes.
 

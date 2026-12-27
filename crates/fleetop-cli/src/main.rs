@@ -21,6 +21,7 @@ Commands:
   gui        Open or activate the Fleetop desktop
   update     Check, install or configure CLI and shared daemon updates
   daemon     Start, restart or check background monitoring
+  usage      Show total monitoring traffic since the last reset
   tui        Open the interactive live dashboard
   status     Show live server and accelerator usage
   inspect    Show one server's system, accelerators, jobs and recent trends
@@ -200,7 +201,7 @@ fn main() -> ExitCode {
         "note" => return organize::note::run(options, args, errors),
         "hide" | "unhide" => return organize::visibility::run(command, options, args, errors),
         "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),
-        "" | "help" | "gui" => (),
+        "" | "help" | "gui" | "usage" => (),
         _ => errors.push(Error::input(format!("Unknown command: {command}"))),
     }
     for arg in args {
@@ -210,6 +211,9 @@ fn main() -> ExitCode {
     }
     if !errors.is_empty() {
         return output::failure(command, options.json, 2, &errors);
+    }
+    if command == "usage" {
+        return daemon::usage(options);
     }
     if command == "gui" {
         if options.help {
