@@ -40,6 +40,15 @@ pub(super) fn meter() -> Traffic {
 }
 
 impl NetworkUsage {
+    pub fn reset() -> io::Result<Self> {
+        match Traffic::open(&path()?) {
+            Ok(traffic) => traffic.reset()?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(Self::default())
+    }
+
     pub fn load() -> io::Result<Self> {
         Ok(Self {
             bytes: Traffic::saved(&path()?)?,

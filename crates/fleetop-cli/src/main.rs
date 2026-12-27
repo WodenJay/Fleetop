@@ -8,6 +8,7 @@ mod query;
 mod reconnect;
 mod rules;
 mod update;
+mod usage;
 
 use fleetop_core::daemon::{Client, incompatible};
 use output::Error;
@@ -201,7 +202,8 @@ fn main() -> ExitCode {
         "note" => return organize::note::run(options, args, errors),
         "hide" | "unhide" => return organize::visibility::run(command, options, args, errors),
         "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),
-        "" | "help" | "gui" | "usage" => (),
+        "usage" => return usage::run(options, args, errors),
+        "" | "help" | "gui" => (),
         _ => errors.push(Error::input(format!("Unknown command: {command}"))),
     }
     for arg in args {
@@ -211,9 +213,6 @@ fn main() -> ExitCode {
     }
     if !errors.is_empty() {
         return output::failure(command, options.json, 2, &errors);
-    }
-    if command == "usage" {
-        return daemon::usage(options);
     }
     if command == "gui" {
         if options.help {

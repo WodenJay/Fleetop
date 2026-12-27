@@ -9,23 +9,19 @@ use std::{
 };
 
 #[derive(Clone, Default)]
-pub(crate) struct Traffic(Option<Arc<Mutex<Counter>>>);
+pub(crate) struct Traffic(Option<Arc<Mutex<File>>>);
 
-struct Counter {
-    file: File,
-    bytes: u64,
-}
-
-impl Counter {
-    // Keep one fixed-width record in the OS file cache. A reader can see the
-    // latest total without an IPC connection, even after an abrupt process exit.
-    fn store(&mut self, bytes: u64) -> io::Result<()> {
-        self.file.rewind()?;
-        self.file.lock()?;
-        let result = self.file.write_all(&bytes.to_le_bytes());
-        self.file.unlock()?;
-        result
+fn read(file: &mut File) -> io::Result<u64> {
+    let mut bytes = [0; 8];
+    match file.metadata()?.len() {
+        0 => return Ok(0),
+        8 => {
+            file.rewind()?;
+            file.read_exact(&mut bytes)?;
+        }
+        _ => return Err(io::ErrorKind::InvalidData.into()),
     }
+    Ok(u64::from_le_bytes(bytes))
 }
 
 impl Traffic {
@@ -35,50 +31,55 @@ impl Traffic {
             result => result?,
         };
         file.lock_shared()?;
-        let mut bytes = [0; 8];
-        match file.metadata()?.len() {
-            0 => return Ok(0),
-            8 => file.read_exact(&mut bytes)?,
-            _ => return Err(io::ErrorKind::InvalidData.into()),
-        }
-        Ok(u64::from_le_bytes(bytes))
+        read(&mut file)
     }
 
     pub fn open(path: &Path) -> io::Result<Self> {
-        let bytes = Self::saved(path)?;
         let file = File::options()
+            .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(path)?;
-        Ok(Self(Some(Arc::new(Mutex::new(Counter { file, bytes })))))
+        Ok(Self(Some(Arc::new(Mutex::new(file)))))
     }
 
-    pub fn bytes(&self) -> Option<u64> {
-        self.0.as_ref().map(|state| state.lock().unwrap().bytes)
-    }
-
-    pub fn reset(&self) -> io::Result<()> {
+    // A CLI reset does not connect to the daemon. Lock the entire read/modify/write
+    // so an active collector can never restore a pre-reset total.
+    fn locked<T>(&self, action: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
         let state = self
             .0
             .as_ref()
             .ok_or_else(|| io::Error::other("Network usage unavailable."))?;
-        let mut counter = state.lock().unwrap();
-        counter.store(0)?;
-        counter.bytes = 0;
-        Ok(())
+        let mut file = state.lock().unwrap();
+        file.lock()?;
+        let result = action(&mut file);
+        file.unlock()?;
+        result
+    }
+
+    pub fn bytes(&self) -> Option<u64> {
+        self.locked(read).ok()
+    }
+
+    fn update(&self, change: impl FnOnce(u64) -> u64) -> io::Result<()> {
+        self.locked(|file| {
+            let bytes = change(read(file)?);
+            file.rewind()?;
+            file.write_all(&bytes.to_le_bytes())
+        })
+    }
+
+    pub fn reset(&self) -> io::Result<()> {
+        self.update(|_| 0)
     }
 
     pub(super) fn add(&self, count: usize) {
         if count > 0
-            && let Some(state) = &self.0
+            && self.0.is_some()
+            && let Err(error) = self.update(|bytes| bytes.saturating_add(count as u64))
         {
-            let mut counter = state.lock().unwrap();
-            let bytes = counter.bytes.saturating_add(count as u64);
-            counter.bytes = bytes;
-            if let Err(error) = counter.store(bytes) {
-                eprintln!("Cannot save network usage: {error}");
-            }
+            eprintln!("Cannot save network usage: {error}");
         }
     }
 

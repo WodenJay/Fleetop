@@ -95,6 +95,7 @@ fn usage_does_not_start_monitoring_or_wake_paused_streams() {
     fleet.configure("Host train", "{}");
     let usage = || fleet.json(&["usage"], 0)["data"]["bytes"].as_u64().unwrap();
     assert_eq!(usage(), 0);
+    fleet.json(&["usage", "--yes"], 2);
     let text = fleet.cli(&["usage"]).output().unwrap();
     assert_eq!(text.stdout, b"0 KB\n");
     assert_eq!(
@@ -110,8 +111,24 @@ fn usage_does_not_start_monitoring_or_wake_paused_streams() {
     let bytes = usage();
     assert!(bytes > 0);
     assert_eq!(usage(), bytes);
+    fleet.json(&["usage", "--reset"], 2);
+    assert_eq!(usage(), bytes);
+    let reset = fleet.json(&["usage", "--reset", "--yes"], 0);
+    assert_eq!(reset["data"]["bytes"], 0);
+    assert_eq!(usage(), 0);
     assert!(!fleet.0.path().join("train-2048.sent").exists());
     assert_eq!(fleet.sessions("train"), 1);
+
+    let mut client = fleet.client();
+    client.status(&[]).unwrap();
+    client.shutdown().unwrap();
+    assert!(usage() > 0);
+    fleet.json(&["usage", "--reset", "--yes"], 0);
+    assert_eq!(usage(), 0);
+    assert_eq!(
+        fleet.json(&["daemon", "status"], 0)["data"]["running"],
+        false
+    );
 }
 
 #[test]
@@ -130,7 +147,10 @@ fn monitoring_traffic_survives_restart_until_reset() {
     fleet.sample("twin", 2048);
     client.status(&[]).unwrap();
     assert!(usage(&mut client.dashboard()) > 0);
-    client.reset_network_usage().unwrap();
+    let reset = fleet.cli(&["usage", "--reset", "--yes"]).output().unwrap();
+    assert!(reset.status.success());
+    assert_eq!(reset.stdout, b"0 KB\n");
+    assert_eq!(usage(&mut client.dashboard()), 0);
 
     // The SSH fixture appends one newline to each frame.
     let sample = "@fleetop:gpu\n@fleetop:system\nMemTotal: 4194304\n@fleetop:end";
