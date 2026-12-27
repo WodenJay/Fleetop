@@ -127,6 +127,7 @@ fn manual_scroll_keeps_the_visible_server_when_resource_changes() {
         status: Some(cpu_status()),
         ..Default::default()
     };
+    app.filters.edit(View::Status, "--mine").unwrap();
     screen(&mut app, 40, 12);
     app.press(KeyCode::PageDown);
     screen(&mut app, 40, 12);
@@ -134,6 +135,7 @@ fn manual_scroll_keeps_the_visible_server_when_resource_changes() {
     let scrolled = screen(&mut app, 40, 12);
     assert!(scrolled.contains("eval"), "{scrolled}");
     app.press(KeyCode::Char('r'));
+    app.receive_list(cpu_status(), false);
     let switched = screen(&mut app, 40, 12);
     assert!(
         switched.contains("eval") && !switched.contains("▶train"),
@@ -154,6 +156,7 @@ fn cpu_status_suspends_device_filters_and_restores_them_on_return() {
     app.press(KeyCode::Char('r'));
     let query = app.subscription().options;
     assert!(!query.filter.mine && query.filter.vendor.is_none());
+    app.receive_list(cpu_status(), false);
     let view = screen(&mut app, 100, 24);
     assert!(
         view.contains("--group Lab") && !view.contains("--mine") && view.contains("1.0/4 cores"),
@@ -173,7 +176,7 @@ fn cpu_status_suspends_device_filters_and_restores_them_on_return() {
         app.subscription().options.cpu_search.as_deref(),
         Some("train")
     );
-    app.update(cpu_status(), std::time::Instant::now());
+    app.receive_list(cpu_status(), false);
     app.press(KeyCode::Char('g'));
     let menu = screen(&mut app, 100, 24);
     assert!(
@@ -197,6 +200,34 @@ fn cpu_status_suspends_device_filters_and_restores_them_on_return() {
     let restored = app.subscription().options.filter;
     assert!(restored.mine);
     assert_eq!(restored.vendor, Some(Vendor::Nvidia));
+}
+
+#[test]
+fn paused_resource_switch_takes_only_the_first_matching_list() {
+    let mut app = App::default();
+    app.filters.edit(View::Status, "--mine").unwrap();
+    let train = || {
+        let mut status = cpu_status();
+        status.servers.truncate(1);
+        status
+    };
+    app.receive_list(train(), false);
+    app.press(KeyCode::Char('p'));
+    app.press(KeyCode::Char('r'));
+    assert!(!app.subscription().options.filter.mine);
+    assert!(!screen(&mut app, 120, 32).contains("train"));
+    app.receive_list(cpu_status(), false);
+    app.receive_list(train(), false);
+    let cpu = screen(&mut app, 120, 32);
+    assert!(
+        cpu.contains("PAUSED") && cpu.contains("eval") && !cpu.contains("--mine"),
+        "{cpu}"
+    );
+
+    app.press(KeyCode::Char('r'));
+    app.receive_list(train(), false);
+    let gpu = screen(&mut app, 120, 32);
+    assert!(gpu.contains("--mine") && !gpu.contains("eval"), "{gpu}");
 }
 
 #[test]
@@ -425,12 +456,17 @@ fn switching_resource_in_inspect_keeps_the_original_card_visible_on_return() {
         status: Some(cpu_status()),
         ..Default::default()
     };
+    app.filters.edit(View::Status, "--mine").unwrap();
     screen(&mut app, 80, 12);
     app.press(KeyCode::Down);
     screen(&mut app, 80, 12);
     app.press(KeyCode::Enter);
     app.press(KeyCode::Char('r'));
+    app.receive_list(cpu_status(), false);
     screen(&mut app, 80, 12);
+    app.press(KeyCode::Up);
+    let inspect = screen(&mut app, 80, 12);
+    assert!(inspect.contains("Inspect · train"), "{inspect}");
     app.press(KeyCode::Esc);
     let frame = screen(&mut app, 80, 12);
     assert!(frame.contains("▶eval"), "{frame}");

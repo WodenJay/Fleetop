@@ -116,9 +116,7 @@ impl App {
         self.scroll = 0;
         self.reveal = true;
         self.hover.clear();
-        self.status = None;
-        self.tiles.clear();
-        self.revision += 1;
+        self.replace_list();
     }
 
     fn reflow(&mut self) {
@@ -244,8 +242,8 @@ impl App {
                 if self.monitoring == Monitoring::Both
                     && (self.view == View::Status || self.origin.is_some()) =>
             {
-                self.toggle_resource();
                 self.reflow();
+                self.toggle_resource();
             }
             Tab if self.view == View::Status && self.origin.is_none() => {
                 self.reflow();

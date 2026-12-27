@@ -152,6 +152,30 @@ impl App {
         false
     }
 
+    pub(super) fn replace_list(&mut self) {
+        self.status = None;
+        // Inspect navigates the aliases of the list it was opened from.
+        if self.origin.is_none() {
+            self.tiles.clear();
+        }
+        self.revision += 1;
+    }
+
+    pub(super) fn receive_list(&mut self, next: Status, busy: bool) -> bool {
+        // Pause holds updates to the same query, never the first result of a replacement.
+        let changed = next.monitoring() != self.monitoring;
+        if self.status.is_some()
+            && !changed
+            && !self.mode_changed
+            && (self.paused || self.panel.is_some() || busy)
+        {
+            return false;
+        }
+        self.mode_changed = changed;
+        self.update(next, Instant::now());
+        true
+    }
+
     fn interact(&mut self, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
         let mut revision = self.revision;
         let mut list = monitor(self.subscription());
@@ -160,7 +184,6 @@ impl App {
         let (send, done) = mpsc::channel();
         let mut busy = false;
         let mut dirty = true;
-        let mut mode_changed = false;
         loop {
             if revision != self.revision {
                 revision = self.revision;
@@ -189,17 +212,7 @@ impl App {
                     self.org = meta.org;
                     self.alerts = meta.alerts;
                 }
-                let changed = frame.status.monitoring() != self.monitoring;
-                if self.status.is_none()
-                    || changed
-                    || mode_changed
-                    || (!self.paused && self.panel.is_none() && !busy)
-                {
-                    // Even a paused view needs the first frame from the new subscription.
-                    mode_changed = changed;
-                    self.update(frame.status, Instant::now());
-                    dirty = true;
-                }
+                dirty |= self.receive_list(frame.status, busy);
             }
             if let Some(rx) = &detail
                 && let Ok(frame) = rx.try_recv()

@@ -133,6 +133,7 @@ struct App {
     local_sort: Option<&'static str>,
     reverse: bool,
     revision: u64,
+    mode_changed: bool,
     inventory: Vec<String>,
     alerts: Vec<fleetop_core::daemon::Alert>,
     panel: Option<panel::Panel>,

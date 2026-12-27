@@ -100,7 +100,7 @@ impl super::App {
         if self.view == View::Status
             && (self.filters.device_constraints() || self.filters.options.filter.search.is_some())
         {
-            self.revision += 1;
+            self.replace_list();
         }
     }
 
