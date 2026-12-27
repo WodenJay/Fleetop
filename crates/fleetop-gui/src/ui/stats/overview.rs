@@ -94,12 +94,12 @@ fn measures(view: View) -> [Measure; 4] {
             ("Coverage", Unit::Fraction, |t| Some(t.coverage)),
         ],
         _ => [
-            ("GPU-hours", Unit::CardHours, |t| {
+            ("Card-hours", Unit::CardHours, |t| {
                 Some(t.card_seconds as f64)
             }),
             ("Usage time", Unit::Hours, |t| Some(t.seconds as f64)),
             ("Active days", Unit::Count, |t| Some(t.active_days as f64)),
-            ("Peak GPUs", Unit::Count, |t| Some(t.peak as f64)),
+            ("Peak cards", Unit::Count, |t| Some(t.peak as f64)),
         ],
     }
 }
@@ -126,7 +126,7 @@ fn summary(report: &Report, p: Colors, days: usize) -> Div {
                         (None, _) => ("—".into(), String::new()),
                         (Some(n), Unit::Fraction) => (number(n * 100.), "%".into()),
                         (Some(n), Unit::Percent) => (number(n), "%".into()),
-                        (Some(n), Unit::CardHours) => (hours(n as u64), "GPU·h".into()),
+                        (Some(n), Unit::CardHours) => (hours(n as u64), "card·h".into()),
                         (Some(n), Unit::Hours) => (hours(n as u64), "h".into()),
                         (Some(n), Unit::Bytes) => {
                             let (v, u) = bytes(n);
@@ -229,7 +229,7 @@ fn availability(report: &Report, cards: u32, p: Colors) -> Div {
         .child(
             row()
                 .justify_between()
-                .child(heading("When are GPUs free?"))
+                .child(heading("When are cards free?"))
                 .child(scale_key(accent, p)),
         )
         .child(
@@ -287,7 +287,7 @@ fn availability(report: &Report, cards: u32, p: Colors) -> Div {
                 .child(format!(
                     "Share of observed host time with at least {} free {} · Local time",
                     cards.max(1),
-                    if cards <= 1 { "GPU" } else { "GPUs" }
+                    if cards <= 1 { "card" } else { "cards" }
                 )),
         )
 }
@@ -326,8 +326,8 @@ pub(super) fn breakdown(
         .collect();
     top.sort_by_key(|&(_, _, n)| Reverse(n));
     let title = match (by_model, compact, report.view) {
-        (true, false, View::Fleet) => "Occupied GPU-hours",
-        (true, _, _) => "By GPU model",
+        (true, false, View::Fleet) => "Occupied card-hours",
+        (true, _, _) => "By model",
         (_, true, _) => "By host",
         (_, _, View::Fleet) => "Busiest hosts",
         (_, _, View::Monitoring) => "Traffic by host",
@@ -399,7 +399,7 @@ pub(super) fn breakdown(
                 let (v, u) = bytes(n as f64);
                 format!("{} {u}", number(v))
             } else {
-                format!("{} h", hours(n))
+                format!("{} card·h", hours(n))
             };
             let tip = format!("{label} · {amount}");
             row()
@@ -420,13 +420,8 @@ pub(super) fn breakdown(
                 )
                 .child(
                     div()
-                        .w(dp(if traffic {
-                            76.
-                        } else if compact {
-                            54.
-                        } else {
-                            62.
-                        }))
+                        .min_w(dp(if compact { 54. } else { 76. }))
+                        .whitespace_nowrap()
                         .text_right()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(amount),
@@ -499,7 +494,7 @@ fn trend(report: &Report, first: time::Date, days: usize, cx: &Context<Fleetop>)
         let (n, unit) = bytes(peak.max(1) as f64);
         (unit, peak.max(1) as f64 / n)
     } else {
-        ("GPU·h", 3600.)
+        ("card·h", 3600.)
     };
     let max = peak.max(1) as f64 / scale;
     let order = 10_f64.powf((max / 4.).log10().floor());
@@ -511,7 +506,7 @@ fn trend(report: &Report, first: time::Date, days: usize, cx: &Context<Fleetop>)
     let title = if traffic {
         format!("traffic · {unit}")
     } else {
-        "GPU-hours".into()
+        "card-hours".into()
     };
     let title = if step == 1 {
         format!("Daily {title}")
@@ -603,7 +598,7 @@ fn trend(report: &Report, first: time::Date, days: usize, cx: &Context<Fleetop>)
                     }
                 }
                 if b.parts.iter().all(|n| *n == 0) && !traffic {
-                    tip.push_str(" · 0 GPU·h");
+                    tip.push_str(" · 0 card·h");
                 }
             }
             let stride = count.div_ceil(9);
@@ -714,7 +709,7 @@ fn fleet_readings(t: &Totals, p: Colors) -> Div {
         .children(
             [
                 ("Efficiency", &t.efficiency, "%"),
-                ("GPU utilization", &t.utilization, "%"),
+                ("Card utilization", &t.utilization, "%"),
                 ("Memory used", &t.memory_mib, " MiB"),
                 ("Temperature", &t.temperature_c, " °C"),
                 ("Power", &t.power_w, " W"),
@@ -771,9 +766,10 @@ pub(super) fn render(app: &Fleetop, report: &Report, cx: &Context<Fleetop>) -> D
                         .gap(dp(10.))
                         .child(heading("Monitoring"))
                         .child(format!(
-                            "{} h observed · {} interruptions",
+                            "{} h observed · {} interruption{}",
                             hours(t.observed_seconds),
-                            t.interruptions
+                            t.interruptions,
+                            if t.interruptions == 1 { "" } else { "s" }
                         ))
                         .child(format!("All-time traffic · {} {unit}", number(lifetime)))
                         .when(report.legacy_bytes > 0, |d| {
@@ -800,13 +796,13 @@ pub(super) fn render(app: &Fleetop, report: &Report, cx: &Context<Fleetop>) -> D
                     .text_size(dp(12.))
                     .when(observed(t), |d| {
                         d.child(format!(
-                            "{} GPU·h exclusive · {} GPU·h shared",
+                            "{} card·h exclusive · {} card·h shared",
                             hours(t.exclusive_seconds),
                             hours(t.shared_seconds)
                         ))
                     })
                     .when(t.unknown_seconds > 0, |d| {
-                        d.child(format!(" · {} GPU·h unknown", hours(t.unknown_seconds)))
+                        d.child(format!(" · {} card·h unknown", hours(t.unknown_seconds)))
                     }),
             );
         if report.view == View::Fleet {

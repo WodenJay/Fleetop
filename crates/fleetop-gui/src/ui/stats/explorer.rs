@@ -24,7 +24,7 @@ pub(super) fn render(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Div {
     };
     let mut rows: Vec<_> = source.iter().enumerate().collect();
     rows.sort_by(|(_, a), (_, b)| {
-        let order = if s.sort.column == Column::Name {
+        let order = if s.sort.column.default_ascending() {
             s.sort.column.compare(r.view, a, b)
         } else {
             s.sort.column.compare(r.view, b, a)
@@ -104,7 +104,7 @@ pub(super) fn render(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Div {
         ]);
     } else if r.view == View::Fleet && s.sort.sensors {
         columns.extend([
-            (Column::Usage, "GPU·h"),
+            (Column::Usage, "card·h"),
             (Column::Occupancy, "Occupied"),
             (Column::Idle, "Free"),
             (Column::Unknown, "Unknown"),
@@ -112,7 +112,7 @@ pub(super) fn render(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Div {
         ]);
     } else {
         columns.extend([
-            (Column::Usage, "GPU·h"),
+            (Column::Usage, "card·h"),
             (Column::Time, "Time"),
             (Column::Days, "Days"),
             (Column::Peak, "Peak"),
@@ -137,7 +137,7 @@ pub(super) fn render(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Div {
                 .child(label)
                 .when(s.sort.column == column, |d| {
                     d.child(
-                        Icon::new(if s.sort.reverse == (column == Column::Name) {
+                        Icon::new(if s.sort.reverse == column.default_ascending() {
                             IconName::ArrowDown
                         } else {
                             IconName::ArrowUp
@@ -222,12 +222,13 @@ pub(super) fn render(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Div {
             .hover(move |d| d.bg(rgb(p.hover)))
             .when(item.me, |d| d.bg(rgb(p.mine).opacity(0.16)))
             .when(board, |d| {
-                let change = item.previous_rank.map(|prev| prev as i64 - rank as i64 - 1);
+                let position = item.rank.unwrap_or(rank + 1);
+                let change = item.previous_rank.map(|prev| prev as i64 - position as i64);
                 d.child(
                     row()
                         .w(dp(76.))
                         .gap(dp(6.))
-                        .child((rank + 1).to_string())
+                        .child(position.to_string())
                         .when_some(change.filter(|n| *n != 0), |d, n| {
                             d.child(
                                 div()
@@ -296,7 +297,7 @@ pub(super) fn render(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Div {
                         .gap(dp(12.))
                         .child(div().flex_1().truncate().child(d.name.clone()))
                         .child(d.model.clone())
-                        .child(format!("{} GPU·h", hours(t.card_seconds)))
+                        .child(format!("{} card·h", hours(t.card_seconds)))
                         .when(r.view == View::Fleet, |d| {
                             d.child(format!(
                                 "{} h free · {} h unknown",

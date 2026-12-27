@@ -267,16 +267,14 @@ pub(super) fn show(
         report.days.iter().map(|(day, t)| (day.clone(), t)),
     );
     if view == View::Leaderboard {
-        let ranked =
-            !flags.contains_key("--ascending") && flags.get("--sort").is_none_or(|s| s == "hours");
         totals(
             options,
             view,
             "User",
-            report.users.iter().enumerate().map(|(i, row)| {
+            report.users.iter().map(|row| {
                 let mut label = name(row);
-                if ranked {
-                    label = format!("#{} {label}", i + 1);
+                if let Some(rank) = row.rank {
+                    label = format!("#{rank} {label}");
                 }
                 if let Some(previous) = row.previous_rank {
                     label.push_str(&format!(" (prev #{previous})"));

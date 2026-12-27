@@ -13,6 +13,7 @@ struct Bucket {
     days: Map,
     devices: Map,
     models: BTreeSet<String>,
+    hosts: BTreeSet<String>,
     me: bool,
 }
 
@@ -49,6 +50,7 @@ impl Bucket {
         }
         for day in self.days.values_mut() {
             day.finish();
+            day.totals.active_days = usize::from(day.totals.seconds > 0);
         }
         self.totals.active_days = self.days.values().filter(|d| d.totals.seconds > 0).count();
     }
@@ -97,6 +99,13 @@ impl Bucket {
             t.energy_kwh += power.mean * power.seconds as f64 / 3_600_000.;
         });
     }
+    fn cover_period(&mut self, elapsed: u64, days: &BTreeMap<String, u64>, hosts: u64) {
+        self.cover(elapsed * hosts);
+        for (day, bucket) in &mut self.days {
+            bucket.cover(days[day] * hosts);
+        }
+    }
+
     fn cover(&mut self, seconds: u64) {
         self.totals.coverage = if seconds == 0 {
             0.
@@ -120,12 +129,18 @@ impl Summary {
     fn run(&mut self, q: &Query, alias: &str, period: Range, state: State, metrics: Metrics) {
         let day = date(period.start);
         let seconds = (period.end - period.start) as u64;
+        if let Some(model) = &q.model
+            && !state.cards.iter().any(|card| &card.model == model)
+        {
+            return;
+        }
         let server = self.servers.entry(alias.into()).or_default();
         let fleet = q.view == View::Fleet;
         let monitoring = q.view == View::Monitoring;
         let mut free = 0;
         let mut complete = !state.incomplete;
         let mut count = 0;
+        let mut model_coverage = BTreeMap::new();
         if !monitoring {
             for (card, sensors) in state.cards.iter().zip(&metrics.cards) {
                 if q.model.as_ref().is_some_and(|model| model != &card.model) {
@@ -134,13 +149,14 @@ impl Summary {
                 count += 1;
                 let shared = card.users.len() > 1;
                 let exclusive = card.complete && card.users.len() == 1;
-                complete &= card.complete && (!card.busy || !card.users.is_empty() || fleet);
+                let observed = !state.incomplete
+                    && card.complete
+                    && (!card.busy || !card.users.is_empty() || fleet);
+                complete &= observed;
+                *model_coverage.entry(&card.model).or_insert(true) &= observed;
                 free += u32::from(!card.busy && card.complete);
                 if q.view == View::Leaderboard {
                     for user in &card.users {
-                        if q.user.as_ref().is_some_and(|u| u != user) {
-                            continue;
-                        }
                         let person = self.users.entry(user.clone()).or_default();
                         person.me |= *user == state.login;
                         person.models.insert(card.model.clone());
@@ -151,12 +167,18 @@ impl Summary {
                     View::Me => card.users.contains(q.user.as_ref().unwrap_or(&state.login)),
                     _ => q.user.as_ref().is_none_or(|user| card.users.contains(user)),
                 };
+                if fleet && q.user.is_none() {
+                    server.fleet(&day, card, sensors, seconds);
+                }
+                let model = self.models.entry(card.model.clone()).or_default();
+                let device = server.devices.entry(card.id.clone()).or_default();
+                if observed {
+                    device.update(&day, |t| t.observed_seconds += seconds);
+                }
                 if !included {
                     continue;
                 }
                 server.models.insert(card.model.clone());
-                let model = self.models.entry(card.model.clone()).or_default();
-                let device = server.devices.entry(card.id.clone()).or_default();
                 device.models.insert(card.model.clone());
                 if fleet && q.user.is_none() {
                     device.fleet(&day, card, sensors, seconds);
@@ -169,13 +191,14 @@ impl Summary {
                     self.overall.count(period, &day, shared, exclusive);
                     server.count(period, &day, shared, exclusive);
                 }
-                if fleet && q.user.is_none() {
-                    server.fleet(&day, card, sensors, seconds);
-                }
             }
         }
-        if !monitoring && q.model.is_some() && count == 0 {
-            return;
+        for (name, observed) in model_coverage {
+            let model = self.models.get_mut(name).unwrap();
+            model.hosts.insert(alias.into());
+            if observed {
+                model.update(&day, |t| t.observed_seconds += seconds);
+            }
         }
         for b in [&mut self.overall, server] {
             b.update(&day, |t| {
@@ -209,15 +232,34 @@ impl Summary {
         }
     }
 
-    fn coverage(&mut self, range: Range) {
+    fn coverage(&mut self, range: Range) -> Result<()> {
         let elapsed = (range.end - range.start).max(0) as u64;
+        let mut days = BTreeMap::new();
+        for day in self.overall.days.keys() {
+            let seconds = period::day_seconds(day, range).map_err(anyhow::Error::msg)?;
+            days.insert(day.clone(), seconds);
+        }
         for b in self.servers.values_mut() {
-            b.cover(elapsed)
+            b.cover_period(elapsed, &days, 1);
+            for d in b.devices.values_mut() {
+                d.cover_period(elapsed, &days, 1);
+            }
         }
-        self.overall.cover(elapsed * self.servers.len() as u64);
+        for b in self.models.values_mut() {
+            b.cover_period(elapsed, &days, b.hosts.len() as u64);
+        }
+        self.overall
+            .cover_period(elapsed, &days, self.servers.len() as u64);
         for b in self.users.values_mut() {
-            b.totals.coverage = self.overall.totals.coverage
+            b.totals.observed_seconds = self.overall.totals.observed_seconds;
+            b.totals.coverage = self.overall.totals.coverage;
+            for (day, bucket) in &mut b.days {
+                let t = &self.overall.days[day].totals;
+                bucket.totals.observed_seconds = t.observed_seconds;
+                bucket.totals.coverage = t.coverage;
+            }
         }
+        Ok(())
     }
 }
 
@@ -239,7 +281,7 @@ impl Store {
             end: range.end + i64::from(current),
         };
         self.transfers(transfer_range, |alias, group, day, count| {
-            if !selected(alias, group) {
+            if !selected(alias, group) || q.model.is_some() {
                 return;
             }
             let server = summary.servers.entry(alias.into()).or_default();
@@ -253,8 +295,14 @@ impl Store {
                 }
             }
         })?;
-        summary.coverage(range);
-        if q.view == View::Me || q.model.is_some() {
+        if q.view == View::Me || q.user.is_some() {
+            summary.models.retain(|_, b| b.totals.card_seconds > 0);
+            for b in summary.servers.values_mut() {
+                b.devices.retain(|_, d| d.totals.card_seconds > 0);
+            }
+        }
+        summary.coverage(range)?;
+        if q.view == View::Me || q.user.is_some() {
             summary.servers.retain(|_, b| !b.devices.is_empty());
         }
         Ok(summary)
@@ -279,6 +327,12 @@ impl Store {
             servers.sort_by_key(|r| std::cmp::Reverse(r.totals.bytes()));
         }
         let mut users = rows(current.users);
+        for (i, row) in users.iter_mut().enumerate() {
+            row.rank = Some(i + 1);
+        }
+        if let Some(login) = &q.user {
+            users.retain(|row| &row.name == login);
+        }
         let previous = windows
             .previous
             .map(|range| self.summarize(q, range, false))

@@ -227,3 +227,97 @@ fn unnamed_process_does_not_establish_exclusivity() {
     assert_eq!(me.totals.exclusive_seconds, 0);
     assert_eq!(me.totals.coverage, 0.);
 }
+
+#[test]
+fn daily_coverage_counts_only_hosts_with_the_selected_model() {
+    let store = Store::memory().unwrap();
+    let at = day_start("2026-12-23").unwrap();
+    for (alias, model) in [("train", "H100"), ("other", "A100")] {
+        store
+            .record(&host(alias, model, 1, &["lee"]), "Lab", at - 10, at + 10)
+            .unwrap();
+        store.traffic(alias, "Lab", at, 30, 10, 0).unwrap();
+    }
+    let q = Query {
+        model: Some("H100".into()),
+        period: Period::All,
+        ..Default::default()
+    };
+    let r = store.report(&q, at + 20, &[]).unwrap();
+    assert_eq!(r.totals.coverage, 2. / 3.);
+    assert_eq!(r.days["2026-12-22"].coverage, 1.);
+    assert_eq!(r.days["2026-12-23"].coverage, 0.5);
+    assert_eq!(r.servers[0].days["2026-12-23"].coverage, 0.5);
+    assert_eq!(r.days["2026-12-23"].active_days, 1);
+    assert_eq!(r.models[0].days["2026-12-22"].active_days, 1);
+}
+
+#[test]
+fn filtering_a_login_preserves_both_leaderboard_positions() {
+    let store = Store::memory().unwrap();
+    let at = day_start("2026-12-23").unwrap();
+    let yesterday = day_start("2026-12-22").unwrap();
+    for (login, count) in [("ada", 3), ("lee", 2), ("sam", 1)] {
+        store
+            .record(
+                &host(login, "A100", count, &[login]),
+                "Lab",
+                yesterday,
+                yesterday + 10,
+            )
+            .unwrap();
+        store
+            .record(
+                &host(login, "A100", 4 - count, &[login]),
+                "Lab",
+                at,
+                at + 10,
+            )
+            .unwrap();
+    }
+    let q = Query {
+        view: View::Leaderboard,
+        user: Some("ada".into()),
+        period: Period::Today,
+        ..Default::default()
+    };
+    let r = store.report(&q, at + 20, &[]).unwrap();
+    assert_eq!(r.users.len(), 1);
+    let row = serde_json::to_value(&r.users[0]).unwrap();
+    assert_eq!(row["rank"], 3);
+    assert_eq!(row["previous_rank"], 1);
+    assert_eq!(r.totals.card_seconds, 10);
+}
+
+#[test]
+fn one_incomplete_card_does_not_hide_another_models_observations() {
+    let store = Store::memory().unwrap();
+    let mut sample = host("train", "A100", 2, &["lee"]);
+    sample.gpus[1].model = "T4".into();
+    sample.gpus[1].processes_complete = false;
+    store.record(&sample, "Lab", 10, 20).unwrap();
+    let q = Query {
+        period: Period::All,
+        ..Default::default()
+    };
+    let r = store.report(&q, 20, &[]).unwrap();
+    assert_eq!(r.totals.coverage, 0.);
+    assert_eq!(
+        r.models
+            .iter()
+            .find(|m| m.name == "A100")
+            .unwrap()
+            .totals
+            .coverage,
+        1.
+    );
+    assert_eq!(
+        r.models
+            .iter()
+            .find(|m| m.name == "T4")
+            .unwrap()
+            .totals
+            .coverage,
+        0.
+    );
+}

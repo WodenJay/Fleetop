@@ -402,7 +402,7 @@ function Test-Interaction($process) {
             Capture fleet
             Click 80 257
             Capture leaderboard
-            Click 333 255
+            Click 333 290
             Capture stats-person
             if ((Changes leaderboard stats-person 225 175 810 480) -lt 500) { throw 'Missing personal statistics' }
             Click 80 298

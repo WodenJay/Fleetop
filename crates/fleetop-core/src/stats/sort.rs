@@ -22,6 +22,10 @@ pub enum Column {
 }
 
 impl Column {
+    pub fn default_ascending(self) -> bool {
+        self == Self::Name
+    }
+
     pub fn compare(self, view: View, a: &Row, b: &Row) -> Ordering {
         if self == Self::Name {
             return a.name.cmp(&b.name);

@@ -148,6 +148,17 @@ pub fn day_start(iso: &str) -> Result<i64, String> {
     midnight(&TimeZone::system(), parse(iso)?).map_err(|e| e.to_string())
 }
 
+pub(super) fn day_seconds(iso: &str, range: Range) -> Result<u64, String> {
+    let day = parse(iso)?;
+    let zone = TimeZone::system();
+    let start = midnight(&zone, day).map_err(|e| e.to_string())?;
+    let end = day
+        .tomorrow()
+        .and_then(|next| midnight(&zone, next))
+        .map_err(|e| e.to_string())?;
+    Ok((end.min(range.end) - start.max(range.start)).max(0) as u64)
+}
+
 pub fn date(seconds: i64) -> String {
     Timestamp::from_second(seconds)
         .map(|ts| TimeZone::system().to_datetime(ts).date().to_string())

@@ -87,7 +87,8 @@ pub(super) fn header(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div 
         n => format!("{n} filters"),
     };
     let monitoring = q.view == View::Monitoring;
-    let choose_user = matches!(q.view, View::Leaderboard | View::Me);
+    let personal = q.view == View::Me;
+    let choose_user = personal || q.view == View::Leaderboard;
     let fleet = q.view == View::Fleet;
     let filters = Button::new("stats-filter")
         .small()
@@ -129,11 +130,13 @@ pub(super) fn header(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div 
                     let target = view.clone();
                     let value = value.cloned();
                     menu = menu.item(
-                        PopupMenuItem::new(
-                            value
-                                .clone()
-                                .unwrap_or_else(|| format!("All {}s", title.to_lowercase())),
-                        )
+                        PopupMenuItem::new(value.clone().unwrap_or_else(|| {
+                            if title == "User" && personal {
+                                "My activity".into()
+                            } else {
+                                format!("All {}s", title.to_lowercase())
+                            }
+                        }))
                         .on_click(move |_, _, cx| {
                             let _ = target.update(cx, |app, cx| {
                                 let q = &mut app.stats.query;
@@ -266,24 +269,16 @@ fn period(s: &Statistics, narrow: bool, cx: &Context<Fleetop>) -> Div {
                                     let [from, to] = inputs
                                         .each_ref()
                                         .map(|i| i.read(cx).value().trim().to_string());
-                                    if stats::day_start(&from).is_err()
-                                        || stats::day_start(&to).is_err()
-                                        || from > to
-                                        || from
-                                            > stats::date(
-                                                time::OffsetDateTime::now_utc().unix_timestamp(),
-                                            )
-                                    {
-                                        window.push_notification(
-                                        Notification::error(
-                                            "Choose a valid date range starting today or earlier.",
-                                        ),
-                                        cx,
-                                    );
+                                    let dates = Query {
+                                        period: Period::Custom { from, to },
+                                        ..Default::default()
+                                    };
+                                    if let Err(message) = dates.validate_period() {
+                                        window.push_notification(Notification::error(message), cx);
                                         return false;
                                     }
                                     let _ = target.update(cx, |app, cx| {
-                                        app.stats.period(Period::Custom { from, to }, 0);
+                                        app.stats.period(dates.period, 0);
                                         app.load_stats(cx);
                                     });
                                     true

@@ -99,7 +99,7 @@ impl Calendar<'_> {
             None => format!("{iso} · No observations"),
             Some(_) => format!(
                 "{iso} · {label} {}",
-                if self.fleet { "free" } else { "of GPU time" }
+                if self.fleet { "free" } else { "of card time" }
             ),
         };
         div()
@@ -167,7 +167,7 @@ impl Calendar<'_> {
             format!("{year} activity")
         };
         let detail = if self.fleet {
-            "Free GPUs".into()
+            "Free cards".into()
         } else {
             format!(
                 "{} active day{}",
@@ -249,7 +249,7 @@ impl Calendar<'_> {
             "No observations".into()
         } else {
             format!(
-                "{} GPU·h · {} h of use",
+                "{} card·h · {} h of use",
                 hours(sum.card_seconds),
                 hours(sum.seconds)
             )
@@ -282,9 +282,9 @@ impl Calendar<'_> {
             )
             .child(cells)
             .child(if self.fleet {
-                "Free GPUs · Select a day for details"
+                "Free cards · Select a day for details"
             } else {
-                "Daily GPU-hours · Select a day for details"
+                "Daily card-hours · Select a day for details"
             })
     }
 
@@ -315,10 +315,10 @@ impl Calendar<'_> {
             let sub = if self.fleet {
                 t.occupancy().map_or_else(
                     || "Free share unavailable".into(),
-                    |v| format!("{:.1}% free · {} GPUs at peak", (1. - v) * 100., t.peak),
+                    |v| format!("{:.1}% free · {} cards at peak", (1. - v) * 100., t.peak),
                 )
             } else {
-                format!("{} h of use · {} GPUs at peak", hours(t.seconds), t.peak)
+                format!("{} h of use · {} cards at peak", hours(t.seconds), t.peak)
             };
             detail = detail
                 .child(
@@ -330,7 +330,7 @@ impl Calendar<'_> {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(hours(t.card_seconds)),
                         )
-                        .child(div().text_color(rgb(p.secondary)).child("GPU·h")),
+                        .child(div().text_color(rgb(p.secondary)).child("card·h")),
                 )
                 .child(
                     div()

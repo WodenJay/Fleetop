@@ -35,7 +35,16 @@ pub(crate) fn now() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
+impl Query {
+    pub fn validate_period(&self) -> Result<(), String> {
+        let now = now();
+        period::windows(&self.period, self.offset, now, now).map(|_| ())
+    }
+}
+
 pub fn query(q: &Query) -> io::Result<Report> {
+    q.validate_period()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let aliases = crate::inventory::discover();
     let store = open()?;
     store.db.execute_batch("BEGIN").map_err(io::Error::other)?;

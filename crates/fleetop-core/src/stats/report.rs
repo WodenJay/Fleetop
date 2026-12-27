@@ -72,6 +72,7 @@ pub struct Row {
     pub devices: Vec<Row>,
     pub removed: bool,
     pub me: bool,
+    pub rank: Option<usize>,
     pub previous_rank: Option<usize>,
 }
 
