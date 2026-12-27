@@ -149,13 +149,12 @@ pub fn day_start(iso: &str) -> Result<i64, String> {
 }
 
 pub(super) fn day_seconds(iso: &str, range: Range) -> Result<u64, String> {
-    let day = parse(iso)?;
-    let zone = TimeZone::system();
-    let start = midnight(&zone, day).map_err(|e| e.to_string())?;
-    let end = day
-        .tomorrow()
-        .and_then(|next| midnight(&zone, next))
-        .map_err(|e| e.to_string())?;
+    day_seconds_in(&TimeZone::system(), parse(iso)?, range).map_err(|e| e.to_string())
+}
+
+fn day_seconds_in(zone: &TimeZone, day: Date, range: Range) -> Result<u64, jiff::Error> {
+    let start = midnight(zone, day)?;
+    let end = midnight(zone, day.tomorrow()?)?;
     Ok((end.min(range.end) - start.max(range.start)).max(0) as u64)
 }
 
@@ -169,7 +168,11 @@ pub fn hour(seconds: i64) -> (u8, u8, i64) {
     let Ok(ts) = Timestamp::from_second(seconds) else {
         return (0, 0, i64::MAX);
     };
-    let zone = TimeZone::system();
+    hour_in(&TimeZone::system(), ts)
+}
+
+fn hour_in(zone: &TimeZone, ts: Timestamp) -> (u8, u8, i64) {
+    let seconds = ts.as_second();
     let local = zone.to_datetime(ts);
     let mut next = seconds + 3600 - i64::from(local.minute()) * 60 - i64::from(local.second());
     // A clock change can split an hour, even in zones with half-hour shifts.
@@ -196,6 +199,28 @@ mod tests {
         let monday = start("2026-03-02");
         assert_eq!(hour(monday - 1), (6, 23, monday));
         assert_eq!(hour(monday + 25), (0, 0, monday + 3600));
+    }
+
+    #[test]
+    fn lord_howe_repeats_only_the_last_half_of_hour_one() {
+        let zone = TimeZone::get("Australia/Lord_Howe").unwrap();
+        let shift: Timestamp = "2024-04-06T15:00:00Z".parse().unwrap();
+        let at = shift.as_second();
+        assert_eq!(hour_in(&zone, shift - 1.second()), (6, 1, at));
+        assert_eq!(hour_in(&zone, shift), (6, 1, at + 1800));
+    }
+
+    #[test]
+    fn new_york_days_span_23_or_25_hours_at_dst_changes() {
+        let zone = TimeZone::get("America/New_York").unwrap();
+        let range = Range {
+            start: 0,
+            end: i64::MAX,
+        };
+        for (iso, hours) in [("2024-03-10", 23), ("2024-11-03", 25)] {
+            let seconds = day_seconds_in(&zone, parse(iso).unwrap(), range).unwrap();
+            assert_eq!(seconds, hours * 3600);
+        }
     }
 
     #[test]

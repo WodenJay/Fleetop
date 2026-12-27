@@ -53,6 +53,22 @@ fn alert_help_and_invalid_targets_do_not_start_monitoring() {
     assert_eq!(fleet.sessions("secret"), 0);
 }
 
+fn live_sample(
+    fleet: &Fleet,
+    feed: &mut fleetop_core::daemon::DashboardFeed<'_>,
+    mib: u64,
+) -> fleetop_core::daemon::Dashboard {
+    fleet.sample("train", mib);
+    let start = std::time::Instant::now();
+    loop {
+        let frame = feed.next_frame().unwrap();
+        if frame.hosts[0].ram.total_mib == Some(mib) {
+            return frame;
+        }
+        assert!(start.elapsed().as_secs() < 5, "missing train sample {mib}");
+    }
+}
+
 #[test]
 fn gpu_monitoring_pauses_alerts_and_requires_two_new_live_samples() {
     use fleetop_core::daemon::Monitoring;
@@ -61,17 +77,7 @@ fn gpu_monitoring_pauses_alerts_and_requires_two_new_live_samples() {
     fleet.json(&["alert", "add", "train"], 0);
     let mut client = fleet.client();
     let mut feed = client.dashboard();
-    let mut sample = |mib| {
-        fleet.sample("train", mib);
-        let start = std::time::Instant::now();
-        loop {
-            let frame = feed.next_frame().unwrap();
-            if frame.hosts[0].ram.total_mib == Some(mib) {
-                return frame;
-            }
-            assert!(start.elapsed().as_secs() < 5);
-        }
-    };
+    let mut sample = |mib| live_sample(&fleet, &mut feed, mib);
     assert!(sample(1000).alerts[0].armed("train"));
     fleet.set_monitoring(Monitoring::CpuOnly);
     let paused = sample(1001);
@@ -290,21 +296,18 @@ fn desktop_registration_can_be_listed_and_canceled_by_id() {
 fn simple_reminder_and_vendor_conditions_confirm_independently() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
+    fleet.json(&["daemon", "start"], 0);
+    fleet.wait_for("train.stream-paused");
     let amd = fleet.json(&["alert", "add", "train", "--vendor", "amd"], 0);
     let mut desktop = fleet.client();
     desktop.set_alert("train", true).unwrap();
+    // A sample collected before the wake acknowledgement is cached, not live evidence.
+    assert!(desktop.sync_stats().unwrap().is_empty());
     let mut feed = desktop.dashboard();
     assert_eq!(feed.next_frame().unwrap().alerts.len(), 2);
-    fleet.sample("train", 1024);
-    assert!(
-        feed.next_frame()
-            .unwrap()
-            .alerts
-            .iter()
-            .all(|a| a.triggered.is_none())
-    );
-    fleet.sample("train", 2048);
-    let alerts = feed.next_frame().unwrap().alerts;
+    let first = live_sample(&fleet, &mut feed, 1024);
+    assert!(first.alerts.iter().all(|a| a.triggered.is_none()));
+    let alerts = live_sample(&fleet, &mut feed, 2048).alerts;
     assert_eq!(alerts[0].id, amd["data"]["id"]);
     assert!(alerts[0].triggered.is_none());
     assert!(alerts[1].triggered.is_some());
