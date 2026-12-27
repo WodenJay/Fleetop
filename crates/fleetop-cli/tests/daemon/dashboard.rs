@@ -90,45 +90,26 @@ fn layout_writes_preserve_alerts_but_hiding_cancels_them_even_offline() {
 }
 
 #[test]
-fn usage_does_not_start_monitoring_or_wake_paused_streams() {
+fn stats_syncs_a_paused_stream_but_reset_does_not_wake_it() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
-    let usage = || fleet.json(&["usage"], 0)["data"]["bytes"].as_u64().unwrap();
-    assert_eq!(usage(), 0);
-    fleet.json(&["usage", "--yes"], 2);
-    let text = fleet.cli(&["usage"]).output().unwrap();
-    assert_eq!(text.stdout, b"0 KB\n");
-    assert_eq!(
-        fleet.json(&["daemon", "status"], 0)["data"]["running"],
-        false
-    );
-
     fleet.sample("train", 1024);
     fleet.json(&["status"], 0);
     fleet.wait_for("train.stream-paused");
     fleet.sample("train", 2048);
     fleet.wait_deferred("train-2048");
-    let bytes = usage();
-    assert!(bytes > 0);
-    assert_eq!(usage(), bytes);
-    fleet.json(&["usage", "--reset"], 2);
-    assert_eq!(usage(), bytes);
-    let reset = fleet.json(&["usage", "--reset", "--yes"], 0);
-    assert_eq!(reset["data"]["bytes"], 0);
-    assert_eq!(usage(), 0);
-    assert!(!fleet.0.path().join("train-2048.sent").exists());
+    let report = fleet.json(&["stats", "monitoring", "--period", "all"], 0);
+    fleet.wait_for("train-2048.sent");
+    let totals = &report["data"]["totals"];
+    for key in ["upload", "download"] {
+        assert!(totals[key].as_u64().unwrap() > 0);
+    }
+    fleet.wait_for("train.stream-paused");
+    fleet.sample("train", 4096);
+    fleet.wait_deferred("train-4096");
+    fleet.json(&["stats", "--reset", "--yes"], 0);
+    assert!(!fleet.0.path().join("train-4096.sent").exists());
     assert_eq!(fleet.sessions("train"), 1);
-
-    let mut client = fleet.client();
-    client.status(&[]).unwrap();
-    client.shutdown().unwrap();
-    assert!(usage() > 0);
-    fleet.json(&["usage", "--reset", "--yes"], 0);
-    assert_eq!(usage(), 0);
-    assert_eq!(
-        fleet.json(&["daemon", "status"], 0)["data"]["running"],
-        false
-    );
 }
 
 #[test]
@@ -139,40 +120,46 @@ fn monitoring_traffic_survives_restart_until_reset() {
         fleet.json(&["daemon", "start"], 0);
         fleet.client()
     };
-    let usage = |feed: &mut fleetop_core::daemon::DashboardFeed<'_>| {
-        feed.next_frame().unwrap().network_usage.unwrap().bytes
-    };
+    let report = || fleet.json(&["stats", "monitoring", "--period", "all"], 0)["data"].clone();
     let mut client = start();
     fleet.sample("train", 1024);
     fleet.sample("twin", 2048);
     client.status(&[]).unwrap();
-    assert!(usage(&mut client.dashboard()) > 0);
-    let reset = fleet.cli(&["usage", "--reset", "--yes"]).output().unwrap();
+    assert!(report()["lifetime_bytes"].as_u64().unwrap() > 0);
+    let reset = fleet.cli(&["stats", "--reset", "--yes"]).output().unwrap();
     assert!(reset.status.success());
-    assert_eq!(reset.stdout, b"0 KB\n");
-    assert_eq!(usage(&mut client.dashboard()), 0);
+    assert_eq!(report()["lifetime_bytes"], 0);
 
     // The SSH fixture appends one newline to each frame.
     let sample = "@fleetop:gpu\n@fleetop:system\nMemTotal: 4194304\n@fleetop:end";
     fleet.frame("train", sample);
     fleet.frame("twin", sample);
     let total = 2 * (sample.len() as u64 + 1);
-    let mut feed = client.dashboard();
     let start_wait = std::time::Instant::now();
-    while usage(&mut feed) != total {
+    while report()["totals"]["download"] != total {
         assert!(start_wait.elapsed().as_secs() < 5, "wrong traffic total");
     }
     client.shutdown().unwrap();
-
-    assert_eq!(fleet.json(&["usage"], 0)["data"]["bytes"], total);
+    assert_eq!(report()["lifetime_bytes"], total);
+    let train = fleet.json(
+        &[
+            "stats",
+            "monitoring",
+            "--period",
+            "all",
+            "--server",
+            "train",
+        ],
+        0,
+    );
+    assert_eq!(train["data"]["totals"]["download"], total / 2);
     // Restart without new connections so even a single lost byte is visible.
     std::fs::write(fleet.0.path().join(".ssh/config"), "").unwrap();
-    let mut client = start();
-    assert_eq!(usage(&mut client.dashboard()), total);
-    client.reset_network_usage().unwrap();
-    assert_eq!(usage(&mut client.dashboard()), 0);
+    let client = start();
+    assert_eq!(report()["lifetime_bytes"], total);
+    fleet.json(&["stats", "--reset", "--yes"], 0);
     client.shutdown().unwrap();
-    assert_eq!(usage(&mut start().dashboard()), 0);
+    assert_eq!(report()["lifetime_bytes"], 0);
 }
 
 #[test]

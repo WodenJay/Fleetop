@@ -70,6 +70,11 @@ fn main() {
                     }
                     emit(frame);
                 }
+                let pending = root.join(format!("{alias}.history"));
+                if let Ok(archive) = fs::read_to_string(&pending) {
+                    fs::remove_file(pending).unwrap();
+                    println!("@fleetop:history {} 40000\n{archive}", &command[1..]);
+                }
                 println!("@fleetop:ready {}", &command[1..]);
                 io::stdout().flush().unwrap();
             } else {

@@ -7,8 +7,8 @@ mod output;
 mod query;
 mod reconnect;
 mod rules;
+mod stats;
 mod update;
-mod usage;
 
 use fleetop_core::daemon::{Client, incompatible};
 use output::Error;
@@ -22,7 +22,7 @@ Commands:
   gui        Open or activate the Fleetop desktop
   update     Check, install or configure CLI and shared daemon updates
   daemon     Start, restart or check background monitoring
-  usage      Show total monitoring traffic since the last reset
+  stats      Explore personal, fleet, leaderboard and monitoring statistics
   tui        Open the interactive live dashboard
   status     Show live server and accelerator usage
   inspect    Show one server's system, accelerators, jobs and recent trends
@@ -202,7 +202,7 @@ fn main() -> ExitCode {
         "note" => return organize::note::run(options, args, errors),
         "hide" | "unhide" => return organize::visibility::run(command, options, args, errors),
         "rename" | "pin" | "unpin" => return organize::run(command, options, args, errors),
-        "usage" => return usage::run(options, args, errors),
+        "stats" => return stats::run(options, args, errors),
         "" | "help" | "gui" => (),
         _ => errors.push(Error::input(format!("Unknown command: {command}"))),
     }

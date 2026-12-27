@@ -39,6 +39,8 @@ fn help_and_invalid_requests_never_start_monitoring() {
     let fleet = Fleet::new();
     for command in [
         &["status"][..],
+        &["stats"],
+        &["stats", "monitoring"],
         &["hide"],
         &["unhide"],
         &["reconnect"],

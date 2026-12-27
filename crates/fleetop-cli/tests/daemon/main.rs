@@ -8,6 +8,7 @@ mod dashboard;
 mod leases;
 mod queries;
 mod startup;
+mod stats;
 
 use support::Fleet;
 
