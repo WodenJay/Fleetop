@@ -108,11 +108,16 @@ pub(super) struct Live {
 }
 
 impl Live {
-    pub fn start(sources: Sources, file: SettingsFile, document: Document) -> Arc<Self> {
+    pub fn start(
+        sources: Sources,
+        file: SettingsFile,
+        document: Document,
+        traffic: transport::Traffic,
+    ) -> Arc<Self> {
         let run_id = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
         let mut readings = Readings {
             updates: super::update::Updates::start(&document.preferences),
-            traffic: transport::Traffic::start(&document.settings.organization),
+            traffic,
             document,
             file,
             confirmations: alerts::Confirmations::default(),
@@ -514,8 +519,8 @@ impl Live {
             let (result, _) = futures_lite::future::zip(connect, async {
                 while let Ok(event) = recv.recv().await {
                     let sample = match event {
-                        monitor::Update::Ready(ticket) => {
-                            self.ready(&alias, ticket);
+                        monitor::Update::Ready(ticket, truncated) => {
+                            self.ready(&alias, ticket, truncated);
                             continue;
                         }
                         monitor::Update::History(mut history) => {

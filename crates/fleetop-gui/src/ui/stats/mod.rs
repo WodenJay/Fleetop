@@ -247,6 +247,13 @@ impl Fleetop {
             body = body.child(div().text_color(rgb(p.secondary)).child(msg.clone()));
         }
         if let Some(report) = s.report.as_deref().filter(|r| r.view == s.query.view) {
+            if narrow && report.totals.history_truncated {
+                body = body.child(
+                    div()
+                        .text_color(rgb(p.secondary))
+                        .child(controls::TRUNCATED),
+                );
+            }
             body = body.children(controls::context(self, report, cx));
             let page = if report.view == View::Leaderboard || s.tab == Tab::Explorer {
                 explorer::render(self, report, cx)

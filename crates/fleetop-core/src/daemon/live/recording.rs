@@ -52,7 +52,23 @@ impl Recording {
         batch.visit(|sample| self.observe(sample, &mut group));
         self.traffic.record(&group);
     }
-    pub fn ready(&mut self) {
+    pub fn ready(&mut self, truncated: Option<stats::Range>) {
+        if let Some(gap) = truncated {
+            // A short gap must not join observations across a dropped sample.
+            self.previous = None;
+            let mut end = gap.end;
+            for (since, policy) in self.policies.iter().rev() {
+                let start = gap.start.max(*since);
+                if start < end {
+                    self.traffic
+                        .truncated(&policy.group, stats::Range { start, end });
+                    end = start;
+                }
+                if end == gap.start {
+                    break;
+                }
+            }
+        }
         if let Some(latest) = self.deferred.take() {
             self.sample(&latest, false)
         }

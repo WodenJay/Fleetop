@@ -197,6 +197,39 @@ mod tests {
         assert!(!crate::monitor::failure(&error).transient);
     }
 
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "requires awk on PATH")]
+    fn full_archive_reports_the_dropped_interval_and_recovers_on_next_pause() {
+        use std::{io::Write, process::Stdio};
+        // Drive the real gate with a deterministic clock and interleaved controls.
+        let gate = include_str!("../monitor/collector/stream.sh");
+        let (_, body) = gate.split_once("function uptime(").unwrap();
+        let (_, body) = body.split_once("\n}").unwrap();
+        let program = format!(
+            "function uptime() {{ return clock_ms += 10000 }}\n{}",
+            body.trim_end().trim_end_matches('\'')
+        );
+        let mut child = crate::support::command("awk")
+            .arg(program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let frame = "@fleetop:gpu\n@fleetop:end\n";
+        let oversized = "x".repeat(2 * 1024 * 1024);
+        write!(child.stdin.take().unwrap(),
+            "\x01-\n{frame}@fleetop:gpu\n{oversized}\n@fleetop:end\n{frame}\x01+1\n\x01-\n{frame}{frame}\x01+2\n"
+        ).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let frames = String::from_utf8(output.stdout).unwrap();
+        let (first, second) = frames.split_once("@fleetop:ready 1").unwrap();
+        assert!(first.contains("@fleetop:points\n10000 "));
+        assert!(first.contains("@fleetop:truncated 10000 30000"));
+        assert!(second.contains("@fleetop:points\n50000 "));
+        assert!(!second.contains("@fleetop:truncated"));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn wake_mid_round_flushes_only_the_last_complete_sample_once() {

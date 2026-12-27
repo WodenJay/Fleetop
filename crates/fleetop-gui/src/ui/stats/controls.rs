@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const TRUNCATED: &str = "History truncated: the remote buffer filled.";
+
 pub(super) fn header(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div {
     let s = &app.stats;
     let p = palette(cx);
@@ -378,7 +380,13 @@ pub(super) fn sidebar(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div
                                         .bg(rgb(p.online)),
                                 ),
                         )
-                        .when(coverage < 99.95, |d| d.child("Incomplete history")),
+                        .when(r.totals.history_truncated || coverage < 99.95, |d| {
+                            d.child(if r.totals.history_truncated {
+                                TRUNCATED
+                            } else {
+                                "Incomplete history"
+                            })
+                        }),
                 )
             })
             .child(

@@ -40,6 +40,7 @@ pub struct Totals {
     pub peak: u32,
     pub observed_seconds: u64,
     pub coverage: f64,
+    pub history_truncated: bool,
     pub idle_seconds: u64,
     pub unknown_seconds: u64,
     pub upload: u64,
@@ -151,7 +152,7 @@ impl Report {
         for name in metrics {
             let _ = write!(csv, ",{name}_mean,{name}_peak,{name}_seconds");
         }
-        csv.push_str("\r\n");
+        csv.push_str(",history_truncated\r\n");
         let mut line = |kind: &str, name: &str, device: &str, day: &str, t: &Totals| {
             let _ = write!(
                 csv,
@@ -187,7 +188,7 @@ impl Report {
                     let _ = write!(csv, ",{},{},{}", m.mean, m.peak, m.seconds);
                 }
             }
-            csv.push_str("\r\n");
+            let _ = write!(csv, ",{}\r\n", t.history_truncated);
         };
         line("total", "", "", "", &self.totals);
         if let Some(t) = &self.previous {

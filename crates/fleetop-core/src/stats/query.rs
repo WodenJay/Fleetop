@@ -275,6 +275,35 @@ impl Store {
                 summary.run(q, alias, period, state, metrics);
             }
         })?;
+        let mut stmt = self.db.prepare(
+            "SELECT alias,team,max(start,?1),min(stop,?2) FROM truncations
+             WHERE stop > ?1 AND start < ?2",
+        )?;
+        let mut gaps = stmt.query([range.start, range.end])?;
+        while let Some(row) = gaps.next()? {
+            let alias = row.get_ref(0)?.as_str()?;
+            if !selected(alias, row.get_ref(1)?.as_str()?) {
+                continue;
+            }
+            // The entire query window may fall within a gap.
+            if let Some(model) = &q.model
+                && !summary.servers.contains_key(alias)
+                && !self.had_model(alias, row.get(2)?, model)?
+            {
+                continue;
+            }
+            let server = summary.servers.entry(alias.into()).or_default();
+            let mut day = date(row.get(2)?).parse::<jiff::civil::Date>()?;
+            let last = date(row.get::<_, i64>(3)? - 1).parse::<jiff::civil::Date>()?;
+            while day <= last {
+                let label = day.to_string();
+                summary
+                    .overall
+                    .update(&label, |t| t.history_truncated = true);
+                server.update(&label, |t| t.history_truncated = true);
+                day = day.tomorrow()?;
+            }
+        }
         // The live bucket can already contain transfers in this wall-clock second.
         let transfer_range = Range {
             start: range.start,
@@ -311,7 +340,7 @@ impl Store {
     pub(crate) fn report(&self, q: &Query, now: i64, aliases: &[String]) -> Result<Report> {
         let since: Option<i64> = self.db.query_row(
             "SELECT min(at_time) FROM (SELECT min(start) AS at_time FROM runs
-        UNION ALL SELECT min(first) FROM traffic)",
+        UNION ALL SELECT min(first) FROM traffic UNION ALL SELECT min(start) FROM truncations)",
             [],
             |r| r.get(0),
         )?;
@@ -376,9 +405,11 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let mut options = Options::default();
-        let mut stmt = self
-            .db
-            .prepare("SELECT alias,team FROM traffic UNION SELECT alias,team FROM runs")?;
+        let mut stmt = self.db.prepare(
+            "SELECT alias,team FROM traffic
+                      UNION SELECT alias,team FROM runs
+                      UNION SELECT alias,team FROM truncations",
+        )?;
         let mut choices = stmt.query([])?;
         while let Some(row) = choices.next()? {
             options.servers.push(row.get(0)?);

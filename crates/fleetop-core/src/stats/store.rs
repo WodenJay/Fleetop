@@ -216,6 +216,10 @@ impl Store {
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS by_time ON runs(stop);
              CREATE INDEX IF NOT EXISTS by_team ON runs(alias,team);
+             CREATE TABLE IF NOT EXISTS truncations(
+                alias TEXT, team TEXT, start INTEGER, stop INTEGER,
+                PRIMARY KEY(alias,start)
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS traffic(
                 alias TEXT, team TEXT, day TEXT, bucket INTEGER, first INTEGER, up INTEGER, down INTEGER, breaks INTEGER, events BLOB,
                 PRIMARY KEY(alias,team,day,bucket)
@@ -361,9 +365,37 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn had_model(&self, alias: &str, at: i64, model: &str) -> Result<bool> {
+        let prior: Option<String> = self
+            .db
+            .query_row(
+                "SELECT state FROM runs JOIN states ON state_id=states.id
+                 WHERE alias=? AND start<=? ORDER BY start DESC LIMIT 1",
+                params![alias, at],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(prior) = prior else { return Ok(false) };
+        Ok(serde_json::from_str::<State>(&prior)?
+            .cards
+            .iter()
+            .any(|c| c.model == model))
+    }
+
+    pub(crate) fn truncated(&self, alias: &str, group: &str, gap: Range) -> Result<()> {
+        self.db.execute(
+            "INSERT OR IGNORE INTO truncations
+             SELECT ?1,?2,max(?3,cutoff),?4 FROM metadata WHERE cutoff < ?4",
+            params![alias, group, gap.start, gap.end],
+        )?;
+        Ok(())
+    }
+
     pub(super) fn clear(&mut self, cutoff: i64) -> Result<()> {
         let tx = self.db.transaction()?;
-        tx.execute_batch("DELETE FROM runs; DELETE FROM states; DELETE FROM traffic;")?;
+        tx.execute_batch(
+            "DELETE FROM runs; DELETE FROM states; DELETE FROM traffic; DELETE FROM truncations;",
+        )?;
         tx.execute(
             "UPDATE metadata SET legacy=0,cutoff=max(cutoff,?)",
             [cutoff],

@@ -353,7 +353,8 @@ fn monitor(mut listener: local::Listener) -> io::Result<Connection> {
     let document = document::Document::open(fields)?;
     shortcut::configure(&document.preferences);
     let executor = async_executor::LocalExecutor::new();
-    let live = live::Live::start(sources, file, document);
+    let traffic = crate::transport::Traffic::start(&document.settings.organization);
+    let live = live::Live::start(sources, file, document, traffic);
     tray::register_monitor(&live);
     let (changes, pending) = async_channel::unbounded();
     let resident = live.clone();

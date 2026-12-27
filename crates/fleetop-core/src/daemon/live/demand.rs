@@ -150,10 +150,15 @@ impl Live {
             .collect()
     }
 
-    pub(super) fn ready(&self, alias: &str, ticket: OffsetDateTime) {
+    pub(super) fn ready(
+        &self,
+        alias: &str,
+        ticket: OffsetDateTime,
+        truncated: Option<crate::stats::Range>,
+    ) {
         let mut r = self.readings.lock().unwrap();
         if r.streams.get_mut(alias).is_some_and(|stream| {
-            stream.recording.ready();
+            stream.recording.ready(truncated);
             stream.ready(ticket)
         }) {
             // Acknowledge sync waiters without publishing a second dashboard
@@ -176,6 +181,38 @@ impl Drop for Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_acknowledgement_completes_sync_without_publishing_a_dashboard_frame() {
+        let home = crate::support::Home::new();
+        let (file, fields) =
+            crate::settings::SettingsFile::open(&home.path().join("layout.json")).unwrap();
+        let live = Live::start(
+            Default::default(),
+            file,
+            Document::open(fields).unwrap(),
+            Default::default(),
+        );
+        let _viewer = live.viewing();
+        let demand = live.readings.lock().unwrap().open_stream("train");
+        let ticket = demand.try_recv().unwrap().unwrap();
+        let (revision, _) = live.dashboard(None);
+        std::thread::scope(|scope| {
+            // Hold the lock until the waiter is registered so the wake cannot race ahead.
+            let mut readings = live.readings.lock().unwrap();
+            scope.spawn(|| live.ready("train", ticket, None));
+            while readings.waking("train") {
+                let (next, timeout) = live
+                    .changed
+                    .wait_timeout(readings, std::time::Duration::from_secs(5))
+                    .unwrap();
+                assert!(!timeout.timed_out(), "sync waiter was not notified");
+                readings = next;
+            }
+        });
+        assert!(live.sync_stats().is_empty());
+        assert_eq!(live.dashboard(None).0, revision);
+    }
 
     #[test]
     fn only_the_current_wake_can_release_live_evidence() {

@@ -74,6 +74,7 @@ Write-Output $root
 New-Item -ItemType Directory -Path "$root\.ssh", "$root\Fleetop", "$root\screenshots" | Out-Null
 if ($Scenario -eq 'monitoring') {
     [IO.File]::WriteAllBytes("$root\Fleetop\usage.bytes", [BitConverter]::GetBytes([long]128000000))
+    '@fleetop:truncated 10000 30000' | Set-Content "$root\lab-01.history" -Encoding ASCII -NoNewline
 }
 function Get-FixtureGui {
     $gui = [Diagnostics.Process]::GetProcessById([int](Get-Content "$root\gui.pid"))
@@ -409,22 +410,27 @@ function Test-Interaction($process) {
             Capture traffic
             Click 86 743
             Capture storage
-            Click 430 254
-            Capture reset-confirmation
-            if ((Changes storage reset-confirmation 320 80 460 160) -lt 300) { throw 'Missing statistics reset confirmation' }
+            # The storage path can wrap to a second line in a worktree.
+            foreach ($clearY in 254,267) {
+                Click 430 $clearY
+                Capture reset-confirmation
+                if ((Changes storage reset-confirmation 320 80 460 160) -ge 300) { break }
+                if ($clearY -eq 267) { throw 'Missing statistics reset confirmation' }
+            }
             Click 640 198
             Wait-Frames $window 300
-            function Read-Usage {
-                $cli.Arguments = 'stats monitoring --json'
+            function Read-Usage($truncated) {
+                $cli.Arguments = 'stats monitoring --period all --json'
                 $query = [Diagnostics.Process]::Start($cli)
                 try {
                     $reply = $query.StandardOutput.ReadToEnd() | ConvertFrom-Json
                     if (!$query.WaitForExit(5000) -or $query.ExitCode) { throw 'Failed: stats monitoring' }
+                    if ($reply.data.totals.history_truncated -ne $truncated) { throw 'Unexpected history truncation status' }
                     $reply.data.lifetime_bytes
                 } finally { $query.Dispose() }
             }
-            if ((Read-Usage) -lt 128000000) { throw 'Cancel cleared network usage' }
-            Click 430 254
+            if ((Read-Usage $true) -lt 128000000) { throw 'Cancel cleared network usage' }
+            Click 430 $clearY
             Wait-Frames $window 300
             Click 720 198
             Capture statistics-reset
@@ -432,7 +438,7 @@ function Test-Interaction($process) {
             Click 968 24
             Capture general
             # Monitoring continues, so another sample may already be saved.
-            if ((Read-Usage) -ge 128000000) { throw 'Network usage did not reset' }
+            if ((Read-Usage $false) -ge 128000000) { throw 'Network usage did not reset' }
             if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'Usage reset restarted monitoring' }
             Click 1058 516
             Capture gpu-settings

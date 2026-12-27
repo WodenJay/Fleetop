@@ -70,6 +70,13 @@ impl Traffic {
             .and_then(|db| db.lock().unwrap().batch().ok())
             .unwrap_or_default()
     }
+    pub fn truncated(&self, group: &str, gap: stats::Range) {
+        if let Some(db) = &self.db
+            && let Err(e) = db.lock().unwrap().truncated(&self.alias, group, gap)
+        {
+            eprintln!("Cannot save history gap: {e}");
+        }
+    }
     pub fn record(&self, batch: &stats::Batch) {
         if let Some(db) = &self.db
             && let Err(e) = db.lock().unwrap().write(batch)

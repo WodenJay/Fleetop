@@ -198,7 +198,9 @@ pub(super) fn show(
     line(format!(
         "Coverage: {}{}",
         percent(report.totals.coverage),
-        if report.totals.coverage < 1. {
+        if report.totals.history_truncated {
+            "  History truncated — remote buffer filled. Gaps are excluded."
+        } else if report.totals.coverage < 1. {
             "  Incomplete — gaps are excluded."
         } else {
             ""

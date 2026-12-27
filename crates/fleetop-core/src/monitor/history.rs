@@ -61,6 +61,8 @@ pub(super) struct Archive<'a> {
     digests: Vec<(u32, [u8; 32])>,
     batch: Option<Box<History>>,
     points: bool,
+    uptime: i64,
+    pub truncated: Option<crate::stats::Range>,
 }
 
 impl<'a> Archive<'a> {
@@ -74,6 +76,8 @@ impl<'a> Archive<'a> {
             digests: Vec::new(),
             batch: None,
             points: false,
+            uptime,
+            truncated: None,
         })
     }
     pub fn read(&mut self, line: String) -> Option<Box<History>> {
@@ -84,6 +88,24 @@ impl<'a> Archive<'a> {
                 return self.batch.take();
             }
             "@fleetop:points" => self.points = true,
+            _ if let Some(interval) = line.strip_prefix("@fleetop:truncated ") => {
+                let (start, end) = interval.split_once(' ')?;
+                let at = |s: &str| {
+                    let ms = s
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|n| (0..=self.uptime).contains(n))?;
+                    Some(
+                        self.anchor
+                            .checked_add(Duration::milliseconds(ms))?
+                            .unix_timestamp(),
+                    )
+                };
+                let (start, end) = (at(start)?, at(end)?);
+                if start < end {
+                    self.truncated = Some(crate::stats::Range { start, end });
+                }
+            }
             _ if self.points => {
                 if let Some(batch) = &mut self.batch
                     && batch.points.len() < 360

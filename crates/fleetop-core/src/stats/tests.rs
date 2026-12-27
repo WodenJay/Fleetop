@@ -136,6 +136,73 @@ fn reset_excludes_pending_samples_and_unknown_legacy_bytes_from_daily_exports() 
 }
 
 #[test]
+fn a_model_filter_preserves_a_fully_truncated_day() {
+    let store = Store::memory().unwrap();
+    let day = day_start("2026-12-23").unwrap();
+    store
+        .record(&host("train", "A100", 1, &["lee"]), "Lab", day - 10, day)
+        .unwrap();
+    store
+        .truncated(
+            "train",
+            "Lab",
+            Range {
+                start: day,
+                end: day + 3600,
+            },
+        )
+        .unwrap();
+    let report = |model: &str| {
+        store
+            .report(
+                &Query {
+                    period: Period::Today,
+                    model: Some(model.into()),
+                    ..Default::default()
+                },
+                day + 3600,
+                &[],
+            )
+            .unwrap()
+    };
+    assert!(report("A100").totals.history_truncated);
+    assert!(!report("H100").totals.history_truncated);
+}
+
+#[test]
+fn truncation_follows_the_affected_days_and_scope_without_counting_idle_time() {
+    let mut store = Store::memory().unwrap();
+    let midnight = day_start("2026-12-23").unwrap();
+    let gap = Range {
+        start: midnight - 10,
+        end: midnight + 20,
+    };
+    store.truncated("train", "Lab", gap).unwrap();
+    let report = |q: Query| store.report(&q, midnight + 60, &[]).unwrap();
+    let mut query = Query {
+        view: View::Fleet,
+        period: Period::All,
+        ..Default::default()
+    };
+    let fleet = report(query.clone());
+    assert_eq!(fleet.range.start, gap.start);
+    assert!(fleet.days["2026-12-22"].history_truncated);
+    assert!(fleet.days["2026-12-23"].history_truncated);
+    assert_eq!(fleet.totals.idle_seconds, 0);
+    assert!(fleet.csv().lines().nth(1).unwrap().ends_with(",true"));
+    query.group = Some("Other".into());
+    assert!(!report(query.clone()).totals.history_truncated);
+    query.group = None;
+    query.server = Some("eval".into());
+    assert!(!report(query).totals.history_truncated);
+    store.clear(midnight).unwrap();
+    store.truncated("train", "Lab", gap).unwrap();
+    let today = store.report(&Query::default(), midnight + 60, &[]).unwrap();
+    assert!(!today.days.contains_key("2026-12-22"));
+    assert!(today.days["2026-12-23"].history_truncated);
+}
+
+#[test]
 fn one_day_of_paused_observations_preserves_peaks_and_gaps() {
     let store = Store::memory().unwrap();
     let start = day_start("2026-12-23").unwrap();

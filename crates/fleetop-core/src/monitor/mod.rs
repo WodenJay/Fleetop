@@ -88,7 +88,7 @@ impl Control<'_> {
 
 pub(crate) enum Update {
     History(Box<history::History>),
-    Ready(time::OffsetDateTime),
+    Ready(time::OffsetDateTime, Option<crate::stats::Range>),
     Sample(Box<Reading>),
 }
 
@@ -158,7 +158,7 @@ pub async fn stream(
                 sample.apply(&mut host);
                 updates.send(host).await.is_ok()
             }
-            Update::Ready(_) | Update::History(_) => true,
+            Update::Ready(..) | Update::History(_) => true,
         },
         None,
         Duration::from_secs(15),
@@ -234,12 +234,13 @@ async fn read_frames(
             .strip_prefix("@fleetop:ready ")
             .and_then(|id| time::OffsetDateTime::from_unix_timestamp_nanos(id.parse().ok()?).ok())
         {
+            let truncated = archive.as_ref().and_then(|a| a.truncated);
             if let Some(batch) = archive.take().and_then(history::Archive::finish)
                 && !emit(Update::History(batch)).await
             {
                 break;
             }
-            Update::Ready(id)
+            Update::Ready(id, truncated)
         } else if let Some(history) = &mut archive {
             if let Some(batch) = history.read(line) {
                 Update::History(batch)
@@ -413,7 +414,7 @@ digest 1 1234567890123456789012345678901234567890123456789012345678901234
             async |event| {
                 match event {
                     Update::History(mut batch) => batch.visit(|s| samples.push(s.clone())),
-                    Update::Ready(_) => {}
+                    Update::Ready(_, truncated) => assert!(truncated.is_none()),
                     Update::Sample(_) => panic!("history leaked into live stream"),
                 }
                 true

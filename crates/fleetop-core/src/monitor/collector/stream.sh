@@ -29,6 +29,7 @@ function uptime(    line) {
 # Replace process IDs with per-template ordinals and keep only argv digests.
 function archive(    i,s,f,n,section,key,state,point,vendor,jobs,id,devices,cpu,dt,di,total,idle,k,idx,stat,job,values,sensor) {
     if (full) return
+    if (!count) gap_start = at
     cpu = "-"
     for (i = 1; i <= size; i++) {
         s = row[latest,i]
@@ -98,19 +99,22 @@ function archive(    i,s,f,n,section,key,state,point,vendor,jobs,id,devices,cpu,
     }
     stored += length(point)
     if (stored > 2097152) { full=1; return }
+    # The next sample must survive to close this observation interval.
+    gap_start = at
     block = block point
     points++
 }
 
 function sync_history(ticket, now,    i) {
+    if (chunks || full) printf "@fleetop:history %s %.0f\n",ticket,now
     if (chunks) {
-        printf "@fleetop:history %s %.0f\n",ticket,now
         data[chunks] = block
         for (i=1; i<=chunks; i++) {
             printf "%s", data[i]
             delete data[i]
         }
     }
+    if (full) printf "@fleetop:truncated %.0f %.0f\n",gap_start,at
     chunks = stored = points = full = prior_total = prior_idle = 0
     block = last_state = ""
 }

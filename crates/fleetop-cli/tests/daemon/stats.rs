@@ -244,6 +244,36 @@ fn stats_queries_and_confirmed_reset_work_without_monitoring() {
 }
 
 #[test]
+fn truncated_history_stays_visible_after_shutdown_until_reset() {
+    let fleet = Fleet::new();
+    fleet.configure("Host train", "{}");
+    fleet.json(&["daemon", "start"], 0);
+    fleet.wait_for("train.stream-paused");
+    std::fs::write(
+        fleet.0.path().join("train.history"),
+        "@fleetop:truncated 10000 30000",
+    )
+    .unwrap();
+    fleet.json(&["daemon", "stop"], 0);
+    let args = ["stats", "monitoring", "--period", "all"];
+    let report = fleet.json(&args, 0);
+    let data = &report["data"];
+    assert_eq!(data["totals"]["history_truncated"], true);
+    assert_eq!(data["servers"][0]["totals"]["observed_seconds"], 0);
+    let output = fleet.cli(&args).output().unwrap();
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("History truncated")
+    );
+    fleet.json(&["stats", "--reset", "--yes"], 0);
+    assert_eq!(
+        fleet.json(&args, 0)["data"]["totals"]["history_truncated"],
+        false
+    );
+}
+
+#[test]
 fn stopping_a_paused_collector_flushes_once_and_reset_rejects_late_history() {
     let fleet = Fleet::new();
     fleet.configure("Host train", "{}");
