@@ -6,9 +6,27 @@ pub(super) struct Decoder<'a> {
     user: &'a str,
     current: Option<Frame>,
     previous: system::Counters,
-    deferred: Option<time::OffsetDateTime>,
-    trend: bool,
+    timing: Timing,
     trends: Vec<Snapshot>,
+}
+
+#[derive(Default)]
+enum Timing {
+    #[default]
+    Live,
+    Deferred(time::OffsetDateTime),
+    Trend(time::OffsetDateTime),
+    Invalid,
+}
+
+// Anchor remote elapsed time to the local wake request. A malformed marker
+// cannot fall back to receipt time: that would make a cached sample live.
+fn sampled_at(timing: &str) -> Option<time::OffsetDateTime> {
+    let (ticket, age) = timing.split_once(' ')?;
+    let age = age.parse::<i64>().ok().filter(|ms| *ms >= 0)?;
+    time::OffsetDateTime::from_unix_timestamp_nanos(ticket.parse().ok()?)
+        .ok()?
+        .checked_sub(time::Duration::milliseconds(age))
 }
 
 struct Frame {
@@ -34,27 +52,19 @@ impl<'a> Decoder<'a> {
             user,
             current: None,
             previous: system::Counters::default(),
-            deferred: None,
-            trend: false,
+            timing: Timing::Live,
             trends: Vec::new(),
         }
     }
 
     pub(super) fn read(&mut self, line: &str) -> Option<super::Reading> {
         match line {
-            marker
-                if let Some(timing) = marker
-                    .strip_prefix("@fleetop:deferred ")
-                    .or_else(|| marker.strip_prefix("@fleetop:trend ")) =>
-            {
-                self.trend = marker.starts_with("@fleetop:trend ");
-                // Anchor remote elapsed time to the local wake request. Neither
-                // server clock skew nor transfer time can make a cached sample new.
-                let (ticket, age) = timing.split_once(' ')?;
-                self.deferred =
-                    time::OffsetDateTime::from_unix_timestamp_nanos(ticket.parse().ok()?)
-                        .ok()?
-                        .checked_sub(time::Duration::milliseconds(age.parse().ok()?));
+            "@fleetop:deferred" | "@fleetop:trend" => self.timing = Timing::Invalid,
+            marker if let Some(value) = marker.strip_prefix("@fleetop:deferred ") => {
+                self.timing = sampled_at(value).map_or(Timing::Invalid, Timing::Deferred);
+            }
+            marker if let Some(value) = marker.strip_prefix("@fleetop:trend ") => {
+                self.timing = sampled_at(value).map_or(Timing::Invalid, Timing::Trend);
             }
             "@fleetop:gpu" => {
                 self.current = Some(Frame {
@@ -73,17 +83,21 @@ impl<'a> Decoder<'a> {
             }
             "@fleetop:end" => {
                 let mut frame = self.current.take()?;
+                let timing = std::mem::take(&mut self.timing);
+                frame.host.last_seen = Some(match timing {
+                    Timing::Invalid => return None,
+                    Timing::Live => time::OffsetDateTime::now_utc(),
+                    Timing::Deferred(at) | Timing::Trend(at) => at,
+                });
                 frame.processes.apply(&mut frame.host);
                 frame.system.finish(&mut frame.host, &mut self.previous);
-                let deferred = self.deferred.take();
-                frame.host.last_seen = Some(deferred.unwrap_or_else(time::OffsetDateTime::now_utc));
-                if std::mem::take(&mut self.trend) {
+                if matches!(timing, Timing::Trend(_)) {
                     self.trends.push(frame.host);
                     return None;
                 }
                 return Some(super::Reading {
                     latest: frame.host,
-                    deferred: deferred.is_some(),
+                    deferred: matches!(timing, Timing::Deferred(_)),
                     trends: std::mem::take(&mut self.trends),
                 });
             }
@@ -138,6 +152,25 @@ mod tests {
     use super::*;
     use crate::monitor::{sample_frame, stream};
     use futures_lite::future::block_on;
+
+    #[test]
+    fn invalid_timing_cannot_turn_cached_readings_into_live_samples() {
+        for marker in [
+            "@fleetop:deferred 100000000000 bad",
+            "@fleetop:deferred bad 10",
+            "@fleetop:deferred 100000000000 -1",
+            "@fleetop:deferred",
+            "@fleetop:trend 100000000000 bad",
+        ] {
+            let mut decoder = Decoder::new("lab", "lee");
+            decoder.read(marker);
+            decoder.read("@fleetop:gpu");
+            assert!(decoder.read("@fleetop:end").is_none(), "{marker}");
+            decoder.read("@fleetop:gpu");
+            let live = decoder.read("@fleetop:end").unwrap();
+            assert!(!live.deferred && live.trends.is_empty(), "{marker}");
+        }
+    }
 
     #[test]
     fn compact_cpu_counters_keep_per_core_and_task_rates() {
