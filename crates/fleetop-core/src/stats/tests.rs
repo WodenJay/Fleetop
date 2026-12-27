@@ -30,6 +30,57 @@ fn host(alias: &str, model: &str, n: usize, users: &[&str]) -> Snapshot {
 }
 
 #[test]
+fn a_week_of_eight_card_statistics_stays_compact_and_reopens() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("statistics.sqlite");
+    let store = Store::open(&path)?;
+    let start = day_start("2026-12-01").unwrap();
+    let end = start + 7 * 86400;
+    let mut sample = host("train", "A100", 8, &["lee"]);
+    for gpu in &mut sample.gpus {
+        gpu.power_w = Some(123.25);
+    }
+    store.record(&sample, "Lab", start, end)?;
+    drop(store);
+    assert!(path.metadata()?.len() < 128 * 1024);
+    let report = Store::open(&path)?.report(
+        &Query {
+            view: View::Fleet,
+            model: Some("A100".into()),
+            period: Period::All,
+            ..Default::default()
+        },
+        end,
+        &[],
+    )?;
+    assert_eq!(report.totals.card_seconds, 8 * 7 * 86400);
+    assert_eq!(report.totals.power_w.mean, 123.25);
+    Ok(())
+}
+
+#[test]
+fn an_unknown_format_is_not_opened_for_recording() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let path = home.path().join("statistics.sqlite");
+    let db = rusqlite::Connection::open(&path)?;
+    db.pragma_update(None, "user_version", 99)?;
+    assert!(Store::open(&path).is_err());
+    Ok(())
+}
+
+#[test]
+fn ongoing_monitoring_recycles_the_write_ahead_log() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = Store::open(&home.path().join("statistics.sqlite"))?;
+    for second in 0..200 {
+        store.traffic("train", "Lab", second, 0, 128, 0)?;
+    }
+    let wal = home.path().join("statistics.sqlite-wal");
+    assert!(wal.metadata()?.len() < 256 * 1024);
+    Ok(())
+}
+
+#[test]
 fn simultaneous_servers_count_time_once_and_cards_independently() {
     let store = Store::memory().unwrap();
     let hour = 3600;

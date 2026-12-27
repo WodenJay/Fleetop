@@ -1,3 +1,4 @@
+mod codec;
 mod period;
 mod query;
 mod store;

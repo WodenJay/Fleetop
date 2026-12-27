@@ -1,4 +1,4 @@
-use super::{Metric, Range, period};
+use super::{Metric, Range, codec::Codec, period};
 use crate::model::{IgnoreRule, Occupancy, Snapshot};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -10,6 +10,7 @@ use std::{
 
 pub(crate) struct Store {
     pub(super) db: Connection,
+    pub(super) codec: Codec,
     pub(super) path: PathBuf,
 }
 
@@ -206,12 +207,26 @@ impl Store {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(2))?;
+        let (version, empty): (i64, bool) = db.query_row(
+            "SELECT user_version, NOT EXISTS(SELECT 1 FROM sqlite_schema) FROM pragma_user_version",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        match version {
+            1 => (),
+            0 if empty => db.pragma_update(None, "user_version", 1)?,
+            _ => anyhow::bail!("Unsupported statistics format {version}"),
+        }
+        // The default 1000-page WAL can dwarf the compressed history.
+        // Allow 32 typical 4 KiB pages plus room for headers and a small commit.
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
-             CREATE TABLE IF NOT EXISTS states(id INTEGER PRIMARY KEY, state TEXT UNIQUE);
+             PRAGMA wal_autocheckpoint=32;
+             PRAGMA journal_size_limit=147456;
+             CREATE TABLE IF NOT EXISTS states(id INTEGER PRIMARY KEY, state BLOB UNIQUE);
              CREATE TABLE IF NOT EXISTS runs(
-                alias TEXT, team TEXT, start INTEGER, stop INTEGER, state_id INTEGER, metrics TEXT,
+                alias TEXT, team TEXT, start INTEGER, stop INTEGER, state_id INTEGER, metrics BLOB,
                 PRIMARY KEY(alias,start)
              ) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS by_time ON runs(stop);
@@ -246,6 +261,7 @@ impl Store {
         }
         Ok(Self {
             db,
+            codec: Codec::new()?,
             path: path.into(),
         })
     }
@@ -280,7 +296,7 @@ impl Store {
             if run.start < cutoff {
                 continue;
             }
-            let state = serde_json::to_string(&run.state)?;
+            let state = self.codec.encode(&run.state)?;
             tx.execute("INSERT OR IGNORE INTO states(state) VALUES(?)", [&state])?;
             let id: i64 = tx.query_row("SELECT id FROM states WHERE state=?", [&state], |r| {
                 r.get(0)
@@ -296,7 +312,7 @@ impl Store {
                             r.get::<_, i64>(1)?,
                             r.get::<_, String>(2)?,
                             r.get::<_, i64>(3)?,
-                            r.get::<_, String>(4)?,
+                            r.get::<_, Vec<u8>>(4)?,
                         ))
                     },
                 )
@@ -313,12 +329,12 @@ impl Store {
                     && period::hour(begin).2 == run.boundary
                 {
                     start = begin;
-                    let mut metrics: Metrics = serde_json::from_str(&data)?;
+                    let mut metrics: Metrics = self.codec.decode(&data)?;
                     metrics.merge(&run.metrics);
                     merged = Some(metrics);
                 }
             }
-            let metrics = serde_json::to_string(merged.as_ref().unwrap_or(&run.metrics))?;
+            let metrics = self.codec.encode(merged.as_ref().unwrap_or(&run.metrics))?;
             tx.execute(
                 "INSERT OR REPLACE INTO runs VALUES(?,?,?,?,?,?)",
                 params![run.alias, run.group, start, run.end, id, metrics],
@@ -339,8 +355,8 @@ impl Store {
         )?;
         let mut rows = stmt.query([range.start, range.end + 3600, range.end])?;
         while let Some(r) = rows.next()? {
-            let state: State = serde_json::from_str(r.get_ref(4)?.as_str()?)?;
-            let mut metrics: Metrics = serde_json::from_str(r.get_ref(5)?.as_str()?)?;
+            let state: State = self.codec.decode(r.get_ref(4)?.as_blob()?)?;
+            let mut metrics: Metrics = self.codec.decode(r.get_ref(5)?.as_blob()?)?;
             let (start, stop) = (r.get::<_, i64>(2)?, r.get::<_, i64>(3)?);
             let span = stop.min(range.end) - start.max(range.start);
             if span < stop - start {
@@ -366,7 +382,7 @@ impl Store {
     }
 
     pub(super) fn had_model(&self, alias: &str, at: i64, model: &str) -> Result<bool> {
-        let prior: Option<String> = self
+        let prior: Option<Vec<u8>> = self
             .db
             .query_row(
                 "SELECT state FROM runs JOIN states ON state_id=states.id
@@ -376,7 +392,9 @@ impl Store {
             )
             .optional()?;
         let Some(prior) = prior else { return Ok(false) };
-        Ok(serde_json::from_str::<State>(&prior)?
+        Ok(self
+            .codec
+            .decode::<State>(&prior)?
             .cards
             .iter()
             .any(|c| c.model == model))

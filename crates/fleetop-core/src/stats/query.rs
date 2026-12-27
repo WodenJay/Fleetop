@@ -418,7 +418,7 @@ impl Store {
         let mut stmt = self.db.prepare("SELECT state FROM states")?;
         let mut states = stmt.query([])?;
         while let Some(row) = states.next()? {
-            let state: State = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+            let state: State = self.codec.decode(row.get_ref(0)?.as_blob()?)?;
             options.max_devices = options.max_devices.max(state.cards.len());
             for card in state.cards {
                 options.models.push(card.model);
