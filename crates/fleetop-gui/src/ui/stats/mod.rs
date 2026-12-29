@@ -33,6 +33,7 @@ pub(crate) struct Statistics {
     query: Query,
     tab: Tab,
     day: Option<String>,
+    options: stats::Options,
     report: Option<Arc<Report>>,
     year: Option<Arc<Report>>,
     calendar_scope: Option<Query>,
@@ -47,7 +48,91 @@ pub(crate) struct Statistics {
     message: Option<String>,
 }
 
+type Reports = (Report, Option<Arc<Report>>);
+
 impl Statistics {
+    fn begin(&mut self, change: impl FnOnce(&mut Self)) -> u64 {
+        let previous = self.query.clone();
+        change(self);
+        if self.query != previous || (self.tab == Tab::Calendar && self.year.is_none()) {
+            self.report = None;
+            self.year = None;
+        } else if self.tab != Tab::Calendar {
+            self.year = None;
+        }
+        self.request += 1;
+        self.loading = true;
+        self.message = None;
+        self.request
+    }
+
+    fn finish(&mut self, request: u64, result: std::io::Result<Reports>) -> bool {
+        if self.request != request {
+            return false;
+        }
+        self.loading = false;
+        self.updated = Some(Instant::now());
+        match result {
+            Ok((mut report, year)) => {
+                // Filter choices span all history, so they survive a change of query.
+                self.options = std::mem::take(&mut report.options);
+                self.report = Some(Arc::new(report));
+                self.year = year;
+            }
+            Err(e) => {
+                self.report = None;
+                self.year = None;
+                self.message = Some(e.to_string());
+            }
+        }
+        true
+    }
+
+    fn close(&mut self) {
+        self.request += 1;
+        self.loading = false;
+        self.clear_reports();
+    }
+
+    fn clear_reports(&mut self) {
+        self.options = Default::default();
+        self.report = None;
+        self.year = None;
+    }
+
+    fn reset(&mut self) {
+        self.clear_reports();
+        self.storage = false;
+    }
+
+    fn clear_filters(&mut self) {
+        self.query.server = None;
+        self.query.group = None;
+        self.query.model = None;
+        self.query.free_cards = 1;
+        if self.leaderboard.is_none() {
+            self.query.user = None;
+        }
+    }
+
+    fn select_day(&mut self, day: String) -> bool {
+        self.tab = Tab::Calendar;
+        self.year = self
+            .year
+            .take()
+            .filter(|year| stats::date(year.range.start).get(..4) == day.get(..4));
+        self.day = Some(day);
+        self.year.is_some() && !self.loading
+    }
+
+    fn select_tab(&mut self, tab: Tab) {
+        if tab == Tab::Calendar {
+            self.back_to_calendar();
+        } else {
+            self.tab = tab;
+        }
+    }
+
     fn explore(
         &mut self,
         day: Option<String>,
@@ -107,7 +192,9 @@ impl Statistics {
         self.tab = Tab::Calendar;
     }
     fn period(&mut self, period: Period, offset: i32) {
-        self.day = None;
+        if self.day.take().is_some() {
+            self.year = None;
+        }
         self.calendar_scope = None;
         self.query.period = period;
         self.query.offset = offset;
@@ -133,11 +220,9 @@ impl Fleetop {
     pub(super) fn toggle_stats(&mut self, cx: &mut Context<Self>) {
         self.stats.open = !self.stats.open;
         if self.stats.open {
-            self.load_stats(cx)
+            self.update_stats(cx, |_| {})
         } else {
-            self.stats.request += 1;
-            self.stats.report = None;
-            self.stats.year = None;
+            self.stats.close();
             cx.notify();
         }
     }
@@ -150,16 +235,13 @@ impl Fleetop {
                 .updated
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
         {
-            self.load_stats(cx)
+            self.update_stats(cx, |_| {})
         }
     }
 
-    fn load_stats(&mut self, cx: &mut Context<Self>) {
+    fn update_stats(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Statistics)) {
         let s = &mut self.stats;
-        s.request += 1;
-        let request = s.request;
-        s.loading = true;
-        s.message = None;
+        let request = s.begin(change);
         let query = s.query.clone();
         let calendar = s.tab == Tab::Calendar;
         let day = s.day.clone();
@@ -181,29 +263,14 @@ impl Fleetop {
             } else {
                 None
             };
-            Ok::<_, std::io::Error>((Arc::new(report), year))
+            Ok((report, year))
         });
         cx.spawn(async move |this, cx| {
             let result = reader.await;
             let _ = this.update(cx, |app, cx| {
-                let s = &mut app.stats;
-                if s.request != request {
-                    return;
+                if app.stats.finish(request, result) {
+                    cx.notify();
                 }
-                s.loading = false;
-                s.updated = Some(Instant::now());
-                match result {
-                    Ok((report, year)) => {
-                        s.report = Some(report);
-                        s.year = year;
-                    }
-                    Err(e) => {
-                        s.report = None;
-                        s.year = None;
-                        s.message = Some(e.to_string());
-                    }
-                }
-                cx.notify();
             });
         })
         .detach();
@@ -211,13 +278,10 @@ impl Fleetop {
     }
 
     fn stats_day(&mut self, day: String, cx: &mut Context<Self>) {
-        let s = &mut self.stats;
-        s.tab = Tab::Calendar;
-        s.day = Some(day);
-        if s.year.is_none() {
-            self.load_stats(cx)
-        } else {
+        if self.stats.select_day(day) {
             cx.notify()
+        } else {
+            self.update_stats(cx, |_| {})
         }
     }
     fn stats_explore(
@@ -228,8 +292,7 @@ impl Fleetop {
         by_model: bool,
         cx: &mut Context<Self>,
     ) {
-        self.stats.explore(day, model, server, by_model);
-        self.load_stats(cx);
+        self.update_stats(cx, |s| s.explore(day, model, server, by_model));
     }
 
     pub(super) fn statistics(&self, width: f32, cx: &Context<Self>) -> Div {
@@ -246,7 +309,7 @@ impl Fleetop {
         if let Some(msg) = &s.message {
             body = body.child(div().text_color(rgb(p.secondary)).child(msg.clone()));
         }
-        if let Some(report) = s.report.as_deref().filter(|r| r.view == s.query.view) {
+        if let Some(report) = s.report.as_deref() {
             if narrow && report.totals.history_truncated {
                 body = body.child(
                     div()
@@ -300,7 +363,73 @@ impl Fleetop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Period, Statistics, View};
+    use super::{Arc, Period, Report, Row, Statistics, Totals, View, stats};
+
+    fn report(model: &str) -> Report {
+        Report {
+            view: View::Me,
+            range: stats::Range {
+                start: stats::day_start("2025-01-01").unwrap(),
+                end: stats::day_start("2026-01-01").unwrap(),
+            },
+            models: vec![Row {
+                name: model.into(),
+                ..Default::default()
+            }],
+            hourly: vec![],
+            totals: Totals::default(),
+            previous: None,
+            year_ago: None,
+            days: Default::default(),
+            servers: vec![],
+            users: vec![],
+            availability: vec![],
+            options: Default::default(),
+            path: Default::default(),
+            size: 0,
+            since: None,
+            lifetime_bytes: 0,
+            legacy_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn calendar_reuses_only_the_current_query_and_year() {
+        let mut s = Statistics::default();
+        assert!(!s.select_day("2025-02-04".into()));
+        let first = s.begin(|_| {});
+        s.finish(first, Ok((report("A"), Some(Arc::new(report("A"))))));
+        assert!(s.select_day("2025-03-10".into()));
+        let refresh = s.begin(|_| {});
+        assert!(s.report.is_some() && s.year.is_some());
+        s.begin(|s| s.query.group = Some("Lab".into()));
+        assert!(s.report.is_none() && s.year.is_none());
+        assert!(!s.finish(refresh, Ok((report("A"), Some(Arc::new(report("A")))))));
+        assert!(!s.select_day("2025-02-05".into()));
+        let next = s.begin(|_| {});
+        s.finish(next, Ok((report("B"), Some(Arc::new(report("B"))))));
+        assert!(!s.select_day("2024-12-31".into()));
+    }
+
+    #[test]
+    fn model_changes_never_show_another_models_results() {
+        let mut s = Statistics::default();
+        let select = |model: &'static str| {
+            move |s: &mut Statistics| s.explore(None, Some(model.into()), None, false)
+        };
+        let a = s.begin(select("A"));
+        s.finish(a, Ok((report("A"), None)));
+        let b = s.begin(select("B"));
+        assert_eq!(s.query.model.as_deref(), Some("B"));
+        assert!(s.report.is_none() && s.loading);
+        let c = s.begin(select("C"));
+        assert!(s.report.is_none() && s.loading);
+        assert!(s.finish(c, Ok((report("C"), None))));
+        assert!(!s.finish(b, Ok((report("B"), None))));
+        assert_eq!(s.query.model.as_deref(), Some("C"));
+        assert_eq!(s.report.as_ref().unwrap().models[0].name, "C");
+        assert!(!s.loading);
+    }
 
     #[test]
     fn my_activity_keeps_the_return_to_an_unfiltered_leaderboard() {

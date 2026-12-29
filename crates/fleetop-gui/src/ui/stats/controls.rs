@@ -55,23 +55,14 @@ pub(super) fn header(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div 
                                 .when(!narrow, |b| b.label(title))
                                 .when(tab == s.tab, |b| b.bg(rgb(p.mine).opacity(0.16)))
                                 .on_click(cx.listener(move |app, _, _, cx| {
-                                    if tab == Tab::Calendar {
-                                        app.stats.back_to_calendar()
-                                    } else {
-                                        app.stats.tab = tab
-                                    }
-                                    app.load_stats(cx)
+                                    app.update_stats(cx, |s| s.select_tab(tab))
                                 }))
                         }),
                 ),
         );
     }
     let view = cx.weak_entity();
-    let options = s
-        .report
-        .as_ref()
-        .map(|r| r.options.clone())
-        .unwrap_or_default();
+    let options = s.options.clone();
     let q = &s.query;
     let selected = [
         q.server.as_ref(),
@@ -103,15 +94,7 @@ pub(super) fn header(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div 
                 .item(
                     PopupMenuItem::new("Clear filters").on_click(move |_, _, cx| {
                         let _ = clear.update(cx, |app, cx| {
-                            let q = &mut app.stats.query;
-                            q.server = None;
-                            q.group = None;
-                            q.model = None;
-                            q.free_cards = 1;
-                            if app.stats.leaderboard.is_none() {
-                                q.user = None;
-                            }
-                            app.load_stats(cx)
+                            app.update_stats(cx, Statistics::clear_filters)
                         });
                     }),
                 );
@@ -141,14 +124,12 @@ pub(super) fn header(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div 
                         }))
                         .on_click(move |_, _, cx| {
                             let _ = target.update(cx, |app, cx| {
-                                let q = &mut app.stats.query;
-                                match title {
-                                    "Host" => q.server = value.clone(),
-                                    "Group" => q.group = value.clone(),
-                                    "Model" => q.model = value.clone(),
-                                    _ => q.user = value.clone(),
-                                }
-                                app.load_stats(cx)
+                                app.update_stats(cx, |s| match title {
+                                    "Host" => s.query.server = value.clone(),
+                                    "Group" => s.query.group = value.clone(),
+                                    "Model" => s.query.model = value.clone(),
+                                    _ => s.query.user = value.clone(),
+                                })
                             });
                         }),
                     );
@@ -161,8 +142,7 @@ pub(super) fn header(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div 
                     menu = menu.item(PopupMenuItem::new(format!("At least {n} free")).on_click(
                         move |_, _, cx| {
                             let _ = target.update(cx, |app, cx| {
-                                app.stats.query.free_cards = n;
-                                app.load_stats(cx);
+                                app.update_stats(cx, |s| s.query.free_cards = n);
                             });
                         },
                     ));
@@ -200,6 +180,7 @@ fn period(s: &Statistics, narrow: bool, cx: &Context<Fleetop>) -> Div {
     let end = stats::date(range.map_or(now, |r| (r.end - 1).max(r.start)));
     let label = match s.query.period {
         Period::All => "All time".into(),
+        _ if range.is_none() => "Period".into(),
         Period::Month | Period::LastMonth => calendar::parse_day(&start)
             .map(|d| format!("{} {}", d.month(), d.year()))
             .unwrap_or_default(),
@@ -216,9 +197,9 @@ fn period(s: &Statistics, narrow: bool, cx: &Context<Fleetop>) -> Div {
             .disabled(disabled)
             .icon(Icon::new(icon))
             .on_click(cx.listener(move |app, _, _, cx| {
-                let q = &app.stats.query;
-                app.stats.period(q.period.clone(), q.offset + delta);
-                app.load_stats(cx)
+                app.update_stats(cx, |s| {
+                    s.period(s.query.period.clone(), s.query.offset + delta)
+                })
             }))
     };
     let view = cx.weak_entity();
@@ -243,8 +224,7 @@ fn period(s: &Statistics, narrow: bool, cx: &Context<Fleetop>) -> Div {
                 let target = view.clone();
                 menu = menu.item(PopupMenuItem::new(name).on_click(move |_, _, cx| {
                     let _ = target.update(cx, |app, cx| {
-                        app.stats.period(choice.clone(), 0);
-                        app.load_stats(cx)
+                        app.update_stats(cx, |s| s.period(choice.clone(), 0))
                     });
                 }));
             }
@@ -280,8 +260,7 @@ fn period(s: &Statistics, narrow: bool, cx: &Context<Fleetop>) -> Div {
                                         return false;
                                     }
                                     let _ = target.update(cx, |app, cx| {
-                                        app.stats.period(dates.period, 0);
-                                        app.load_stats(cx);
+                                        app.update_stats(cx, |s| s.period(dates.period, 0));
                                     });
                                     true
                                 })
@@ -345,10 +324,9 @@ pub(super) fn sidebar(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div
                         gpui_kit::component::tooltip::Tooltip::new(title).build(w, cx)
                     })
                 })
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.stats.navigate(view);
-                    app.load_stats(cx)
-                }))
+                .on_click(
+                    cx.listener(move |app, _, _, cx| app.update_stats(cx, |s| s.navigate(view))),
+                )
         }))
         .child(div().flex_1())
         .when_some(s.report.as_ref(), |d, r| {
@@ -439,8 +417,7 @@ pub(super) fn context(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Optio
                 .ghost()
                 .label("Back to leaderboard")
                 .on_click(cx.listener(|app, _, _, cx| {
-                    app.stats.back_to_leaderboard();
-                    app.load_stats(cx);
+                    app.update_stats(cx, Statistics::back_to_leaderboard);
                 })),
         );
     }
@@ -450,10 +427,9 @@ pub(super) fn context(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Optio
                 .small()
                 .ghost()
                 .label("Back to calendar")
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.stats.back_to_calendar();
-                    app.load_stats(cx)
-                })),
+                .on_click(
+                    cx.listener(|app, _, _, cx| app.update_stats(cx, Statistics::back_to_calendar)),
+                ),
         );
     }
     let filters = [q.server.as_ref(), q.group.as_ref(), q.model.as_ref()];
@@ -486,8 +462,7 @@ fn storage(report: &Report, cx: &Context<Fleetop>) -> Div {
                  return false
              }
              let _=target.update(cx,|app,cx|{
-                 app.stats.report=None;app.stats.year=None;app.stats.storage=false;
-                 app.load_stats(cx)
+                 app.update_stats(cx, Statistics::reset)
              });
              true
          })

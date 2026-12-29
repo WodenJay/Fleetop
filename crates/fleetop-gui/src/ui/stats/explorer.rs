@@ -257,17 +257,12 @@ pub(super) fn render(app: &Fleetop, r: &Report, cx: &Context<Fleetop>) -> Div {
                     .child(div().truncate().child(value(c)))
             }))
             .on_click(cx.listener(move |app, _, _, cx| {
-                let s = &mut app.stats;
                 if board {
-                    s.open_person(name.clone());
-                    app.load_stats(cx);
+                    app.update_stats(cx, |s| s.open_person(name.clone()));
                 } else if by_model {
-                    s.query.model = Some(name.clone());
-                    s.by_model = false;
-                    s.expanded = None;
-                    app.load_stats(cx);
+                    app.stats_explore(None, Some(name.clone()), None, false, cx);
                 } else {
-                    s.expanded = (!open).then(|| name.clone());
+                    app.stats.expanded = (!open).then(|| name.clone());
                     cx.notify();
                 }
             }));
