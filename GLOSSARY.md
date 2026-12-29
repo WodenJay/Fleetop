@@ -85,8 +85,8 @@ to the front otherwise.
 _Code_: `ShortcutMode::Toggle`
 
 **Peek**:
-Fleetop springing out of the top of the screen while the shortcut is held, and
-going back when any key of the shortcut is released.
+Fleetop springing out of the top of the screen when the shortcut is pressed, and
+going back when the shortcut's main key is released.
 _Avoid_: hold mode, preview, popup
 _Code_: `peek`, `ShortcutMode::Hold`; UI "Hold to peek".
 
