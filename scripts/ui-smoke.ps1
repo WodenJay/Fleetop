@@ -800,7 +800,13 @@ function Test-Interaction($process) {
                     Capture peek-opened
                     if ((Changes peek-detail peek-opened 700 240 500 150) -lt 300) { throw 'Peek did not open the detail' }
                 }
+                if ($state -eq 'inactive') {
+                    Set-Content "$root\modifier-up" 1
+                    Wait-Frames $peek 400
+                    if (![Shot]::IsWindowVisible($peek)) { throw 'Releasing Alt closed Peek before F went up' }
+                }
                 if ($state -eq 'tray') { Show-FromTray } else { Show-FromTray '--release' }
+                if ($state -eq 'inactive') { Remove-Item "$root\modifier-up" }
                 if ($state -eq 'interrupted') {
                     Set-Content "$root\modifier-up" 1
                     Start-Sleep -Milliseconds 45
@@ -1278,6 +1284,8 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                         Set-Content "$root\clock" 60 -Encoding ASCII
                         if (!$p.WaitForExit(5000) -or $p.ExitCode) { throw 'Cancelled cold Peek left a resident GUI' }
                         $p.Dispose()
+                        # The modifier can already be up by the time the GUI subscribes.
+                        Set-Content "$root\modifier-up" 1
                         $p = Start-ColdPeek
                         for ($i=0; $i -lt 50; $i++) {
                             $peek = [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero)
@@ -1299,6 +1307,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                         Capture opened
                         if ((Changes cold opened 700 240 500 150) -lt 300) { throw 'Peek did not open the detail' }
                         Show-FromTray '--release'
+                        Remove-Item "$root\modifier-up"
                         Wait-Frames $peek 650
                         if ([Shot]::IsWindowVisible($peek) -or (Test-Path "$root\activations.txt")) { throw 'Cold Peek remained visible or requested focus' }
                         Set-Content "$root\clock" 119 -Encoding ASCII

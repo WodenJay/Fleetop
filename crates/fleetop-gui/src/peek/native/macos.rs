@@ -1,11 +1,9 @@
 use super::{Screen, area, raw};
 use anyhow::{Context, bail};
-use global_hotkey::hotkey::Modifiers;
+pub use fleetop_core::daemon::shortcut::holds;
 use gpui_kit::{Bounds, DevicePixels, Window, point};
 use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{
-    NSEvent, NSEventModifierFlags, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
-};
+use objc2_app_kit::{NSEvent, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::RawWindowHandle;
 
@@ -72,19 +70,6 @@ impl Native {
     pub fn hide(&self) {
         self.0.orderOut(None);
     }
-}
-
-/// Whether all of `modifiers` are down.
-pub fn holds(modifiers: Modifiers) -> bool {
-    let down = NSEvent::modifierFlags_class();
-    [
-        (Modifiers::CONTROL, NSEventModifierFlags::Control),
-        (Modifiers::ALT, NSEventModifierFlags::Option),
-        (Modifiers::SHIFT, NSEventModifierFlags::Shift),
-        (Modifiers::META, NSEventModifierFlags::Command),
-    ]
-    .iter()
-    .all(|&(modifier, flag)| down.contains(flag) || !modifiers.contains(modifier))
 }
 
 impl Screen {

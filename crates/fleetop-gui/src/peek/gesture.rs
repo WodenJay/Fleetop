@@ -10,7 +10,8 @@ const PAGES: f32 = 0.6 * FLIGHT;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Release {
     MainKey,
-    /// A modifier went up or the shortcut was unregistered.
+    Modifier,
+    /// Close without allowing Keep peek (e.g. the shortcut was unregistered).
     Interrupted,
 }
 
@@ -36,11 +37,11 @@ pub enum Settled {
 enum Phase {
     #[default]
     Gone,
-    /// Springing open, or resting open while the shortcut is held.
+    /// Springing open, or resting open while the main key is held.
     Opening,
     /// Flying from the main window to the peek.
     Handoff,
-    Closing(Release),
+    Closing,
     /// Flying from the peek to the main window.
     Keeping,
 }
@@ -49,6 +50,8 @@ enum Phase {
 #[derive(Default)]
 pub struct Gesture {
     phase: Phase,
+    /// Keep peek requires uninterrupted modifiers, even before the main key goes up.
+    can_keep: bool,
     /// Where the current phase started, so that a change of direction never jumps.
     from: Pose,
     progress: f32,
@@ -64,7 +67,7 @@ impl Gesture {
             Phase::Gone => Pose::CLOSED,
             Phase::Opening => self.from.opening(self.progress),
             Phase::Handoff | Phase::Keeping => self.from.restoring(self.progress),
-            Phase::Closing(_) => self.from.closing(self.progress),
+            Phase::Closing => self.from.closing(self.progress),
         };
         pose.travel = self.travel.at();
         pose.pages = self.pages.at();
@@ -84,23 +87,27 @@ impl Gesture {
         match self.phase {
             Phase::Gone => false,
             // Nothing is left to see once the box is closed, wherever it was going.
-            Phase::Closing(_) => self.progress < 1.,
+            Phase::Closing => self.progress < 1.,
             _ => self.progress < 1. || self.travel.moving() || self.pages.moving(),
         }
     }
 
     pub fn press(&mut self) -> Press {
+        let keep = self.can_keep;
+        if !self.held() {
+            self.can_keep = true;
+        }
         match self.phase {
             Phase::Gone => {
                 self.start(Phase::Opening);
                 Press::Reveal
             }
-            Phase::Closing(Release::MainKey) if self.moving() => {
+            Phase::Closing if keep && self.moving() => {
                 self.start(Phase::Keeping);
                 self.aim(1.);
                 Press::Keep
             }
-            Phase::Closing(_) => {
+            Phase::Closing => {
                 self.start(Phase::Opening);
                 Press::Continue
             }
@@ -116,6 +123,7 @@ impl Gesture {
     pub fn start_handoff(&mut self) {
         *self = Self {
             phase: Phase::Handoff,
+            can_keep: self.can_keep,
             from: Pose::OPEN,
             progress: 1.,
             travel: Spring::resting(1.),
@@ -129,16 +137,16 @@ impl Gesture {
         self.pages = Spring::resting(1.);
     }
 
-    /// Only the first release closes the stage to pointer input.
+    /// Returns true once, when the stage should stop taking pointer input.
     pub fn release(&mut self, reason: Release) -> bool {
-        if self.held() {
-            self.start(Phase::Closing(reason));
-            return true;
+        if reason != Release::MainKey {
+            self.can_keep = false;
         }
-        if matches!(self.phase, Phase::Closing(_)) && reason == Release::Interrupted {
-            self.phase = Phase::Closing(reason);
+        if reason == Release::Modifier || !self.held() {
+            return false;
         }
-        false
+        self.start(Phase::Closing);
+        true
     }
 
     fn start(&mut self, phase: Phase) {
@@ -156,7 +164,7 @@ impl Gesture {
         let duration = match self.phase {
             Phase::Gone => return,
             Phase::Opening => OPEN,
-            Phase::Closing(_) => CLOSE,
+            Phase::Closing => CLOSE,
             Phase::Handoff | Phase::Keeping => FLIGHT,
         };
         let dt = dt.as_secs_f32();
@@ -172,7 +180,7 @@ impl Gesture {
             return None;
         }
         match self.phase {
-            Phase::Closing(_) => {
+            Phase::Closing => {
                 *self = Self::default();
                 Some(Settled::Gone)
             }
@@ -345,12 +353,25 @@ mod tests {
     }
 
     #[test]
+    fn releasing_alt_first_keeps_peeking_until_f_goes_up_but_rules_out_keep() {
+        let mut gesture = opened();
+        gesture.release(Release::Modifier);
+        gesture.advance(ms(500));
+        assert!(gesture.held());
+        assert_eq!(gesture.pose(), Pose::OPEN);
+        assert!(gesture.release(Release::MainKey));
+        gesture.advance(ms(90));
+        assert!(gesture.pose().tall < 1.);
+        assert_eq!(gesture.press(), Press::Continue);
+    }
+
+    #[test]
     fn losing_a_modifier_while_closing_turns_the_next_press_into_a_new_peek() {
         let mut gesture = opened();
         assert!(gesture.release(Release::MainKey));
         gesture.advance(ms(100));
         let pose = gesture.pose();
-        assert!(!gesture.release(Release::Interrupted));
+        assert!(!gesture.release(Release::Modifier));
         assert!(!gesture.release(Release::MainKey));
         gesture.advance(ms(70));
         assert!(gesture.pose().tall < pose.tall);

@@ -9,6 +9,9 @@ use std::{
     thread,
 };
 
+#[cfg(unix)]
+pub use super::cold_peek::holds;
+
 pub const DEFAULT: &str = "Alt+F";
 
 pub fn parse(text: &str) -> Result<HotKey, &'static str> {
@@ -121,9 +124,14 @@ pub(super) struct Owner {
     active: Option<HotKey>,
     error: Option<String>,
     hold: bool,
+    peeking: bool,
     recorders: usize,
     gui: Option<Connection>,
     pending: Option<Shortcut>,
+    #[cfg(windows)]
+    peek_key: Option<super::peek_key::PeekKey>,
+    #[cfg(unix)]
+    cold: Option<async_channel::Receiver<()>>,
 }
 
 impl Owner {
@@ -135,6 +143,11 @@ impl Owner {
             return;
         }
         if let Some(old) = self.active.take() {
+            self.peeking = false;
+            #[cfg(windows)]
+            self.peek_key.take();
+            #[cfg(unix)]
+            self.cold.take();
             if let Some(manager) = &self.manager {
                 let _ = manager.unregister(old);
             }
@@ -205,33 +218,56 @@ impl Owner {
         false
     }
 
+    fn release(&mut self, reason: Shortcut) {
+        // On Windows the hook can beat global-hotkey's release timer.
+        if !self.peeking {
+            return;
+        }
+        self.peeking = false;
+        #[cfg(windows)]
+        self.peek_key.take();
+        #[cfg(unix)]
+        let reason = self
+            .cold
+            .take()
+            .map(super::cold_peek::release)
+            .unwrap_or(reason);
+        self.pending = None;
+        self.deliver(reason);
+    }
+
     fn input(&mut self, pressed: bool) {
+        if !pressed {
+            return self.release(Shortcut::Release);
+        }
         if self.active.is_none() {
             return;
         }
-        let event = match (self.hold, pressed) {
-            (false, false) => return,
-            (false, true) => Shortcut::Toggle,
-            (true, true) => Shortcut::Peek,
-            (true, false) => Shortcut::Release,
+        self.peeking = self.hold;
+        let event = if self.hold {
+            Shortcut::Peek
+        } else {
+            Shortcut::Toggle
         };
         #[cfg(windows)]
-        if pressed && super::home().is_none() {
+        if super::home().is_none() {
             use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
             // SAFETY: ASFW_ANY is valid even when the GUI has not started yet.
             unsafe {
                 AllowSetForegroundWindow(ASFW_ANY);
             }
         }
-        let opening = if pressed { tray::opening() } else { None };
+        let opening = tray::opening();
         if self.deliver(event) {
             return;
         }
-        if !pressed {
-            self.pending = None;
-            return;
-        }
         self.pending = Some(event);
+        #[cfg(unix)]
+        if self.peeking
+            && let Some(key) = self.active
+        {
+            self.cold = Some(super::cold_peek::watch(key.mods));
+        }
         if let Err(error) = tray::launch(true, opening) {
             self.pending = None;
             super::alerts::notify(error.to_string());
@@ -266,8 +302,15 @@ pub(super) fn worker() {
 }
 
 #[cfg(windows)]
-pub(super) fn windows(thread: u32) -> impl FnMut() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
+pub(super) fn key_up(reason: Shortcut) {
+    dispatch(move |owner| owner.release(reason));
+}
+
+#[cfg(windows)]
+pub(super) fn windows(
+    thread: u32,
+) -> impl FnMut(&windows_sys::Win32::UI::WindowsAndMessaging::MSG) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP, WM_HOTKEY};
     let (tx, rx) = mpsc::channel::<Work>();
     install(move |work| {
         if tx.send(work).is_ok() {
@@ -278,9 +321,22 @@ pub(super) fn windows(thread: u32) -> impl FnMut() {
         }
     });
     let mut owner = Owner::default();
-    move || {
+    move |message| {
+        // Windows puts WM_HOTKEY ahead of WM_APP. Finish any previous release first.
         for work in rx.try_iter() {
             work(&mut owner);
+        }
+        if message.message == WM_HOTKEY
+            && owner.hold
+            && owner
+                .active
+                .is_some_and(|key| key.id() == message.wParam as u32)
+        {
+            owner.peek_key.take();
+            match super::peek_key::PeekKey::capture(message.lParam) {
+                Ok(guard) => owner.peek_key = guard,
+                Err(error) => eprintln!("Cannot suppress Peek key repeats: {error}"),
+            }
         }
     }
 }

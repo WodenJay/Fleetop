@@ -1839,6 +1839,7 @@ dependencies = [
  "tray-icon",
  "windows-registry 0.6.1",
  "windows-sys 0.61.2",
+ "x11rb",
  "zip",
  "zstd",
 ]

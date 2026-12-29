@@ -110,8 +110,11 @@ pub(super) fn run(
         unsafe {
             while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
                 if message.message == WM_APP && message.hwnd.is_null() {
-                    shortcuts();
+                    shortcuts(&message);
                     continue;
+                }
+                if message.message == WM_HOTKEY {
+                    shortcuts(&message);
                 }
                 TranslateMessage(&message);
                 DispatchMessageW(&message);

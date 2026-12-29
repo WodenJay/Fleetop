@@ -10,8 +10,8 @@ use x11rb::{
         randr::ConnectionExt as _,
         shape::{self, ConnectionExt as _},
         xproto::{
-            AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, KeyButMask, MapState,
-            PropMode, Rectangle, StackMode,
+            AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, MapState, PropMode,
+            Rectangle, StackMode,
         },
     },
     rust_connection::RustConnection,
@@ -244,14 +244,7 @@ pub fn holds(modifiers: Modifiers) -> bool {
         anyhow::Ok(pointer.mask)
     };
     let Ok(down) = down() else { return true };
-    [
-        (Modifiers::CONTROL, KeyButMask::CONTROL),
-        (Modifiers::ALT, KeyButMask::MOD1),
-        (Modifiers::SHIFT, KeyButMask::SHIFT),
-        (Modifiers::META, KeyButMask::MOD4),
-    ]
-    .iter()
-    .all(|&(modifier, mask)| down.contains(mask) || !modifiers.contains(modifier))
+    fleetop_core::daemon::shortcut::holds(modifiers, down)
 }
 
 impl Screen {

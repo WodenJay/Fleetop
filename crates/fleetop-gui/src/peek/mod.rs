@@ -62,8 +62,7 @@ pub struct Peek {
     pub hangs: bool,
     handoff: Option<AnyWindowHandle>,
     last_tick: Option<Instant>,
-    /// Watches the modifier keys while the shortcut is held, and while the window goes
-    /// back with them still down.
+    /// Tracks pointer input and whether the modifiers stayed down for Keep peek.
     watch: Option<Task<()>>,
 }
 
@@ -342,11 +341,6 @@ pub async fn dismiss(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
 }
 
 async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
-    // A modifier can go up before the cold GUI subscribes to main-key releases.
-    let modifiers = cx.update(|cx| view.read(cx).hotkey.modifiers());
-    if !native::holds(modifiers) {
-        return Ok(());
-    }
     let action = cx.update(|cx| {
         view.update(cx, |app, cx| {
             let action = app.peek.gesture.press();
@@ -356,7 +350,7 @@ async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> 
                 Press::Reveal | Press::Continue => {}
             }
             if action != Press::Keep {
-                app.peek.watch = Some(watch(modifiers, cx));
+                app.peek.watch = Some(watch(app.hotkey.modifiers(), cx));
             }
             cx.notify();
             action
@@ -376,14 +370,19 @@ async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// The system reports only when the main key of a shortcut goes up. The pointer, too,
-/// must be followed while the shortcut is held.
+/// The daemon reports main-key releases. Losing a modifier only rules out Keep peek;
+/// pointer input must still work until the main key goes up.
 fn watch(modifiers: Modifiers, cx: &Context<Fleetop>) -> Task<()> {
     cx.spawn(async move |view, cx| {
-        while native::holds(modifiers) {
+        let mut watching_modifiers = true;
+        loop {
             #[cfg(windows)]
             native::run_due_timers();
             let Ok(input) = view.update(cx, |app, _| {
+                if watching_modifiers && !native::holds(modifiers) {
+                    app.peek.gesture.release(Release::Modifier);
+                    watching_modifiers = false;
+                }
                 (!app.peek.gesture.gone()).then(|| app.peek.input())
             }) else {
                 return;
@@ -397,9 +396,6 @@ fn watch(modifiers: Modifiers, cx: &Context<Fleetop>) -> Task<()> {
                 .timer(Duration::from_millis(10))
                 .await;
         }
-        let _ = view.update(cx, |app, _| {
-            app.peek.send(Event::Release(Release::Interrupted));
-        });
     })
 }
 

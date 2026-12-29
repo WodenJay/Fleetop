@@ -18,6 +18,10 @@ pub use protocol::incompatible;
 mod compatibility_tests;
 pub use installation::Component;
 mod autostart;
+#[cfg(any(unix, test))]
+mod cold_peek;
+#[cfg(windows)]
+mod peek_key;
 pub mod shortcut;
 mod tray;
 pub mod update;
