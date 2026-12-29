@@ -1,5 +1,5 @@
 use super::*;
-use fleetop_core::stats::{self, Period, Query, Report, Row, Totals, View};
+use fleetop_core::stats::{self, Calendar, Period, Query, Report, Reports, Row, Totals, View};
 
 use fleetop_core::daemon::NetworkUsage;
 use gpui_kit::component::{
@@ -36,6 +36,7 @@ pub(crate) struct Statistics {
     options: stats::Options,
     report: Option<Arc<Report>>,
     year: Option<Arc<Report>>,
+    pending: Option<String>,
     calendar_scope: Option<Query>,
     leaderboard: Option<Query>,
     by_model: bool,
@@ -48,15 +49,18 @@ pub(crate) struct Statistics {
     message: Option<String>,
 }
 
-type Reports = (Report, Option<Arc<Report>>);
-
 impl Statistics {
+    fn discard_results(&mut self) {
+        self.report = None;
+        self.year = None;
+        self.pending = None;
+    }
+
     fn begin(&mut self, change: impl FnOnce(&mut Self)) -> u64 {
         let previous = self.query.clone();
         change(self);
         if self.query != previous || (self.tab == Tab::Calendar && self.year.is_none()) {
-            self.report = None;
-            self.year = None;
+            self.discard_results();
         } else if self.tab != Tab::Calendar {
             self.year = None;
         }
@@ -73,15 +77,24 @@ impl Statistics {
         self.loading = false;
         self.updated = Some(Instant::now());
         match result {
-            Ok((mut report, year)) => {
+            Ok(Reports {
+                mut report,
+                year,
+                sync_pending,
+            }) => {
                 // Filter choices span all history, so they survive a change of query.
                 self.options = std::mem::take(&mut report.options);
                 self.report = Some(Arc::new(report));
-                self.year = year;
+                self.year = year.map(Arc::new);
+                self.pending = (!sync_pending.is_empty()).then(|| {
+                    format!(
+                        "Partial report: history is still syncing for {}.",
+                        sync_pending.join(", ")
+                    )
+                });
             }
             Err(e) => {
-                self.report = None;
-                self.year = None;
+                self.discard_results();
                 self.message = Some(e.to_string());
             }
         }
@@ -96,8 +109,7 @@ impl Statistics {
 
     fn clear_reports(&mut self) {
         self.options = Default::default();
-        self.report = None;
-        self.year = None;
+        self.discard_results();
     }
 
     fn reset(&mut self) {
@@ -243,28 +255,14 @@ impl Fleetop {
         let s = &mut self.stats;
         let request = s.begin(change);
         let query = s.query.clone();
-        let calendar = s.tab == Tab::Calendar;
-        let day = s.day.clone();
-        let reader = cx.background_executor().spawn(async move {
-            let report = stats::query(&query)?;
-            let year = if calendar {
-                let day = day
-                    .unwrap_or_else(|| stats::date((report.range.end - 1).max(report.range.start)));
-                let year = &day[..4];
-                let period = Period::Custom {
-                    from: format!("{year}-01-01"),
-                    to: format!("{year}-12-31"),
-                };
-                Some(Arc::new(stats::query(&Query {
-                    period,
-                    offset: 0,
-                    ..query
-                })?))
-            } else {
-                None
-            };
-            Ok((report, year))
-        });
+        let calendar = if s.tab == Tab::Calendar {
+            s.day.clone().map_or(Calendar::RangeEnd, Calendar::Day)
+        } else {
+            Calendar::Off
+        };
+        let reader = cx
+            .background_executor()
+            .spawn(async move { stats::query(&query, calendar) });
         cx.spawn(async move |this, cx| {
             let result = reader.await;
             let _ = this.update(cx, |app, cx| {
@@ -310,6 +308,9 @@ impl Fleetop {
             body = body.child(div().text_color(rgb(p.secondary)).child(msg.clone()));
         }
         if let Some(report) = s.report.as_deref() {
+            if let Some(pending) = &s.pending {
+                body = body.child(div().text_color(rgb(p.text)).child(pending.clone()));
+            }
             if narrow && report.totals.history_truncated {
                 body = body.child(
                     div()
@@ -363,7 +364,7 @@ impl Fleetop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Period, Report, Row, Statistics, Totals, View, stats};
+    use super::{Period, Report, Reports, Row, Statistics, Totals, View, stats};
 
     fn report(model: &str) -> Report {
         Report {
@@ -393,21 +394,50 @@ mod tests {
         }
     }
 
+    fn reports(model: &str, calendar: bool) -> Reports {
+        Reports {
+            report: report(model),
+            year: calendar.then(|| report(model)),
+            sync_pending: vec![],
+        }
+    }
+
+    #[test]
+    fn pending_history_stays_with_the_displayed_report() {
+        let mut s = Statistics::default();
+        let first = s.begin(|s| s.select_tab(super::Tab::Calendar));
+        let mut partial = reports("A", true);
+        partial.sync_pending.push("train".into());
+        assert!(s.finish(first, Ok(partial)));
+        assert!(s.pending.as_ref().unwrap().contains("train"));
+        assert!(s.report.is_some() && s.year.is_some());
+
+        let refresh = s.begin(|_| {});
+        assert!(s.pending.is_some());
+        let next = s.begin(|s| s.query.server = Some("eval".into()));
+        assert!(s.pending.is_none());
+        assert!(s.finish(next, Ok(reports("B", true))));
+        let mut stale = reports("A", true);
+        stale.sync_pending.push("train".into());
+        assert!(!s.finish(refresh, Ok(stale)));
+        assert!(s.pending.is_none());
+    }
+
     #[test]
     fn calendar_reuses_only_the_current_query_and_year() {
         let mut s = Statistics::default();
         assert!(!s.select_day("2025-02-04".into()));
         let first = s.begin(|_| {});
-        s.finish(first, Ok((report("A"), Some(Arc::new(report("A"))))));
+        s.finish(first, Ok(reports("A", true)));
         assert!(s.select_day("2025-03-10".into()));
         let refresh = s.begin(|_| {});
         assert!(s.report.is_some() && s.year.is_some());
         s.begin(|s| s.query.group = Some("Lab".into()));
         assert!(s.report.is_none() && s.year.is_none());
-        assert!(!s.finish(refresh, Ok((report("A"), Some(Arc::new(report("A")))))));
+        assert!(!s.finish(refresh, Ok(reports("A", true))));
         assert!(!s.select_day("2025-02-05".into()));
         let next = s.begin(|_| {});
-        s.finish(next, Ok((report("B"), Some(Arc::new(report("B"))))));
+        s.finish(next, Ok(reports("B", true)));
         assert!(!s.select_day("2024-12-31".into()));
     }
 
@@ -418,14 +448,14 @@ mod tests {
             move |s: &mut Statistics| s.explore(None, Some(model.into()), None, false)
         };
         let a = s.begin(select("A"));
-        s.finish(a, Ok((report("A"), None)));
+        s.finish(a, Ok(reports("A", false)));
         let b = s.begin(select("B"));
         assert_eq!(s.query.model.as_deref(), Some("B"));
         assert!(s.report.is_none() && s.loading);
         let c = s.begin(select("C"));
         assert!(s.report.is_none() && s.loading);
-        assert!(s.finish(c, Ok((report("C"), None))));
-        assert!(!s.finish(b, Ok((report("B"), None))));
+        assert!(s.finish(c, Ok(reports("C", false))));
+        assert!(!s.finish(b, Ok(reports("B", false))));
         assert_eq!(s.query.model.as_deref(), Some("C"));
         assert_eq!(s.report.as_ref().unwrap().models[0].name, "C");
         assert!(!s.loading);

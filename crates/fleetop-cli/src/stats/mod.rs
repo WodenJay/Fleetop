@@ -4,10 +4,7 @@ use crate::{
     Options,
     output::{self, Error},
 };
-use fleetop_core::{
-    daemon::Client,
-    stats::{self, Column, Period, Query, Row, View},
-};
+use fleetop_core::stats::{self, Column, Period, Query, Row, View};
 use std::{
     collections::BTreeMap,
     io::{self, IsTerminal, Write},
@@ -331,22 +328,20 @@ fn query(
     flags: &BTreeMap<String, String>,
 ) -> io::Result<ExitCode> {
     let view = query.view;
-    let mut errors = Vec::new();
-    if let Some(mut client) = Client::connect()? {
-        for alias in client.sync_stats()? {
-            if query.server.as_ref().is_none_or(|name| *name == alias) {
-                errors.push(Error {
-                    code: "sync_pending",
-                    message: format!(
-                        "{alias}: History sync pending. Run stats again for updated results."
-                    ),
-                    alias: Some(alias),
-                    vendor: None,
-                });
-            }
-        }
-    }
-    let mut report = stats::query(&query)?;
+    let stats::Reports {
+        mut report,
+        sync_pending,
+        ..
+    } = stats::query(&query, stats::Calendar::Off)?;
+    let errors: Vec<_> = sync_pending
+        .into_iter()
+        .map(|alias| Error {
+            code: "sync_pending",
+            message: format!("{alias}: History sync pending. Run stats again for updated results."),
+            alias: Some(alias),
+            vendor: None,
+        })
+        .collect();
     let ascending = flags.contains_key("--ascending")
         || (column.default_ascending() && !flags.contains_key("--descending"));
     let order = |a: &Row, b: &Row| {

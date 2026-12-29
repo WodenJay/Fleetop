@@ -350,5 +350,9 @@ fn stats_reports_pending_history_when_a_collector_has_not_acknowledged() {
     assert_eq!(reply["errors"][0]["code"], "sync_pending");
     assert_eq!(reply["errors"][0]["alias"], "train");
     assert_eq!(reply["data"]["view"], "Monitoring");
+    assert!(reply["data"].get("sync_pending").is_none());
+
+    let other = fleet.json(&["stats", "monitoring", "--server", "eval"], 0);
+    assert_eq!(other["status"], "success");
     std::fs::remove_file(fleet.0.path().join("train.hold-ready")).unwrap();
 }

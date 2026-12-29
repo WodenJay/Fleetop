@@ -36,18 +36,62 @@ impl Query {
     }
 }
 
-pub fn query(q: &Query) -> io::Result<Report> {
+pub enum Calendar {
+    Off,
+    RangeEnd,
+    Day(String),
+}
+
+pub struct Reports {
+    pub report: Report,
+    pub year: Option<Report>,
+    pub sync_pending: Vec<String>,
+}
+
+pub fn query(q: &Query, calendar: Calendar) -> io::Result<Reports> {
     q.validate_period()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let mut sync_pending = Vec::new();
+    if let Some(mut client) = crate::daemon::Client::connect()? {
+        sync_pending = client.sync_stats()?;
+        if let Some(server) = &q.server {
+            sync_pending.retain(|alias| alias == server);
+        }
+    }
+
+    // The report and its calendar must see the same history after a single sync.
     let aliases = crate::inventory::discover();
     let store = open()?;
-    store.db.execute_batch("BEGIN").map_err(io::Error::other)?;
-    let result = store.report(q, now(), &aliases).map_err(io::Error::other);
-    store
-        .db
-        .execute_batch("ROLLBACK")
-        .map_err(io::Error::other)?;
-    result
+    let transaction = store.db.unchecked_transaction().map_err(io::Error::other)?;
+    let now = now();
+    let read = |query: &Query| store.report(query, now, &aliases).map_err(io::Error::other);
+    let report = read(q)?;
+    let day = match calendar {
+        Calendar::Off => None,
+        Calendar::RangeEnd => Some(date((report.range.end - 1).max(report.range.start))),
+        Calendar::Day(day) => Some(day),
+    };
+    let year = if let Some(day) = day {
+        let year = day
+            .get(..4)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        Some(read(&Query {
+            period: Period::Custom {
+                from: format!("{year}-01-01"),
+                to: format!("{year}-12-31"),
+            },
+            offset: 0,
+            ..q.clone()
+        })?)
+    } else {
+        None
+    };
+    transaction.rollback().map_err(io::Error::other)?;
+    Ok(Reports {
+        report,
+        year,
+        sync_pending,
+    })
 }
 
 pub fn reset() -> io::Result<()> {

@@ -152,6 +152,7 @@ pub(super) fn header(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div 
         })
         .anchor(Anchor::TopRight);
     let view = cx.weak_entity();
+    let partial = s.pending.is_some();
     let export = Button::new("stats-export")
         .small()
         .icon(Icon::new(IconName::Download))
@@ -160,7 +161,12 @@ pub(super) fn header(app: &Fleetop, narrow: bool, cx: &Context<Fleetop>) -> Div 
         .dropdown_menu(move |mut menu, _, _| {
             for format in ["CSV", "JSON"] {
                 let target = view.clone();
-                menu = menu.item(PopupMenuItem::new(format).on_click(move |_, _, cx| {
+                let label = if partial {
+                    format!("{format} (partial)")
+                } else {
+                    format.to_owned()
+                };
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
                     let _ = target.update(cx, |app, cx| app.export_stats(format, cx));
                 }));
             }
@@ -480,6 +486,7 @@ impl Fleetop {
         let Some(report) = self.stats.report.clone() else {
             return;
         };
+        let partial = self.stats.pending.is_some();
         let filename = format!(
             "fleetop-{}.{}",
             stats::date(report.range.start),
@@ -496,7 +503,13 @@ impl Fleetop {
                         } else {
                             serde_json::to_vec_pretty(&report)?
                         };
-                        std::fs::write(&path, bytes).map(|_| format!("Saved {}", path.display()))
+                        std::fs::write(&path, bytes).map(|_| {
+                            if partial {
+                                format!("Saved partial report to {}", path.display())
+                            } else {
+                                format!("Saved {}", path.display())
+                            }
+                        })
                     })
                     .await
                 }
