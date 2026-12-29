@@ -3,14 +3,14 @@ members = ["crates/fleetop-core", "crates/fleetop-gui", "crates/fleetop-cli"]
 resolver = "3"
 
 [workspace.package]
-version = "1.3.3"
+version = "1.3.4"
 edition = "2024"
 rust-version = "1.101"
 license = "MIT"
 repository = "https://github.com/WodenJay/Fleetop"
 
 [workspace.dependencies]
-fleetop-core = { path = "crates/fleetop-core", version = "=1.3.3" }
+fleetop-core = { path = "crates/fleetop-core", version = "=1.3.4" }
 
 # Keep source locations for Fleetop without linking debug info for its dependencies.
 [profile.dev.package."*"]
