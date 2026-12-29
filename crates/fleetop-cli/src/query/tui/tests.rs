@@ -231,6 +231,30 @@ fn paused_resource_switch_takes_only_the_first_matching_list() {
 }
 
 #[test]
+fn paused_monitoring_change_takes_the_first_replacement_then_holds() {
+    let mut app = App::default();
+    app.change(View::Devices);
+    app.receive_list(mixed(), false);
+    app.press(KeyCode::Char('p'));
+
+    let train = || {
+        let mut status = single_mode("cpu_only");
+        status.servers.truncate(1);
+        status
+    };
+    assert!(app.receive_list(train(), false));
+    assert_eq!(app.view, View::Status);
+    assert!(app.subscription().options.cpu);
+    assert!(app.receive_list(single_mode("cpu_only"), false));
+    assert!(!app.receive_list(train(), false));
+    let frame = screen(&mut app, 120, 32);
+    assert!(
+        frame.contains("PAUSED") && frame.contains("eval"),
+        "{frame}"
+    );
+}
+
+#[test]
 fn only_status_and_inspect_subscribe_to_cpu_readings() {
     let mut app = App::default();
     assert!(app.subscription().options.cpu);
@@ -266,7 +290,7 @@ fn single_mode(mode: &str) -> Status {
 #[test]
 fn live_monitoring_changes_force_available_views_and_hide_shortcuts() {
     let mut app = App::default();
-    app.update(single_mode("gpu_only"), std::time::Instant::now());
+    app.receive_list(single_mode("gpu_only"), false);
     app.press(KeyCode::Char('r'));
     let gpu = screen(&mut app, 120, 24);
     assert!(
@@ -274,7 +298,7 @@ fn live_monitoring_changes_force_available_views_and_hide_shortcuts() {
         "{gpu}"
     );
     app.press(KeyCode::Char('4'));
-    app.update(single_mode("cpu_only"), std::time::Instant::now());
+    app.receive_list(single_mode("cpu_only"), false);
     app.press(KeyCode::Char('r'));
     app.press(KeyCode::Char('5'));
     let cpu = screen(&mut app, 120, 24);
@@ -282,7 +306,7 @@ fn live_monitoring_changes_force_available_views_and_hide_shortcuts() {
     for text in ["GPU", "H100", "Devices", "Free", "PS", " free"] {
         assert!(!cpu.contains(text), "{cpu}");
     }
-    app.update(cpu_status(), std::time::Instant::now());
+    app.receive_list(cpu_status(), false);
     assert!(screen(&mut app, 120, 24).contains("r GPU/CPU"));
 }
 
@@ -291,7 +315,7 @@ fn gpu_only_keeps_job_details_without_cpu_columns_history_or_sort() {
     let mut app = App::default();
     app.change(View::Ps);
     app.filters.edit(View::Ps, "--sort cpu").unwrap();
-    app.update(single_mode("gpu_only"), std::time::Instant::now());
+    app.receive_list(single_mode("gpu_only"), false);
     let jobs = screen(&mut app, 120, 24);
     assert!(
         jobs.contains("fit") && !jobs.to_lowercase().contains("cpu") && !jobs.contains("63%"),
@@ -312,7 +336,7 @@ fn gpu_only_keeps_job_details_without_cpu_columns_history_or_sort() {
 #[test]
 fn monitoring_change_keeps_unrelated_edits_but_closes_disabled_actions() {
     let mut app = App::default();
-    app.update(mixed(), std::time::Instant::now());
+    app.receive_list(mixed(), false);
     screen(&mut app, 100, 24);
     for c in ":edit note".chars() {
         app.press(KeyCode::Char(c));
@@ -321,25 +345,25 @@ fn monitoring_change_keeps_unrelated_edits_but_closes_disabled_actions() {
     for c in "keep me".chars() {
         app.press(KeyCode::Char(c));
     }
-    app.update(single_mode("gpu_only"), std::time::Instant::now());
+    app.receive_list(single_mode("gpu_only"), false);
     assert!(screen(&mut app, 100, 24).contains("keep me"));
     app.press(KeyCode::Esc);
     for c in ":add alert".chars() {
         app.press(KeyCode::Char(c));
     }
     app.press(KeyCode::Enter);
-    app.update(single_mode("cpu_only"), std::time::Instant::now());
+    app.receive_list(single_mode("cpu_only"), false);
     assert!(app.panel.is_none());
 }
 
 #[test]
 fn filter_draft_survives_switch_to_cpu_only_without_device_hints() {
     let mut app = App::default();
-    app.update(mixed(), std::time::Instant::now());
+    app.receive_list(mixed(), false);
     for c in "f--group Lab".chars() {
         app.press(KeyCode::Char(c));
     }
-    app.update(single_mode("cpu_only"), std::time::Instant::now());
+    app.receive_list(single_mode("cpu_only"), false);
     let frame = screen(&mut app, 100, 24);
     assert!(
         frame.contains("--group Lab") && frame.contains("--pinned"),
@@ -354,7 +378,7 @@ fn filter_draft_survives_switch_to_cpu_only_without_device_hints() {
 #[test]
 fn cpu_only_palette_and_statistics_keep_groups_without_device_actions() {
     let mut app = App::default();
-    app.update(single_mode("cpu_only"), std::time::Instant::now());
+    app.receive_list(single_mode("cpu_only"), false);
     screen(&mut app, 100, 24);
     for query in [
         "add alert",
@@ -584,9 +608,9 @@ fn direct_inspect_keeps_following_its_alias_across_refreshes() {
     app.filters.options.fresh = true;
     app.inspect();
     assert!(app.detail_subscription("train").options.fresh);
-    app.update(mixed(), std::time::Instant::now());
+    app.receive_list(mixed(), false);
     screen(&mut app, 125, 30);
-    app.update(mixed(), std::time::Instant::now());
+    app.receive_list(mixed(), false);
     let frame = screen(&mut app, 125, 30);
     assert_eq!(app.selected, Some(Key::server("train")), "{frame}");
     assert!(frame.contains("$ fleetop inspect train --tui"));
@@ -655,7 +679,7 @@ fn live_bars_ease_but_numbers_and_missing_readings_change_immediately() {
     next.servers[0].devices[0].memory.used_mib = Some(8192);
     next.servers[0].devices[1].memory.used_mib = None;
     let now = std::time::Instant::now();
-    app.update(next, now);
+    app.show_list(next, now);
     app.tick(now + Duration::from_millis(90));
     let mid = screen(&mut app, 130, 25);
     let row = mid.lines().find(|s| s.contains("8/8G")).unwrap();
@@ -703,7 +727,7 @@ fn live_sort_keeps_the_focused_reading_in_place() {
     for d in &mut next.servers[1].devices {
         d.utilization_percent = Some(90);
     }
-    app.update(next, std::time::Instant::now());
+    app.receive_list(next, false);
     let after = screen(&mut app, 110, 10);
     assert_eq!(
         after.lines().position(|l| l.contains('▶')),

@@ -29,33 +29,7 @@ fn readings(s: &Status) -> impl Iterator<Item = (Key, &Memory)> {
 }
 
 impl App {
-    pub(super) fn update(&mut self, next: Status, now: Instant) {
-        if self.monitoring != next.monitoring() {
-            self.monitoring = next.monitoring();
-            if !self.available(self.view) {
-                self.view = View::Status;
-                self.pan = 0;
-                self.local_sort = None;
-                self.reverse = false;
-            }
-            if self.monitoring != Monitoring::Both {
-                self.cpu = !self.monitoring.gpu();
-            }
-            if !self.monitoring.cpu() {
-                for filters in [&mut self.filters, &mut self.initial] {
-                    if filters.sort.as_deref() == Some("cpu") {
-                        filters.sort = None;
-                    }
-                }
-            }
-            self.detail = None;
-            self.panel = self.panel.take().filter(|p| p.keep_edit(self.monitoring));
-            self.hover.clear();
-            self.tip_index = 0;
-            self.detail_scroll = 0;
-            self.reveal = true;
-            self.revision += 1;
-        }
+    pub(super) fn show_list(&mut self, next: Status, now: Instant) {
         self.bars = Transition::default();
         if let Some(last) = &self.status {
             let prior: BTreeMap<_, _> = readings(last).collect();

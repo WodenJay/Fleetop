@@ -15,6 +15,31 @@ pub(super) struct Query {
     pub options: StatusOptions,
 }
 
+#[derive(Default)]
+pub(super) struct ListFeed {
+    revision: u64,
+    has_result: bool,
+}
+
+impl ListFeed {
+    fn refresh(&mut self) {
+        self.revision += 1;
+    }
+
+    fn replace(&mut self) {
+        self.refresh();
+        self.has_result = false;
+    }
+
+    fn admit(&mut self, held: bool) -> bool {
+        if held && self.has_result {
+            return false;
+        }
+        self.has_result = true;
+        true
+    }
+}
+
 struct Metadata {
     inventory: Vec<String>,
     org: Organization,
@@ -86,7 +111,7 @@ impl App {
                 .collect();
         }
         let mut options = self.active_filters(self.view).query(self.view);
-        if self.revision != 0 {
+        if self.feed.revision != 0 {
             options.fresh = false;
         }
         Query { aliases, options }
@@ -95,7 +120,7 @@ impl App {
     pub(super) fn detail_subscription(&self, alias: &str) -> Query {
         let mut options = self.active_filters(View::Inspect).query(View::Inspect);
         options.fresh &=
-            self.revision == 0 && self.filters.options.inspect && self.status.is_none();
+            self.feed.revision == 0 && self.filters.options.inspect && self.status.is_none();
         Query {
             aliases: vec![alias.to_owned()],
             options,
@@ -158,26 +183,46 @@ impl App {
         if self.origin.is_none() {
             self.tiles.clear();
         }
-        self.revision += 1;
+        self.feed.replace();
     }
 
     pub(super) fn receive_list(&mut self, next: Status, busy: bool) -> bool {
-        // Pause holds updates to the same query, never the first result of a replacement.
-        let changed = next.monitoring() != self.monitoring;
-        if self.status.is_some()
-            && !changed
-            && !self.mode_changed
-            && (self.paused || self.panel.is_some() || busy)
-        {
+        if next.monitoring() != self.monitoring {
+            self.monitoring = next.monitoring();
+            if !self.available(self.view) {
+                self.view = View::Status;
+                self.pan = 0;
+                self.local_sort = None;
+                self.reverse = false;
+            }
+            if self.monitoring != Monitoring::Both {
+                self.cpu = !self.monitoring.gpu();
+            }
+            if !self.monitoring.cpu() {
+                for filters in [&mut self.filters, &mut self.initial] {
+                    if filters.sort.as_deref() == Some("cpu") {
+                        filters.sort = None;
+                    }
+                }
+            }
+            self.detail = None;
+            self.panel = self.panel.take().filter(|p| p.keep_edit(self.monitoring));
+            self.hover.clear();
+            self.tip_index = 0;
+            self.detail_scroll = 0;
+            self.reveal = true;
+            // The mode announcement came from the old query. Also admit the
+            // first result with the new query's filters, even while paused.
+            self.feed.replace();
+        } else if !self.feed.admit(self.paused || self.panel.is_some() || busy) {
             return false;
         }
-        self.mode_changed = changed;
-        self.update(next, Instant::now());
+        self.show_list(next, Instant::now());
         true
     }
 
     fn interact(&mut self, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
-        let mut revision = self.revision;
+        let mut revision = self.feed.revision;
         let mut list = monitor(self.subscription());
         let mut detail = None;
         let mut target = None;
@@ -185,8 +230,8 @@ impl App {
         let mut busy = false;
         let mut dirty = true;
         loop {
-            if revision != self.revision {
-                revision = self.revision;
+            if revision != self.feed.revision {
+                revision = self.feed.revision;
                 list = monitor(self.subscription());
                 dirty = true;
             }
@@ -206,7 +251,7 @@ impl App {
                 let frame = frame?;
                 if let Some(meta) = frame.metadata {
                     if self.hidden && self.inventory != meta.inventory {
-                        self.revision += 1;
+                        self.feed.refresh();
                     }
                     self.inventory = meta.inventory;
                     self.org = meta.org;
@@ -253,7 +298,7 @@ impl App {
                     }
                     _ => "Command failed. Check the connection and try again.".into(),
                 });
-                self.revision += 1;
+                self.feed.refresh();
                 dirty = true;
             }
             dirty |= self.tick(Instant::now());
@@ -316,9 +361,9 @@ pub(in crate::query) fn run(
     if view == View::Inspect {
         app.selected = Some(Key::server(&app.filters.aliases[0]));
         app.inspect();
-    } else {
-        app.change(view);
-        app.revision = 0;
+    } else if app.available(view) {
+        app.view = view;
+        app.reveal = true;
     }
     {
         let _screen = Screen;
