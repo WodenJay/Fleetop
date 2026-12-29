@@ -34,11 +34,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         id: cache
         with:
-          shared-key: release-${{ matrix.target }}
+          shared-key: release-${{ matrix.target }}${{ runner.os == 'Windows' && hashFiles('packaging/build.sh') || '' }}
           lookup-only: true
       - if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libssl-dev libvulkan1
       - if: steps.cache.outputs.cache-hit != 'true'
-        run: cargo +stable build --workspace --locked --release
+        shell: bash
+        run: bash packaging/build.sh
