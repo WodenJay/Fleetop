@@ -766,6 +766,11 @@ function Test-Interaction($process) {
                     Click 968 24
                     Capture settings
                 }
+                if ($state -eq 'keep') {
+                    Click 27 $(if ($Mode -eq 'overview') { 163 } else { 173 })
+                    $null = Move-Pointer 600 60
+                    Capture picked
+                }
                 # Simulate activation only inside the fixture, never take desktop focus.
                 if ($state -eq 'active') { Send-Input $window 0x006 1 0 }
                 Show-FromTray '--press'
@@ -787,6 +792,7 @@ function Test-Interaction($process) {
                     if ((Changes peek-inactive peek-scrolled 200 160 1000 300) -lt 300) { throw 'A tall Peek did not scroll' }
                     $window = $main
                 }
+                if ($state -eq 'keep' -and (Changes peek-active peek-keep 190 100 1000 300) -gt 50) { throw 'Peek did not hide the selection' }
                 if ($state -eq 'settings' -and (Changes peek-active peek-settings 190 100 1000 300) -gt 50) { throw 'Peek did not hide Settings' }
                 if ($state -eq 'detail') {
                     $window = $peek
@@ -818,6 +824,13 @@ function Test-Interaction($process) {
                 if ($window -eq [IntPtr]::Zero) { throw 'Main window did not reopen' }
                 Capture "restored-$state"
                 Assert-OneActivationRequest $window "restoring from Peek ($state)"
+                if ($state -eq 'keep') {
+                    if ((Changes picked restored-keep 380 730 340 40) -gt 50) { throw 'The selection did not return with the main window' }
+                    Send-Input $window 0x100 27 1
+                    Send-Input $window 0x101 27 1
+                    Capture restored-keep
+                    if ((Changes picked restored-keep 380 730 340 40) -lt 50) { throw 'Esc did not clear the selection' }
+                }
                 if ($state -eq 'settings') {
                     # The fixture resizes a new window, which narrows the sidebar.
                     if ((Changes settings restored-settings 890 190 190 420) -gt 50) { throw 'Settings did not return with the main window' }

@@ -26,6 +26,12 @@ pub(crate) struct Selection {
     /// Whether the last copy found free devices, shown briefly in the bar.
     #[serde(skip)]
     copied: Option<(bool, Instant)>,
+    /// The picks of the main window while a peek has its own.
+    #[serde(skip)]
+    stashed: Option<Box<Selection>>,
+    /// Whether these are picks of the main window, whose bar fades with its pages.
+    #[serde(skip)]
+    fades: bool,
 }
 
 impl Selection {
@@ -52,6 +58,33 @@ impl Selection {
 
     pub(crate) fn retain_visible(&mut self, layout: &Layout) {
         self.aliases.retain(|alias| !layout.hidden.contains(alias));
+        if let Some(stashed) = &mut self.stashed {
+            stashed.retain_visible(layout);
+        }
+    }
+
+    /// A peek starts without picks.
+    pub(crate) fn stash(&mut self) {
+        let mut main = std::mem::take(self);
+        main.fades = true;
+        self.stashed = Some(Box::new(main));
+    }
+
+    /// Gives the main window its picks back, or those of the peek if they are to `carry`
+    /// over.
+    pub(crate) fn unstash(&mut self, carry: bool) {
+        let stashed = self.stashed.take();
+        if !carry || self.is_empty() {
+            *self = stashed.map_or_else(Self::default, |main| *main);
+        }
+    }
+
+    /// The picks to show in the bar, which may be fading out as a peek opens.
+    fn shown(&self) -> &Self {
+        self.stashed
+            .as_deref()
+            .filter(|_| self.is_empty())
+            .unwrap_or(self)
     }
 
     fn toggle(&mut self, alias: &str) {
@@ -116,8 +149,15 @@ impl Fleetop {
         cx.notify();
     }
 
-    pub(super) fn selection_bar(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.selection.is_empty() {
+    /// `pages` is how solid the pages of the main window are.
+    pub(super) fn selection_bar(
+        &self,
+        pages: f32,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let selection = self.selection.shown();
+        let opacity = if selection.fades { pages } else { 1. };
+        if selection.is_empty() || opacity == 0. {
             return None;
         }
         let p = palette(cx);
@@ -129,9 +169,10 @@ impl Fleetop {
         let qualified = self
             .sessions
             .hosts()
-            .any(|h| self.selection.contains(&h.alias) && h.vendor_labels());
+            .any(|h| selection.contains(&h.alias) && h.vendor_labels());
         let bar = row()
             .id("selection-bar")
+            .opacity(opacity)
             .occlude()
             .gap(dp(10.))
             .py(dp(6.))
@@ -145,7 +186,7 @@ impl Fleetop {
             .child(
                 div()
                     .text_color(rgb(p.secondary))
-                    .child(format!("{} selected", self.selection.len())),
+                    .child(format!("{} selected", selection.len())),
             )
             .when(self.layout.shared.monitoring().gpu(), |bar| {
                 bar.child(
@@ -263,6 +304,26 @@ mod tests {
         selection.toggle("c");
         selection.extend(&["a", "b", "d", "e"], "e");
         assert_eq!(picked(&selection), [false, true, false, true, true, true]);
+    }
+
+    #[test]
+    fn a_peek_hides_the_picks_of_the_main_window_until_it_returns() {
+        let mut selection = Selection::default();
+        selection.toggle("main");
+        selection.stash();
+        assert!(selection.is_empty());
+        selection.unstash(true);
+        assert_eq!(selection.targets(), ["main"]);
+
+        selection.stash();
+        selection.toggle("peek");
+        selection.unstash(false);
+        assert_eq!(selection.targets(), ["main"]);
+
+        selection.stash();
+        selection.toggle("peek");
+        selection.unstash(true);
+        assert_eq!(selection.targets(), ["peek"]);
     }
 
     #[test]

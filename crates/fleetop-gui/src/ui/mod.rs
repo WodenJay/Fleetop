@@ -364,7 +364,7 @@ impl Render for Fleetop {
                     .overflow_hidden()
                     .when(!covered, |root| {
                         root.child(self.dashboard(width, &filter, tile, window, cx))
-                            .children(self.selection_bar(cx))
+                            .children(self.selection_bar(pages, cx))
                             .children(layer)
                     })
                     .when(self.stats.open && pages > 0., |root| {

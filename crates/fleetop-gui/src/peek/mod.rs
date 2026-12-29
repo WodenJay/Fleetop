@@ -205,11 +205,13 @@ impl Fleetop {
         }
         self.peek.tiled = true;
         self.overlays.stash();
+        self.selection.stash();
         cx.notify();
     }
 
     fn leave_for_main(&mut self, cx: &mut Context<Self>) {
         self.peek.tiled = false;
+        self.selection.unstash(true);
         if self.overlays.unstash(true) {
             // The page open in the peek stays open in the main window.
             self.peek.gesture.carry_page();
@@ -222,6 +224,7 @@ impl Fleetop {
     fn leave_peek(&mut self) {
         if std::mem::take(&mut self.peek.tiled) {
             self.overlays.unstash(false);
+            self.selection.unstash(false);
         }
         self.end_peek();
     }
