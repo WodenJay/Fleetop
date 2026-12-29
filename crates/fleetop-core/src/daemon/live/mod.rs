@@ -527,7 +527,7 @@ impl Live {
                             if let Some(stream) =
                                 self.readings.lock().unwrap().streams.get_mut(&alias)
                             {
-                                stream.recording.history(&mut history);
+                                stream.history(&mut history);
                             }
                             futures_lite::future::yield_now().await;
                             continue;
@@ -578,18 +578,11 @@ impl Live {
             return;
         };
         let evidence = match reading {
-            Ok(mut sample) => {
+            Ok(sample) => {
                 let Some(stream) = streams.get_mut(alias) else {
                     return;
                 };
-                stream.recording.sample(&sample.latest, sample.deferred);
-                if let Some(rules) = document.settings.ignored.get(alias) {
-                    sample.latest.apply_rules(rules);
-                }
-                sample.latest.destination = host.destination;
-                let live = stream.apply(*sample, host);
-                document.settings.monitoring().restrict(host);
-                live
+                stream.apply(*sample, host, &document.settings)
             }
             Err(monitor::Failure { message, transient }) => {
                 streams.remove(alias);
@@ -772,7 +765,7 @@ impl Readings {
         self.confirmations.reconcile(&self.document, &next);
         self.traffic.configure(&next.settings.organization);
         for (alias, stream) in &mut self.streams {
-            stream.recording.configure(alias, &next.settings)
+            stream.configure(alias, &next.settings)
         }
         self.document = next;
         self.refresh_streams();

@@ -1,9 +1,9 @@
-use super::{Document, Live, Readings, Snapshot, monitor};
+use super::{Document, Live, Readings, Settings, Snapshot, monitor};
 use std::sync::Arc;
 use time::OffsetDateTime;
 
 pub(super) struct Stream {
-    pub(super) recording: super::recording::Recording,
+    recording: super::recording::Recording,
     control: async_channel::Sender<Option<OffsetDateTime>>,
     state: State,
 }
@@ -32,7 +32,17 @@ impl Stream {
         let _ = self.control.force_send(active.then_some(now));
     }
 
-    fn ready(&mut self, ticket: OffsetDateTime) -> bool {
+    pub(super) fn configure(&mut self, alias: &str, settings: &Settings) {
+        self.recording.configure(alias, settings);
+    }
+
+    pub(super) fn history(&mut self, batch: &mut monitor::history::History) {
+        self.recording.history(batch);
+    }
+
+    fn ready(&mut self, ticket: OffsetDateTime, truncated: Option<crate::stats::Range>) -> bool {
+        // Even a superseded wake closes its archive before the next sample arrives.
+        self.recording.ready(truncated);
         if !matches!(self.state, State::Waking { ticket: expected, .. } if expected == ticket) {
             return false;
         }
@@ -42,7 +52,17 @@ impl Stream {
 
     // Only live readings advance an alert. An ordinary frame received before
     // the matching acknowledgement may still belong to the previous viewer.
-    pub(super) fn apply(&self, mut sample: monitor::Reading, host: &mut Snapshot) -> bool {
+    pub(super) fn apply(
+        &mut self,
+        mut sample: monitor::Reading,
+        host: &mut Snapshot,
+        settings: &Settings,
+    ) -> bool {
+        self.recording.sample(&sample.latest, sample.deferred);
+        if let Some(rules) = settings.ignored.get(&host.alias) {
+            sample.latest.apply_rules(rules);
+        }
+        sample.latest.destination = host.destination;
         let cutoff = self.cutoff();
         if !sample.deferred
             && let Some(at) = cutoff
@@ -51,6 +71,7 @@ impl Stream {
         }
         let live = !sample.deferred && cutoff.is_none();
         sample.apply(host);
+        settings.monitoring().restrict(host);
         live
     }
 
@@ -157,10 +178,10 @@ impl Live {
         truncated: Option<crate::stats::Range>,
     ) {
         let mut r = self.readings.lock().unwrap();
-        if r.streams.get_mut(alias).is_some_and(|stream| {
-            stream.recording.ready(truncated);
-            stream.ready(ticket)
-        }) {
+        if r.streams
+            .get_mut(alias)
+            .is_some_and(|stream| stream.ready(ticket, truncated))
+        {
             // Acknowledge sync waiters without publishing a second dashboard
             // frame: readiness by itself is not a new observation.
             self.changed.notify_all();
@@ -215,6 +236,74 @@ mod tests {
     }
 
     #[test]
+    fn superseded_wake_records_history_before_the_deferred_sample() {
+        use crate::{stats, transport::Traffic};
+        use monitor::Update;
+        let home = crate::support::Home::new();
+        let path = home.path().join("statistics.sqlite");
+        let settings = Settings::default();
+        let (control, _demand) = async_channel::bounded(1);
+        let mut stream = Stream {
+            recording: super::super::recording::Recording::new(
+                "lab",
+                &settings,
+                &Traffic::test(&path),
+            ),
+            control,
+            state: State::Streaming,
+        };
+        let at = |sec| OffsetDateTime::from_unix_timestamp(sec).unwrap();
+        stream.request(false, at(1));
+        stream.request(true, at(31));
+        stream.request(false, at(32));
+        stream.request(true, at(33));
+
+        let mut host = Snapshot::default();
+        for event in monitor::sample_updates(
+            "@fleetop:deferred 31000000000 1000
+@fleetop:gpu
+@fleetop:end
+@fleetop:history 31000000000 31000
+@fleetop:state
+@fleetop:gpu
+@fleetop:end
+@fleetop:points
+10000 20
+20000 30
+@fleetop:ready 31000000000",
+        ) {
+            match event {
+                Update::Sample(sample) => assert!(!stream.apply(*sample, &mut host, &settings)),
+                Update::History(mut batch) => stream.history(&mut batch),
+                Update::Ready(ticket, gap) => assert!(!stream.ready(ticket, gap)),
+            }
+        }
+        assert_eq!(host.last_seen, Some(at(30)));
+        let store = stats::Store::open(&path).unwrap();
+        let observed = || {
+            store
+                .report(
+                    &stats::Query {
+                        view: stats::View::Monitoring,
+                        period: stats::Period::All,
+                        ..Default::default()
+                    },
+                    40,
+                    &[],
+                )
+                .unwrap()
+                .totals
+                .observed_seconds
+        };
+        assert_eq!(observed(), 20);
+        assert!(stream.ready(at(33), None));
+        let mut live = monitor::Reading::default();
+        live.latest.last_seen = Some(at(40));
+        assert!(stream.apply(live, &mut host, &settings));
+        assert_eq!(observed(), 30);
+    }
+
+    #[test]
     fn only_the_current_wake_can_release_live_evidence() {
         let (control, _demand) = async_channel::bounded(1);
         let mut stream = Stream {
@@ -231,8 +320,9 @@ mod tests {
         stream.request(true, at(2));
         stream.request(false, at(3));
         stream.request(true, at(4));
-        assert!(!stream.ready(at(2)));
+        assert!(!stream.ready(at(2), None));
 
+        let settings = Settings::default();
         let mut host = Snapshot::default();
         let reading = |sec, deferred| {
             let mut sample = monitor::Reading::default();
@@ -240,12 +330,12 @@ mod tests {
             sample.deferred = deferred;
             sample
         };
-        assert!(!stream.apply(reading(5, false), &mut host));
+        assert!(!stream.apply(reading(5, false), &mut host, &settings));
         assert_eq!(host.last_seen, Some(at(1)));
-        assert!(stream.ready(at(4)));
-        assert!(!stream.apply(reading(3, true), &mut host));
+        assert!(stream.ready(at(4), None));
+        assert!(!stream.apply(reading(3, true), &mut host, &settings));
         assert_eq!(host.last_seen, Some(at(3)));
-        assert!(stream.apply(reading(6, false), &mut host));
+        assert!(stream.apply(reading(6, false), &mut host, &settings));
         assert_eq!(host.last_seen, Some(at(6)));
     }
 }
