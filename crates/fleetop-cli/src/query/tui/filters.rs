@@ -138,7 +138,9 @@ impl super::App {
 impl Filters {
     pub fn select_group(&mut self, name: &str) {
         self.aliases.clear();
-        self.options.scope.groups.clear();
+        let pinned = self.options.scope.pinned;
+        self.options.scope = Default::default();
+        self.options.scope.pinned = pinned;
         if !name.is_empty() {
             self.options.scope.groups.push(name.to_owned());
         }

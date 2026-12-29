@@ -100,21 +100,45 @@ fn monitor(query: Query) -> Receiver<io::Result<Reading>> {
 }
 
 impl App {
-    pub(super) fn subscription(&self) -> Query {
-        let mut aliases = self.filters.aliases.clone();
-        if self.hidden && aliases.is_empty() {
-            aliases = self
-                .inventory
-                .iter()
-                .filter(|a| self.filters.options.scope.matches(&self.org, a))
-                .cloned()
-                .collect();
-        }
+    fn list_aliases<'a>(
+        &'a self,
+        inventory: &'a [String],
+        org: &'a Organization,
+    ) -> impl Iterator<Item = &'a String> {
+        let expand = self.hidden && self.filters.aliases.is_empty();
+        let aliases = if expand {
+            inventory
+        } else {
+            &self.filters.aliases
+        };
+        aliases
+            .iter()
+            .filter(move |a| !expand || self.filters.options.scope.matches(org, a))
+    }
+
+    pub(super) fn subscription(&mut self) -> Query {
+        self.filters.options.scope.bind(&self.org);
+        let aliases = self
+            .list_aliases(&self.inventory, &self.org)
+            .cloned()
+            .collect();
         let mut options = self.active_filters(self.view).query(self.view);
         if self.feed.revision != 0 {
             options.fresh = false;
         }
         Query { aliases, options }
+    }
+
+    fn update_inventory(&mut self, inventory: Vec<String>, org: Organization) {
+        if self
+            .list_aliases(&self.inventory, &self.org)
+            .ne(self.list_aliases(&inventory, &org))
+        {
+            self.feed.refresh();
+        }
+        self.filters.options.scope.bind(&org);
+        self.inventory = inventory;
+        self.org = org;
     }
 
     pub(super) fn detail_subscription(&self, alias: &str) -> Query {
@@ -250,11 +274,7 @@ impl App {
             if let Ok(frame) = list.try_recv() {
                 let frame = frame?;
                 if let Some(meta) = frame.metadata {
-                    if self.hidden && self.inventory != meta.inventory {
-                        self.feed.refresh();
-                    }
-                    self.inventory = meta.inventory;
-                    self.org = meta.org;
+                    self.update_inventory(meta.inventory, meta.org);
                     self.alerts = meta.alerts;
                 }
                 dirty |= self.receive_list(frame.status, busy);
@@ -327,12 +347,13 @@ impl Drop for Screen {
 pub(in crate::query) fn run(
     command: &str,
     aliases: Vec<String>,
-    query: StatusOptions,
+    mut query: StatusOptions,
     flags: &ReportFlags,
     no_color: bool,
     monitoring: Monitoring,
 ) -> io::Result<ExitCode> {
-    let _client = Client::start()?;
+    let mut client = Client::start()?;
+    client.bind_scope(&mut query.scope)?;
     let initial = Filters {
         aliases,
         options: query,
@@ -375,4 +396,75 @@ pub(in crate::query) fn run(
         file.save(&app.prefs)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fleetop_core::settings::PINNED;
+
+    #[test]
+    fn hidden_list_follows_group_membership_across_a_rename() {
+        let inventory = vec![String::from("train"), String::from("eval")];
+        let mut org = Organization::default();
+        org.register(inventory.iter().map(String::as_str));
+        org.new_group_for("train", "Lab").unwrap();
+        org.hidden.insert("eval".into());
+        let mut app = App {
+            hidden: true,
+            inventory: inventory.clone(),
+            org: org.clone(),
+            ..Default::default()
+        };
+        app.filters.select_group("Lab");
+        assert_eq!(app.subscription().aliases, ["train"]);
+
+        app.feed.admit(false);
+        app.paused = true;
+        org.move_to_group("Lab", &["eval".into()]).unwrap();
+        app.update_inventory(inventory.clone(), org.clone());
+        assert_eq!(app.feed.revision, 1);
+        assert_eq!(app.subscription().aliases, ["train", "eval"]);
+        assert!(!app.feed.admit(app.paused));
+
+        org.rename_group("Lab", "Research").unwrap();
+        org.create_group("Lab").unwrap();
+        app.update_inventory(inventory.clone(), org.clone());
+        assert_eq!(app.feed.revision, 1);
+        assert_eq!(app.subscription().aliases, ["train", "eval"]);
+        assert_eq!(app.subscription().options.scope.groups, ["Research"]);
+
+        org.move_to_group("Lab", &["eval".into()]).unwrap();
+        app.update_inventory(inventory, org);
+        assert_eq!(app.feed.revision, 2);
+        assert_eq!(app.subscription().aliases, ["train"]);
+        app.filters.select_group("Lab");
+        assert_eq!(app.subscription().aliases, ["eval"]);
+    }
+
+    #[test]
+    fn hidden_pinned_list_refreshes_only_when_its_targets_change() {
+        let inventory = vec![String::from("train")];
+        let mut app = App {
+            hidden: true,
+            inventory: inventory.clone(),
+            ..Default::default()
+        };
+        app.filters.options.scope.pinned = true;
+        assert!(app.subscription().aliases.is_empty());
+        let mut org = Organization::default();
+        org.place("train", PINNED, None);
+        app.update_inventory(inventory, org.clone());
+        assert_eq!(app.feed.revision, 1);
+        assert_eq!(app.subscription().aliases, ["train"]);
+        org.rename("train", "Demo");
+        app.update_inventory(vec!["train".into(), "eval".into()], org.clone());
+        assert_eq!(app.feed.revision, 1);
+
+        app.filters.aliases = vec!["train".into()];
+        org.unpin("train");
+        app.update_inventory(vec!["train".into()], org);
+        assert_eq!(app.feed.revision, 1);
+        assert_eq!(app.subscription().aliases, ["train"]);
+    }
 }

@@ -187,6 +187,13 @@ impl Client {
             .next_status()
     }
 
+    pub fn bind_scope(&mut self, scope: &mut crate::settings::GroupScope) -> io::Result<()> {
+        if scope.needs_binding() {
+            scope.bind(&self.settings()?.1.organization);
+        }
+        Ok(())
+    }
+
     pub fn subscribe(&mut self, aliases: Vec<String>) -> Subscription<'_> {
         Subscription {
             client: self,
@@ -525,10 +532,8 @@ impl Subscription<'_> {
     }
 
     fn read(&mut self, wait: bool) -> io::Result<Status> {
-        if self.after.is_none() && !self.options.scope.groups.is_empty() {
-            self.options
-                .scope
-                .bind(&self.client.settings()?.1.organization);
+        if self.after.is_none() {
+            self.client.bind_scope(&mut self.options.scope)?;
         }
         self.client.frame(&mut self.after, |after| Request::Status {
             aliases: self.aliases.clone(),

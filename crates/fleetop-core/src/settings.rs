@@ -114,12 +114,27 @@ pub struct GroupScope {
 }
 
 impl GroupScope {
-    pub(crate) fn bind(&mut self, organization: &Organization) {
-        self.ids = self
-            .groups
-            .iter()
-            .map(|name| organization.group_id(name).to_owned())
-            .collect();
+    pub(crate) fn needs_binding(&self) -> bool {
+        !self.groups.is_empty() && self.ids.is_empty()
+    }
+
+    /// Follow the original groups across renames, even if an old name is reused.
+    pub fn bind(&mut self, organization: &Organization) {
+        if self.needs_binding() {
+            self.ids = self
+                .groups
+                .iter()
+                .map(|name| organization.group_id(name).to_owned())
+                .collect();
+        } else {
+            for (name, id) in self.groups.iter_mut().zip(&self.ids) {
+                if let Some(current) = organization.group_name(id)
+                    && name != current
+                {
+                    current.clone_into(name);
+                }
+            }
+        }
     }
 
     pub fn matches(&self, organization: &Organization, alias: &str) -> bool {
@@ -147,7 +162,10 @@ impl Organization {
     }
 
     pub(crate) fn current_group<'a>(&'a self, previous: &Self, name: &str) -> Option<&'a str> {
-        let id = previous.group_id(name);
+        self.group_name(previous.group_id(name))
+    }
+
+    fn group_name(&self, id: &str) -> Option<&str> {
         self.groups
             .iter()
             .find(|g| g.id.as_deref().unwrap_or(&g.name) == id)
