@@ -17,11 +17,24 @@ run_cargo() {
     fi
 }
 
+# Buffer each read so a failed attempt can't leak partial JSON to the caller.
+gh_read() {
+    local delay output
+    for delay in 0 5 10 20 40; do
+        if (( delay )); then sleep "$delay" || return 1; fi
+        if output=$(gh "$@"); then
+            printf '%s\n' "$output"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Match the push, not a PR, rehearsal, or another commit on the same ref.
 wait_for_ci() {
     local workflow=$1 ref=$2 run='' state failed job deadline=$((SECONDS + 180))
     while [[ -z $run ]]; do
-        run=$(gh run list -w "$workflow" --event push --commit "$sha" \
+        run=$(gh_read run list -w "$workflow" --event push --commit "$sha" \
             --json headBranch,databaseId --jq "[.[] | select(.headBranch == \"$ref\")][0].databaseId // empty")
         [[ -n $run ]] && break
         (( SECONDS < deadline )) || die "Timed out locating $workflow for $ref at $sha; CI status unknown"
@@ -31,7 +44,7 @@ wait_for_ci() {
     echo "$workflow: $url"
     deadline=$((SECONDS + 7200))
     while (( SECONDS < deadline )); do
-        state=$(gh run view "$run" --json status,conclusion,jobs) || die "Cannot query CI; check $url"
+        state=$(gh_read run view "$run" --json status,conclusion,jobs) || die "Cannot query CI; check $url"
         failed=$(jq -r '.jobs[] | select(.status == "completed" and .conclusion != "success") |
             "\(.name): \(.conclusion) \([.steps[]? | select(.conclusion == "failure") | .name] | join(", "))"' <<< "$state")
         if [[ -n $failed ]] || jq -e '.status == "completed" and .conclusion != "success"' <<< "$state" >/dev/null; then
@@ -55,7 +68,7 @@ wait_for_ci() {
 verify_release() {
     local tag=$1 version=${1#v} crate
     source packaging/assets.sh "$tag"
-    gh release view "$tag" --json tagName,isDraft,assets,body,url | jq -er --arg tag "$tag" --args '
+    gh_read release view "$tag" --json tagName,isDraft,assets,body,url | jq -er --arg tag "$tag" --args '
         select(.tagName == $tag and (.isDraft | not) and (.body | contains("## CHANGELOG"))) |
         select(([.assets[].name] | sort) == ($ARGS.positional | sort)) | .url' "${files[@]}" SHA256SUMS SHA256SUMS.sig
     for crate in fleetop-core fleetop-gui fleetop-cli; do
