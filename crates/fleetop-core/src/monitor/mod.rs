@@ -412,6 +412,60 @@ mod history_tests {
     }
 
     #[test]
+    fn history_keeps_original_positions_when_inventory_rows_are_rejected() {
+        let mut samples = Vec::new();
+        for update in sample_updates(
+            "@fleetop:history 100000000000 50000
+@fleetop:state
+@fleetop:gpu
+@fleetop:source nvidia
+0,T4,-,-,16384,Disabled,GPU-a
+0,T4,-,-,16384,Disabled,GPU-b
+1,T4,-,-,16384,Disabled,GPU-c
+bad,T4,-,-,16384
+@fleetop:gpu-status 0
+@fleetop:source ascend
+0,910,-,-,32768
+@fleetop:gpu-status 9
+@fleetop:source amd
+0,MI300,-,-,65536
+@fleetop:gpu-status 0
+@fleetop:end
+@fleetop:points
+20000 50 45,0, 45,0, 12,512, 34,0, 56,0, 78,1024,55,99
+30000 75 45,0, 45,0,
+@fleetop:state
+@fleetop:gpu
+@fleetop:source nvidia
+0,T4,-,-,16384,Disabled,GPU-a
+1,T4,-,-,16384,Disabled,GPU-a
+@fleetop:gpu-status 0
+@fleetop:end
+@fleetop:points
+40000 60 10,0, 20,0,
+@fleetop:ready 100000000000",
+        ) {
+            if let Update::History(mut batch) = update {
+                batch.visit(|s| samples.push(s.clone()));
+            }
+        }
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0].cpu_percent, Some(50));
+        assert!(samples[0].inventory_failed());
+        let [t4, amd] = samples[0].gpus.as_slice() else {
+            panic!()
+        };
+        assert_eq!(t4.id.physical, "GPU-c");
+        assert_eq!(t4.utilization, Some(12));
+        assert_eq!(amd.utilization, Some(78));
+        assert_eq!(amd.memory.used_mib, Some(1024));
+        assert_eq!(amd.power_w, Some(99.));
+        assert_eq!(samples[1].cpu_percent, Some(60));
+        assert!(samples[1].inventory_failed());
+        assert!(samples[1].gpus.is_empty());
+    }
+
+    #[test]
     fn wake_reports_masked_history_separately_from_live_samples() {
         let data = b"@fleetop:history 100000000000 50000
 @fleetop:state

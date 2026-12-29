@@ -7,6 +7,7 @@ use time::{Duration, OffsetDateTime};
 pub(crate) struct History {
     anchor: OffsetDateTime,
     template: Snapshot,
+    slots: Vec<bool>,
     points: Vec<String>,
 }
 
@@ -33,10 +34,13 @@ impl History {
                 .next()
                 .and_then(|s| s.parse().ok())
                 .filter(|v| *v <= 100);
-            if fields.clone().count() != sample.gpus.len() {
+            if fields.clone().count() != self.slots.len() {
                 continue;
             }
-            for (g, field) in sample.gpus.iter_mut().zip(fields) {
+            let kept = fields
+                .zip(&self.slots)
+                .filter_map(|(field, keep)| keep.then_some(field));
+            for (g, field) in sample.gpus.iter_mut().zip(kept) {
                 let mut values = field.split(',');
                 g.utilization = values
                     .next()
@@ -124,7 +128,7 @@ impl<'a> Archive<'a> {
                 }
             }
             _ => {
-                let mut template = self.decoder.read(&line)?.latest;
+                let (mut template, slots) = self.decoder.read_template(&line)?;
                 for (pid, hash) in self.digests.drain(..) {
                     if let Some(job) = template
                         .processes
@@ -142,6 +146,7 @@ impl<'a> Archive<'a> {
                 self.batch = Some(Box::new(History {
                     anchor: self.anchor,
                     template,
+                    slots,
                     points: Vec::new(),
                 }));
             }

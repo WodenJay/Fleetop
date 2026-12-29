@@ -4,7 +4,7 @@ use crate::model::{Cause, DeviceId, Gpu, Measurement, Memory, Snapshot, Vendor};
 // rows before exiting with an error, including during a driver reset.
 pub(super) struct Inventory {
     pub vendor: Vendor,
-    devices: Vec<Gpu>,
+    devices: Vec<(Gpu, Option<usize>)>,
     malformed: bool,
     ambiguous: std::collections::BTreeSet<String>,
     no_devices: bool,
@@ -23,26 +23,26 @@ impl Inventory {
         }
     }
 
-    pub fn read(&mut self, row: &str) {
+    pub fn read(&mut self, row: &str, slot: Option<usize>) {
         if row.trim().is_empty() {
             return;
         }
         if self.vendor == Vendor::Nvidia && row.trim() == "No devices were found" {
             self.no_devices = true;
         } else if let Some(gpu) = device(self.vendor, row, &mut self.readings) {
-            for other in &self.devices {
+            for (other, _) in &self.devices {
                 if other.id == gpu.id || other.index == gpu.index {
                     self.ambiguous.insert(other.index.clone());
                     self.ambiguous.insert(gpu.index.clone());
                 }
             }
-            self.devices.push(gpu);
+            self.devices.push((gpu, slot));
         } else {
             self.malformed = true;
         }
     }
 
-    pub fn finish(&mut self, host: &mut Snapshot, status: &str) {
+    pub fn finish(&mut self, host: &mut Snapshot, status: &str, mut slots: Option<&mut [bool]>) {
         let reason = if status == "127" {
             Cause::ToolAbsent
         } else if self.no_devices && self.devices.is_empty() && !self.malformed {
@@ -53,7 +53,8 @@ impl Inventory {
             Cause::NoDevices
         } else {
             if !self.ambiguous.is_empty() {
-                self.devices.retain(|g| !self.ambiguous.contains(&g.index));
+                self.devices
+                    .retain(|(g, _)| !self.ambiguous.contains(&g.index));
                 self.readings
                     .retain(|(index, _, _)| !self.ambiguous.contains(index));
                 self.malformed = true;
@@ -61,7 +62,12 @@ impl Inventory {
             if self.malformed || self.no_devices {
                 host.report(self.vendor, None, Measurement::Inventory, Cause::Malformed);
             }
-            host.gpus.append(&mut self.devices);
+            host.gpus.extend(self.devices.drain(..).map(|(gpu, slot)| {
+                if let (Some(slots), Some(slot)) = (&mut slots, slot) {
+                    slots[slot] = true;
+                }
+                gpu
+            }));
             for (index, field, code) in self.readings.drain(..) {
                 host.report(self.vendor, Some(index), field, code);
             }

@@ -59,6 +59,7 @@ pub(super) struct Decoder<'a> {
     alias: &'a str,
     user: &'a str,
     current: Option<Frame>,
+    slots: Option<Vec<bool>>,
     previous: system::Counters,
     timing: Timing,
     trends: Vec<Snapshot>,
@@ -105,10 +106,17 @@ impl<'a> Decoder<'a> {
             alias,
             user,
             current: None,
+            slots: None,
             previous: system::Counters::default(),
             timing: Timing::Live,
             trends: Vec::new(),
         }
+    }
+
+    pub(super) fn read_template(&mut self, line: &str) -> Option<(Snapshot, Vec<bool>)> {
+        self.slots.get_or_insert_default();
+        let template = self.read(line)?.latest;
+        Some((template, self.slots.take()?))
     }
 
     pub(super) fn read(&mut self, line: &str) -> Option<super::Reading> {
@@ -121,6 +129,9 @@ impl<'a> Decoder<'a> {
                 self.timing = sampled_at(value).map_or(Timing::Invalid, Timing::Trend);
             }
             "@fleetop:gpu" => {
+                if let Some(slots) = &mut self.slots {
+                    slots.clear();
+                }
                 self.current = Some(Frame {
                     host: Snapshot {
                         after_incomplete_frame: self.current.is_some(),
@@ -155,14 +166,14 @@ impl<'a> Decoder<'a> {
                     trends: std::mem::take(&mut self.trends),
                 });
             }
-            _ => self.current.as_mut()?.read(line),
+            _ => self.current.as_mut()?.read(line, self.slots.as_mut()),
         }
         None
     }
 }
 
 impl Frame {
-    fn read(&mut self, line: &str) {
+    fn read(&mut self, line: &str, slots: Option<&mut Vec<bool>>) {
         match line {
             marker if let Some(source) = marker.strip_prefix("@fleetop:source ") => {
                 self.inventory = match source {
@@ -177,7 +188,7 @@ impl Frame {
             }
             marker if let Some(status) = marker.strip_prefix("@fleetop:gpu-status ") => {
                 if let Some(inventory) = &mut self.inventory {
-                    inventory.finish(&mut self.host, status);
+                    inventory.finish(&mut self.host, status, slots.map(Vec::as_mut_slice));
                 }
                 self.section = Section::Ignore;
             }
@@ -191,7 +202,19 @@ impl Frame {
                     self.processes.read(&mut self.host, vendor, line);
                 }
                 Section::System => self.system.read(&mut self.host, line),
-                Section::Gpu if let Some(inventory) = &mut self.inventory => inventory.read(line),
+                Section::Gpu => {
+                    // stream.sh reserves a point field before we know whether
+                    // the device, its identity or even the source is valid.
+                    let slot = slots
+                        .filter(|_| (5..=7).contains(&line.split(',').count()))
+                        .map(|slots| {
+                            slots.push(false);
+                            slots.len() - 1
+                        });
+                    if let Some(inventory) = &mut self.inventory {
+                        inventory.read(line, slot);
+                    }
+                }
                 Section::Conditions if let Some(inventory) = &self.inventory => {
                     gpu::conditions(&mut self.host, inventory.vendor, line);
                 }
