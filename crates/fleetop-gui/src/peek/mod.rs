@@ -145,14 +145,17 @@ impl Peek {
     pub fn tick(&mut self, window: &Window, cx: &mut Context<Fleetop>) -> Option<(Drawn, Pose)> {
         self.frame?;
         // Wait until this first frame is presented so the desktop never flashes through.
-        if let Some(main) = self.handoff.take() {
+        if let Some(main) = self.handoff {
             let view = cx.entity();
             cx.defer(move |cx| {
                 let _ = main.update(cx, |_, window, cx| {
                     view.update(cx, |app, cx| {
-                        // Only now, so that the main window never shows a tile.
+                        if app.peek.handoff != Some(main) {
+                            return;
+                        }
                         if app.handoff_to_peek(window, cx) {
-                            app.enter_peek(cx);
+                            app.peek.handoff = None;
+                            app.sync_peek_content(cx);
                         } else {
                             app.peek.send(Event::Stay);
                         }
@@ -198,25 +201,30 @@ fn desktop_scale(window: &Window) -> f32 {
 
 /// What a peek shows differs from the main window, which gets its own state back.
 impl Fleetop {
-    fn enter_peek(&mut self, cx: &mut Context<Self>) {
-        if self.peek.pose().travel > 0. {
+    // A queued Keep peek can reverse direction before the first frame. Only
+    // stash or restore when the content actually changes hands.
+    fn sync_peek_content(&mut self, cx: &mut Context<Self>) {
+        let tile = self.peek.gesture.needs_tile(self.peek.handoff.is_some());
+        if tile == self.peek.tiled {
+            return;
+        }
+        if tile {
+            if self.peek.pose().travel > 0. {
+                self.fade_changed_grid(cx);
+            }
+            self.peek.tiled = true;
+            self.overlays.stash();
+            self.selection.stash();
+        } else {
+            self.peek.tiled = false;
+            self.selection.unstash(true);
+            if self.overlays.unstash(true) {
+                // The page open in the peek stays open in the main window.
+                self.peek.gesture.carry_page();
+                self.close_pages(cx);
+            }
             self.fade_changed_grid(cx);
         }
-        self.peek.tiled = true;
-        self.overlays.stash();
-        self.selection.stash();
-        cx.notify();
-    }
-
-    fn leave_for_main(&mut self, cx: &mut Context<Self>) {
-        self.peek.tiled = false;
-        self.selection.unstash(true);
-        if self.overlays.unstash(true) {
-            // The page open in the peek stays open in the main window.
-            self.peek.gesture.carry_page();
-            self.close_pages(cx);
-        }
-        self.fade_changed_grid(cx);
         cx.notify();
     }
 
@@ -344,10 +352,8 @@ async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> 
     let action = cx.update(|cx| {
         view.update(cx, |app, cx| {
             let action = app.peek.gesture.press();
-            match action {
-                Press::Keep => app.leave_for_main(cx),
-                Press::Return => app.enter_peek(cx),
-                Press::Reveal | Press::Continue => {}
+            if matches!(action, Press::Keep | Press::Return) {
+                app.sync_peek_content(cx);
             }
             if action != Press::Keep {
                 app.peek.watch = Some(watch(app.hotkey.modifiers(), cx));
@@ -442,8 +448,7 @@ async fn reveal(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()>
     let shown = main.update(cx, |_, window, cx| {
         (Placement::capture(window, cx), desktop_scale(window))
     });
-    // No desktop content needs covering. Finish before a queued Keep peek can
-    // restore the selection and pages that enter_peek stashes.
+    // No desktop content needs covering. Finish before a queued Keep peek.
     if minimized.is_some()
         && !main.update(cx, |_, window, cx| {
             view.update(cx, |app, cx| app.handoff_to_peek(window, cx))
@@ -473,7 +478,7 @@ async fn reveal(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()>
                     frame.launch_from(icon, screen.work);
                     app.peek.gesture.start_minimized();
                 }
-                app.enter_peek(cx);
+                app.sync_peek_content(cx);
             }
             app.peek.frame = Some(frame);
             app.peek.height = None;

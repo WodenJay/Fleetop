@@ -81,6 +81,11 @@ impl Gesture {
         matches!(self.phase, Phase::Opening | Phase::Handoff)
     }
 
+    /// The main window must keep its content until the first peek frame covers it.
+    pub fn needs_tile(&self, awaiting_handoff: bool) -> bool {
+        !awaiting_handoff && matches!(self.phase, Phase::Opening | Phase::Handoff | Phase::Closing)
+    }
+
     pub fn gone(&self) -> bool {
         self.phase == Phase::Gone
     }
@@ -238,6 +243,23 @@ mod tests {
         assert_eq!(gesture.settle(), Some(Settled::Gone));
         assert_eq!(gesture.settle(), None);
         assert_eq!(gesture.press(), Press::Reveal);
+    }
+
+    #[test]
+    fn keep_peek_before_the_first_frame_never_switches_to_a_tile() {
+        let mut gesture = Gesture::default();
+        gesture.press();
+        gesture.start_handoff();
+        assert!(!gesture.needs_tile(true));
+        gesture.release(Release::MainKey);
+        assert!(gesture.needs_tile(false));
+        assert_eq!(gesture.press(), Press::Keep);
+        assert!(!gesture.needs_tile(true));
+        assert!(!gesture.needs_tile(false));
+
+        assert_eq!(gesture.press(), Press::Return);
+        assert!(!gesture.needs_tile(true));
+        assert!(gesture.needs_tile(false));
     }
 
     #[test]
