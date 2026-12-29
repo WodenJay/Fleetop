@@ -59,16 +59,13 @@ impl Display {
     }
 
     fn numbers(&self, name: &str) -> anyhow::Result<Vec<u32>> {
+        self.property(self.root, name, AtomEnum::CARDINAL)
+    }
+
+    fn property(&self, window: u32, name: &str, kind: AtomEnum) -> anyhow::Result<Vec<u32>> {
         let reply = self
             .connection
-            .get_property(
-                false,
-                self.root,
-                self.atom(name)?,
-                AtomEnum::CARDINAL,
-                0,
-                1024,
-            )?
+            .get_property(false, window, self.atom(name)?, kind, 0, 1024)?
             .reply()?;
         Ok(reply.value32().context("wrong property format")?.collect())
     }
@@ -171,6 +168,33 @@ impl Native {
         Ok(())
     }
 
+    pub fn minimized(&self) -> bool {
+        // ICCCM-only window managers expose IconicState but no EWMH hidden flag.
+        const ICONIC_STATE: u32 = 3;
+        if self
+            .display
+            .property(self.window, "WM_STATE", AtomEnum::ANY)
+            .is_ok_and(|state| state.first() == Some(&ICONIC_STATE))
+        {
+            return true;
+        }
+        // Unmapped windows can also be withdrawn or on another desktop.
+        let Ok(hidden) = self.display.atom("_NET_WM_STATE_HIDDEN") else {
+            return false;
+        };
+        self.display
+            .property(self.window, "_NET_WM_STATE", AtomEnum::ATOM)
+            .is_ok_and(|states| states.contains(&hidden))
+    }
+
+    pub fn icon_bounds(&self) -> Option<Bounds<DevicePixels>> {
+        let geometry = self
+            .display
+            .property(self.window, "_NET_WM_ICON_GEOMETRY", AtomEnum::CARDINAL)
+            .ok()?;
+        icon_geometry(&geometry)
+    }
+
     pub fn prepare_handoff(&self) -> Option<Bounds<DevicePixels>> {
         let connection = &self.display.connection;
         let attributes = connection.get_window_attributes(self.window).ok()?;
@@ -235,6 +259,17 @@ impl Native {
     }
 }
 
+fn icon_geometry(values: &[u32]) -> Option<Bounds<DevicePixels>> {
+    let &[x, y, width, height] = values else {
+        return None;
+    };
+    let (x, y) = (x as i32, y as i32);
+    let (width, height) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+    x.checked_add(width)?;
+    y.checked_add(height)?;
+    (width > 0 && height > 0).then(|| area(x, y, width, height))
+}
+
 /// Whether all of `modifiers` are down. If the server does not answer, the release of
 /// the main key still ends the peek.
 pub fn holds(modifiers: Modifiers) -> bool {
@@ -253,5 +288,21 @@ impl Screen {
         let display = Display::shared()?;
         let pointer = display.connection.query_pointer(display.root)?.reply()?;
         display.screen(pointer.root_x.into(), pointer.root_y.into(), scale)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_geometry_requires_one_nonempty_desktop_rectangle() {
+        assert_eq!(
+            icon_geometry(&[(-48_i32) as u32, 8, 32, 24]),
+            Some(area(-48, 8, 32, 24))
+        );
+        assert_eq!(icon_geometry(&[0, 8, 0, 24]), None);
+        assert_eq!(icon_geometry(&[0, 8, 32, 24, 1]), None);
+        assert_eq!(icon_geometry(&[i32::MAX as u32, 8, 32, 24]), None);
     }
 }

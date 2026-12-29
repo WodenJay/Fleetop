@@ -57,6 +57,8 @@ pub struct Gesture {
     progress: f32,
     /// From the peek at 0 to the main window at 1.
     travel: Spring,
+    /// Always heads away from the taskbar, even when Keep peek changes the destination.
+    launch: Spring,
     /// How solid the pages of the main window are.
     pages: Spring,
 }
@@ -70,6 +72,7 @@ impl Gesture {
             Phase::Closing => self.from.closing(self.progress),
         };
         pose.travel = self.travel.at();
+        pose.launch = self.launch.at();
         pose.pages = self.pages.at();
         pose
     }
@@ -88,7 +91,12 @@ impl Gesture {
             Phase::Gone => false,
             // Nothing is left to see once the box is closed, wherever it was going.
             Phase::Closing => self.progress < 1.,
-            _ => self.progress < 1. || self.travel.moving() || self.pages.moving(),
+            _ => {
+                self.progress < 1.
+                    || self.travel.moving()
+                    || self.launch.moving()
+                    || self.pages.moving()
+            }
         }
     }
 
@@ -120,6 +128,14 @@ impl Gesture {
         }
     }
 
+    pub fn start_minimized(&mut self) {
+        self.start(Phase::Handoff);
+        self.from = Pose::OPEN;
+        self.progress = 1.;
+        self.launch = Spring::resting(1.);
+        self.launch.aim(0.);
+    }
+
     pub fn start_handoff(&mut self) {
         *self = Self {
             phase: Phase::Handoff,
@@ -127,6 +143,7 @@ impl Gesture {
             from: Pose::OPEN,
             progress: 1.,
             travel: Spring::resting(1.),
+            launch: Spring::default(),
             pages: Spring::resting(1.),
         };
         self.aim(0.);
@@ -170,6 +187,7 @@ impl Gesture {
         let dt = dt.as_secs_f32();
         self.progress = (self.progress + dt / duration).min(1.);
         self.travel.advance(dt, FLIGHT);
+        self.launch.advance(dt, FLIGHT);
         self.pages.advance(dt, PAGES);
     }
 

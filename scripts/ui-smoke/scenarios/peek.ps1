@@ -1,6 +1,6 @@
 Assert-OneActivationRequest $window 'startup'
-foreach ($state in 'inactive','active','interrupted','keep','settings','detail','tray') {
-    $keeps = $state -in 'keep','settings','detail'
+foreach ($state in 'minimized','minimized-keep','inactive','active','interrupted','keep','settings','detail','tray') {
+    $keeps = $state -in 'minimized-keep','keep','settings','detail'
     if ($state -eq 'settings') {
         Open-Settings
         Capture settings
@@ -10,6 +10,11 @@ foreach ($state in 'inactive','active','interrupted','keep','settings','detail',
         $null = Move-Pointer 600 60
         Capture picked
     }
+    if ($state -eq 'minimized-keep') { Set-Content "$root\taskbar-button" 1 }
+    if ($state -like 'minimized*') {
+        [void][Shot]::ShowWindow($window,7) # SW_SHOWMINNOACTIVE
+        if (![Shot]::IsIconic($window)) { throw 'Fixture did not minimize' }
+    }
     # Simulate activation only inside the fixture, never take desktop focus.
     if ($state -eq 'active') { Send-Input $window 0x006 1 0 }
     Show-FromTray '--press'
@@ -18,7 +23,8 @@ foreach ($state in 'inactive','active','interrupted','keep','settings','detail',
     if ($peek -eq [IntPtr]::Zero) { throw "Peek window missing ($state)" }
     Wait-Frames $peek 650
     Save-Frame $peek "$shots\peek-$state.png"
-    if ([Shot]::IsWindowVisible($window)) { throw 'Main window still visible during Peek' }
+    if ([Shot]::IsWindowVisible($window)) { throw "Main window still visible during Peek ($state)" }
+    if ($state -eq 'minimized-keep') { Remove-Item "$root\taskbar-button" }
     if ($state -eq 'inactive' -and $Mode -eq 'cards') {
         # The cards do not fit on the screen.
         $main = $window
@@ -68,6 +74,10 @@ foreach ($state in 'inactive','active','interrupted','keep','settings','detail',
     $window = $process.MainWindowHandle
     if ($window -eq [IntPtr]::Zero) { throw 'Main window did not reopen' }
     Capture "restored-$state"
+    if ($state -like 'minimized*') {
+        if ([Shot]::IsIconic($window)) { throw "Main window still minimized ($state)" }
+        Assert-OriginalBounds
+    }
     Assert-OneActivationRequest $window "restoring from Peek ($state)"
     if ($state -eq 'keep') {
         if ((Changes picked restored-keep 380 730 340 40) -gt 50) { throw 'The selection did not return with the main window' }

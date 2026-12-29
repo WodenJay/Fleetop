@@ -45,6 +45,15 @@ impl Native {
         }
     }
 
+    pub fn minimized(&self) -> bool {
+        self.0.isMiniaturized()
+    }
+
+    pub fn icon_bounds(&self) -> Option<Bounds<DevicePixels>> {
+        // AppKit exposes no screen rectangle for a window's Dock tile.
+        None
+    }
+
     pub fn prepare_handoff(&self) -> Option<Bounds<DevicePixels>> {
         if !self.0.isVisible() || self.0.isMiniaturized() {
             return None;

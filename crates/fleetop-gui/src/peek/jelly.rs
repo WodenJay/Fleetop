@@ -29,6 +29,8 @@ pub struct Pose {
     pub tall: f32,
     /// Fraction of the distance back to the main window.
     pub travel: f32,
+    /// Fraction of the distance still to fly from a minimized window.
+    pub launch: f32,
     /// Opacity of the pages open in the main window. A peek shows only the grid.
     pub pages: f32,
     wide: f32,
@@ -49,6 +51,7 @@ impl Pose {
     const fn all(share: f32) -> Self {
         Self {
             travel: 0.,
+            launch: 0.,
             pages: 0.,
             tall: share,
             wide: share,
@@ -66,6 +69,7 @@ impl Pose {
         Self {
             travel: self.travel,
             pages: self.pages,
+            launch: self.launch,
             // Height leads and bounces harder; width follows about 7% later.
             tall: toward(self.tall, spring(progress, BOUNCE + 0.3)),
             wide: toward(self.wide, spring(1. - (1. - progress) / 0.93, BOUNCE)),
@@ -81,6 +85,7 @@ impl Pose {
         Self {
             travel: self.travel,
             pages: self.pages,
+            launch: self.launch,
             tall: self.tall * left,
             wide: self.wide * left,
             // Fades only once the box is small.
@@ -96,11 +101,18 @@ impl Pose {
         Self {
             travel: self.travel,
             pages: self.pages,
+            launch: self.launch,
             tall: toward(self.tall),
             wide: toward(self.wide),
             opacity: toward(self.opacity),
             shadow: toward(self.shadow),
         }
+    }
+
+    /// Fade early so a growing icon never obscures a readable grid.
+    pub fn tile_opacity(self) -> f32 {
+        let progress = ((1. - self.launch) * 4.).min(1.);
+        progress * progress * (3. - 2. * progress)
     }
 
     pub fn shape(self, size: Size<Pixels>) -> Shape {
@@ -139,6 +151,7 @@ pub struct Placement {
     pub bounds: Bounds<Pixels>,
     pub zoom: f32,
     pub clip_top: Pixels,
+    pub logo: Option<Bounds<Pixels>>,
 }
 
 /// Where the animation plays, in native desktop coordinates.
@@ -149,11 +162,18 @@ pub struct Frame {
     /// The app at rest.
     pub content: Bounds<DevicePixels>,
     source: Bounds<DevicePixels>,
+    launch: Option<Launch>,
     source_scale: f32,
     work_top: DevicePixels,
     scale: f32,
     /// The tallest the content may become. The stage has room for it from the start.
     cap: DevicePixels,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Launch {
+    bounds: Bounds<DevicePixels>,
+    logo: bool,
 }
 
 impl Frame {
@@ -178,6 +198,7 @@ impl Frame {
             ),
             content,
             source: content,
+            launch: None,
             source_scale: scale,
             work_top: work.top(),
             scale,
@@ -220,22 +241,58 @@ impl Frame {
         self.stage = self.stage.union(&main.dilate(padding));
     }
 
+    /// The taskbar button is larger than the icon at its centre.
+    pub fn launch_from(&mut self, icon: Option<Bounds<DevicePixels>>, work: Bounds<DevicePixels>) {
+        let side = device(20., self.scale);
+        let origin = if let Some(button) = icon {
+            Bounds::centered_at(button.center(), size(side, side))
+        } else {
+            let width = device_share(self.content.size.width, 0.17);
+            Bounds::new(
+                point(work.center().x - width / 2, work.bottom() - side),
+                size(width, side),
+            )
+        };
+        self.stage = self.stage.union(&origin);
+        self.launch = Some(Launch {
+            bounds: origin,
+            logo: icon.is_some(),
+        });
+    }
+
     /// Stage-local bounds of the live app, before the spring or closing clip.
     pub fn layout(&self, pose: Pose, stage_scale: f32) -> Placement {
         let end = self.hit().to_pixels(stage_scale);
         let start = (self.source - self.stage.origin).to_pixels(stage_scale);
         let t = pose.travel;
-        let bounds = Bounds::from_corners(
-            end.origin + (start.origin - end.origin) * t,
-            end.bottom_right() + (start.bottom_right() - end.bottom_right()) * t,
-        );
+        let towards = |from: Bounds<Pixels>, to: Bounds<Pixels>, t: f32| {
+            Bounds::from_corners(
+                from.origin + (to.origin - from.origin) * t,
+                from.bottom_right() + (to.bottom_right() - from.bottom_right()) * t,
+            )
+        };
+        let mut bounds = towards(end, start, t);
+        let mut zoom = (self.scale + (self.source_scale - self.scale) * t) / stage_scale;
+        let mut logo = None;
+        if let Some(origin) = self.launch.filter(|_| pose.launch > 0.) {
+            let launch = (origin.bounds - self.stage.origin).to_pixels(stage_scale);
+            let width = bounds.size.width;
+            bounds = towards(bounds, launch, pose.launch);
+            // Preserve the grid's column count throughout the expansion.
+            zoom *= bounds.size.width / width;
+            if origin.logo && pose.tile_opacity() < 1. {
+                let side = bounds.size.height.min(launch.size.height * 2.4);
+                logo = Some(Bounds::centered_at(bounds.center(), size(side, side)));
+            }
+        }
         // A move may start on a display above the target, but the closing clip
         // still ends at the target screen edge.
         let top = (self.work_top - self.stage.top()).0 as f32;
         Placement {
             bounds,
-            zoom: (self.scale + (self.source_scale - self.scale) * t) / stage_scale,
-            clip_top: px(top * (1. - t) / stage_scale),
+            zoom,
+            logo,
+            clip_top: px(top * (1. - t) * (1. - pose.launch) / stage_scale),
         }
     }
 }
@@ -305,6 +362,64 @@ mod tests {
 
         let frame = Frame::peek(work, 1.5, px(5000.));
         assert_eq!(frame.content, area(-2850, 78, 2700, 1710));
+    }
+
+    #[test]
+    fn a_minimized_window_flies_from_its_icon_but_keep_peek_goes_home() {
+        use crate::peek::gesture::{Gesture, Press, Release};
+        use std::time::Duration;
+
+        let work = area(0, 0, 1920, 1040);
+        let home = area(80, 140, 1000, 600);
+        let mut frame = Frame::peek(work, 1., px(1000.));
+        frame.resize(frame.share(px(200.)));
+        frame.extend_from(home, 1.);
+        frame.launch_from(Some(area(18, 1040, 44, 40)), work);
+        let desktop = |gesture: &Gesture| {
+            frame.layout(gesture.pose(), 1.).bounds.to_device_pixels(1.) + frame.stage.origin
+        };
+        let mut gesture = Gesture::default();
+        gesture.press();
+        gesture.start_minimized();
+        let icon = desktop(&gesture);
+        assert_eq!(icon.center(), point(DevicePixels(40), DevicePixels(1060)));
+        assert_eq!(frame.stage.intersect(&icon), icon);
+        assert_eq!(
+            frame.layout(gesture.pose(), 1.).logo.unwrap().size,
+            size(px(20.), px(20.))
+        );
+        assert_eq!(gesture.pose().pages, 0.);
+        gesture.advance(Duration::from_millis(60));
+        let flying = desktop(&gesture);
+        assert!(flying.top() < icon.top() && flying.top() > frame.content.top());
+        assert!(
+            flying.size.width > icon.size.width && flying.size.width < frame.content.size.width
+        );
+        gesture.release(Release::MainKey);
+        gesture.advance(Duration::from_millis(30));
+        let closing = desktop(&gesture);
+        assert_eq!(gesture.press(), Press::Keep);
+        assert_eq!(desktop(&gesture), closing);
+        gesture.advance(Duration::from_millis(500));
+        assert_eq!(desktop(&gesture), home);
+    }
+
+    #[test]
+    fn missing_icon_launches_from_the_bottom_centre_without_a_logo() {
+        let work = area(-1920, 0, 1920, 1040);
+        let mut frame = Frame::peek(work, 1., px(1000.));
+        frame.launch_from(None, work);
+        let start = frame.layout(
+            Pose {
+                launch: 1.,
+                ..Pose::OPEN
+            },
+            1.,
+        );
+        let bounds = start.bounds.to_device_pixels(1.) + frame.stage.origin;
+        assert_eq!(bounds.center().x, work.center().x);
+        assert_eq!(bounds.bottom(), work.bottom());
+        assert!(start.logo.is_none());
     }
 
     #[test]

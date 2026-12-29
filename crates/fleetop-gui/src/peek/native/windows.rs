@@ -1,4 +1,4 @@
-use super::{Screen, area, raw};
+use super::{Screen, area, raw, taskbar};
 use anyhow::bail;
 use global_hotkey::hotkey::Modifiers;
 use gpui_kit::{Bounds, DevicePixels, DisplayId, Pixels, Size, Window, point, px};
@@ -168,7 +168,37 @@ impl Native {
         }
     }
 
-    /// Occlusion is fine, but a minimized window has no on-screen starting point.
+    pub fn minimized(&self) -> bool {
+        // SAFETY: Both queries take GPUI's opaque HWND by value.
+        unsafe { IsWindowVisible(self.0) != 0 && IsIconic(self.0) != 0 }
+    }
+
+    pub async fn icon_bounds(
+        &self,
+        screen: &Screen,
+        cx: &gpui_kit::AsyncApp,
+    ) -> Option<Bounds<DevicePixels>> {
+        if let Some(root) = crate::UI_SMOKE.get() {
+            // Parked windows have no real button. Keep the entire flight offscreen.
+            return root
+                .join("taskbar-button")
+                .exists()
+                .then(|| area(parked_left() + 540, 1080, 48, 48));
+        }
+        // UI Automation can wait on Explorer. Never block the UI thread or delay a
+        // shortcut indefinitely when the shell is unresponsive.
+        let executor = cx.background_executor();
+        let work = screen.work;
+        let query = executor.spawn(async move { taskbar::button(work) });
+        let timeout = executor.timer(std::time::Duration::from_millis(100));
+        futures_lite::future::or(query, async {
+            timeout.await;
+            None
+        })
+        .await
+    }
+
+    /// Only an on-screen window can hand off its full content.
     pub fn prepare_handoff(&self) -> Option<Bounds<DevicePixels>> {
         // SAFETY: Both queries take GPUI's opaque HWND by value.
         if unsafe { IsIconic(self.0) != 0 || IsWindowVisible(self.0) == 0 } {

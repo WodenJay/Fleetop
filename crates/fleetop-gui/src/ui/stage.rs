@@ -26,6 +26,7 @@ impl Render for Stage {
         let width = f32::from(size.width) / super::scale(window);
         let shape = pose.shape(size);
         let left = bounds.left() + (size.width - px(shape.width)) / 2.;
+        let tile = pose.tile_opacity();
         let p = palette(cx);
         let shadow = BoxShadow::new(
             px(0.),
@@ -47,7 +48,7 @@ impl Render for Stage {
                     .top(bounds.top() - placement.clip_top + px(shape.top * zoom))
                     .w(px(shape.width))
                     .h(px(shape.height))
-                    .opacity(shape.opacity)
+                    .opacity(shape.opacity * tile)
                     .rounded(px(RADIUS * zoom))
                     .bg(rgb(p.bg))
                     .shadow(vec![shadow])
@@ -70,6 +71,16 @@ impl Render for Stage {
                         size,
                     }),
             )
+            .when_some(placement.logo, |stage, logo| {
+                stage.child(
+                    img(super::titlebar::LOGO.clone())
+                        .absolute()
+                        .left(logo.left())
+                        .top(logo.top() - placement.clip_top)
+                        .size(logo.size.width)
+                        .opacity(shape.opacity * (1. - tile)),
+                )
+            })
     }
 }
 

@@ -286,6 +286,11 @@ pub fn state(window: &Window) -> WindowBounds {
     // Some backends report Windowed while zoomed. Keep the native restore bounds,
     // not the size of the entire screen, when correcting the state.
     let state = window.window_bounds();
+    // Win32 reports SW_SHOWMINIMIZED even when restoring will maximize.
+    #[cfg(windows)]
+    if Native::of(window).is_ok_and(|native| native.restores_maximized().is_some()) {
+        return WindowBounds::Maximized(state.get_bounds());
+    }
     if window.is_fullscreen() || window.is_simple_fullscreen() {
         WindowBounds::Fullscreen(state.get_bounds())
     } else if window.is_maximized() {

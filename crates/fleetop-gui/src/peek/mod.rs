@@ -421,15 +421,39 @@ async fn reveal(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()>
         .update(cx, |_, window, _| Native::of(window))
         .ok()
         .and_then(Result::ok);
-    let source = native.as_ref().and_then(Native::prepare_handoff);
+    let minimized = native.as_ref().filter(|window| window.minimized());
+    let source = native
+        .as_ref()
+        .filter(|_| minimized.is_none())
+        .and_then(Native::prepare_handoff);
+    let icon = if let Some(window) = minimized {
+        #[cfg(windows)]
+        let bounds = window.icon_bounds(&screen, cx).await;
+        #[cfg(not(windows))]
+        let bounds = window.icon_bounds();
+        bounds
+    } else {
+        None
+    };
     #[cfg(windows)]
     let maximizes = native.as_ref().and_then(Native::restores_maximized);
     #[cfg(not(windows))]
     let maximizes = None;
+    let shown = main.update(cx, |_, window, cx| {
+        (Placement::capture(window, cx), desktop_scale(window))
+    });
+    // No desktop content needs covering. Finish before a queued Keep peek can
+    // restore the selection and pages that enter_peek stashes.
+    if minimized.is_some()
+        && !main.update(cx, |_, window, cx| {
+            view.update(cx, |app, cx| app.handoff_to_peek(window, cx))
+        })?
+    {
+        dismiss(view, cx).await;
+        crate::app::window::show(view, cx).await;
+        return Ok(());
+    }
     let frame = cx.update(|cx| {
-        let shown = main.update(cx, |_, window, cx| {
-            (Placement::capture(window, cx), desktop_scale(window))
-        });
         view.update(cx, |app, cx| {
             if let Ok((placement, scale)) = shown {
                 app.main
@@ -445,6 +469,10 @@ async fn reveal(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()>
                 app.peek.gesture.start_handoff();
                 app.peek.handoff = Some(main);
             } else {
+                if minimized.is_some() {
+                    frame.launch_from(icon, screen.work);
+                    app.peek.gesture.start_minimized();
+                }
                 app.enter_peek(cx);
             }
             app.peek.frame = Some(frame);

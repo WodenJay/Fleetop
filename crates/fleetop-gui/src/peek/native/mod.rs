@@ -10,6 +10,8 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(windows)]
+mod taskbar;
+#[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 use windows as platform;
