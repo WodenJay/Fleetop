@@ -183,8 +183,7 @@ async fn read_frames(
     let mut budget = timeout;
     let mut deadline = Timer::after(timeout);
     let mut lines = BufReader::new(output).lines();
-    let mut decoder = frame::Decoder::new(alias, user);
-    let mut archive = None;
+    let mut frames = frame::Frames::new(alias, user);
     loop {
         let change = async {
             let Some(control) = &control else {
@@ -226,40 +225,24 @@ async fn read_frames(
                 "remote collector stalled",
             ));
         }
-        if let Some(header) = line.strip_prefix("@fleetop:history ") {
-            archive = history::Archive::new(alias, user, header);
-            continue;
-        }
-        let event = if let Some(id) = line
-            .strip_prefix("@fleetop:ready ")
-            .and_then(|id| time::OffsetDateTime::from_unix_timestamp_nanos(id.parse().ok()?).ok())
-        {
-            let truncated = archive.as_ref().and_then(|a| a.truncated);
-            if let Some(batch) = archive.take().and_then(history::Archive::finish)
-                && !emit(Update::History(batch)).await
-            {
-                break;
+        for event in frames.read(line) {
+            if matches!(event, Update::Sample(_)) {
+                // Subsequent frames can also spend an interval waiting for the next round.
+                budget = SAMPLE_INTERVAL + timeout;
+                deadline.set_after(budget);
             }
-            Update::Ready(id, truncated)
-        } else if let Some(history) = &mut archive {
-            if let Some(batch) = history.read(line) {
-                Update::History(batch)
-            } else {
-                continue;
+            if !emit(event).await {
+                return Ok(());
             }
-        } else if let Some(snapshot) = decoder.read(&line) {
-            // Subsequent frames can also spend an interval waiting for the next round.
-            budget = SAMPLE_INTERVAL + timeout;
-            deadline.set_after(budget);
-            Update::Sample(Box::new(snapshot))
-        } else {
-            continue;
-        };
-        if !emit(event).await {
-            break;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn sample_updates(data: &str) -> impl Iterator<Item = Update> + '_ {
+    let mut frames = frame::Frames::new("lab", "lee");
+    data.lines().flat_map(move |line| frames.read(line.into()))
 }
 
 #[cfg(test)]
@@ -388,6 +371,46 @@ mod tests {
 #[cfg(test)]
 mod history_tests {
     use super::*;
+    #[test]
+    fn invalid_history_stays_out_of_live_samples_until_ready() {
+        for header in [
+            "@fleetop:state",
+            "@fleetop:history42 1000",
+            "@fleetop:history",
+            "@fleetop:history 42 -1",
+            "@fleetop:history bad 10",
+        ] {
+            let data = format!(
+                "{header}
+@fleetop:ready bad
+@fleetop:gpu
+@fleetop:end
+@fleetop:ready 42
+@fleetop:gpu
+@fleetop:end\n"
+            );
+            let mut events = Vec::new();
+            futures_lite::future::block_on(read_frames(
+                "lab",
+                "lee",
+                data.as_bytes(),
+                async |event| {
+                    events.push(event);
+                    true
+                },
+                None,
+                Duration::from_secs(5),
+            ))
+            .unwrap();
+            assert!(
+                matches!(events.as_slice(),
+                    [Update::Ready(ticket, None), Update::Sample(_)] if ticket.unix_timestamp_nanos() == 42
+                ),
+                "{header}"
+            );
+        }
+    }
+
     #[test]
     fn wake_reports_masked_history_separately_from_live_samples() {
         let data = b"@fleetop:history 100000000000 50000

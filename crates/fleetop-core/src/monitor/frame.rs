@@ -1,5 +1,59 @@
-use super::{gpu, process, system};
+use super::{Update, gpu, history::Archive, process, system};
 use crate::model::{Snapshot, Vendor};
+
+pub(super) struct Frames<'a> {
+    live: Decoder<'a>,
+    replay: Replay<'a>,
+}
+
+enum Replay<'a> {
+    Live,
+    History(Box<Archive<'a>>),
+    Invalid,
+}
+
+impl<'a> Frames<'a> {
+    pub(super) fn new(alias: &'a str, user: &'a str) -> Self {
+        Self {
+            live: Decoder::new(alias, user),
+            replay: Replay::Live,
+        }
+    }
+
+    pub(super) fn read(&mut self, line: String) -> impl Iterator<Item = Update> + use<> {
+        let mut batch = None;
+        let mut event = None;
+        if let Some(ticket) = line
+            .strip_prefix("@fleetop:ready ")
+            .and_then(|id| time::OffsetDateTime::from_unix_timestamp_nanos(id.parse().ok()?).ok())
+        {
+            let mut truncated = None;
+            if let Replay::History(archive) = std::mem::replace(&mut self.replay, Replay::Live) {
+                truncated = archive.truncated;
+                batch = archive.finish();
+            }
+            event = Some(Update::Ready(ticket, truncated));
+        } else if !matches!(self.replay, Replay::Invalid)
+            && let Some(header) = line.strip_prefix("@fleetop:history")
+        {
+            // A rejected archive still owns its templates until a valid ready marker.
+            self.replay = header
+                .strip_prefix(' ')
+                .and_then(|header| Archive::new(self.live.alias, self.live.user, header))
+                .map_or(Replay::Invalid, |archive| {
+                    Replay::History(Box::new(archive))
+                });
+        } else {
+            match &mut self.replay {
+                Replay::Live if line == "@fleetop:state" => self.replay = Replay::Invalid,
+                Replay::Live => event = self.live.read(&line).map(|s| Update::Sample(Box::new(s))),
+                Replay::History(archive) => batch = archive.read(line),
+                Replay::Invalid => {}
+            }
+        }
+        batch.into_iter().map(Update::History).chain(event)
+    }
+}
 
 pub(super) struct Decoder<'a> {
     alias: &'a str,
