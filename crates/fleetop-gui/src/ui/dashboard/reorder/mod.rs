@@ -25,7 +25,11 @@ pub(in crate::ui) struct Reorder {
     positions: Positions,
     last: Option<Instant>,
     dt: f32,
-    view: Option<(f32, Mode, bool, bool)>,
+    view: Option<(f32, Mode, bool, bool, f32)>,
+    /// Scroll offsets of the main window and of the peek.
+    offsets: [Pos; 2],
+    /// Where the last frame was between the peek at 0 and the main window at 1.
+    travel: f32,
     anchor: Option<(String, Pixels)>,
     press: Option<Session>,
     suppress_click: bool,
@@ -42,10 +46,17 @@ impl Reorder {
     pub(super) fn expanded(&self, group: &str) -> bool {
         self.drag().is_some_and(|p| p.expanded(group))
     }
-    /// Groups whose header started above `y` in the last frame.
-    pub(super) fn groups_above(&self, y: Pixels) -> usize {
-        let grid = self.grid.borrow();
-        grid.groups.iter().filter(|(_, b)| b.origin.y < y).count()
+    /// Moves between the scroll offsets of both windows, which scroll on their own.
+    fn fly(&mut self, travel: f32) -> bool {
+        let flying = travel != self.travel;
+        self.travel = travel;
+        let [main, peek] = &mut self.offsets;
+        if flying {
+            self.scroll.set_offset(*peek + (*main - *peek) * travel);
+        } else if travel == 0. {
+            *peek = self.scroll.offset();
+        }
+        flying
     }
     pub(super) fn measure(&self, group: String) -> impl IntoElement {
         let grid = self.grid.clone();
@@ -110,6 +121,26 @@ impl Reorder {
 }
 
 impl Fleetop {
+    /// A peek starts at the first card, but `flying` there from the main window takes the
+    /// scrolled cards along.
+    pub(crate) fn start_peek(&mut self, flying: bool) {
+        let state = &mut self.motion.reorder;
+        state.offsets = [state.scroll.offset(), Pos::default()];
+        state.travel = if flying { 1. } else { 0. };
+        if !flying {
+            state.scroll.set_offset(Pos::default());
+        }
+    }
+
+    pub(crate) fn end_peek(&mut self) {
+        let state = &mut self.motion.reorder;
+        // At the main window it may have been scrolled since.
+        if state.travel < 1. {
+            state.travel = 1.;
+            state.scroll.set_offset(state.offsets[0]);
+        }
+    }
+
     pub(in crate::ui) fn reorder_frame(
         &mut self,
         width: f32,
@@ -121,7 +152,11 @@ impl Fleetop {
         if searching || !(window.is_window_active() || self.staged(window)) {
             self.finish_drag(false, cx);
         }
+        let staged = self.staged(window);
+        let travel = 1. - self.tile_progress(window);
+        let reflows = self.peek.reflows();
         let state = &mut self.motion.reorder;
+        let flying = staged && state.fly(travel);
         let now = Instant::now();
         state.dt = state
             .last
@@ -157,7 +192,7 @@ impl Fleetop {
                 (old.y + y - bounds.origin.y).clamp(-state.scroll.max_offset().y, px(0.)),
             ));
         }
-        if state.view.is_some_and(|(_, mode, _, cpu)| {
+        if state.view.is_some_and(|(_, mode, _, cpu, _)| {
             cpu != self.layout.cpu_view() || mode != self.layout.mode
         }) && state.scroll.offset().y < px(0.)
         {
@@ -171,8 +206,16 @@ impl Fleetop {
                 .map(|(alias, b)| (alias.clone(), b.origin.y.max(viewport.origin.y)));
             window.request_animation_frame();
         }
-        let view = (width, self.layout.mode, searching, self.layout.cpu_view());
-        if state.view.replace(view) != Some(view) {
+        let view = (
+            width,
+            self.layout.mode,
+            searching,
+            self.layout.cpu_view(),
+            travel,
+        );
+        // In flight the cards stick to the folding rows around them, and only glide to
+        // other columns.
+        if state.view.replace(view) != Some(view) && !(flying && reflows) {
             state.positions.retain(|_| false);
         } else {
             let previous = state.grid.borrow();

@@ -19,17 +19,6 @@ pub(crate) fn fit_size(
 }
 
 impl Layout {
-    pub fn toggle_tile(&mut self, height: Pixels, chrome: Pixels, minimum: Pixels) -> Pixels {
-        self.tile = !self.tile;
-        if self.tile {
-            let target = (height - chrome).max(minimum);
-            self.tile_shrink = Some(height - target);
-            target
-        } else {
-            height + self.tile_shrink.take().unwrap_or(chrome)
-        }
-    }
-
     fn window_size(&self) -> Option<Size<Pixels>> {
         self.window_sizes.get(&self.mode).copied()
     }
@@ -38,12 +27,8 @@ impl Layout {
         let WindowBounds::Windowed(bounds) = bounds else {
             return false;
         };
-        if self.tile {
-            self.tile_bounds = Some(bounds);
-        } else {
-            self.window_sizes.insert(self.mode, bounds.size);
-            self.window_origin = Some(bounds.origin);
-        }
+        self.window_sizes.insert(self.mode, bounds.size);
+        self.window_origin = Some(bounds.origin);
         true
     }
 
@@ -57,11 +42,7 @@ impl Layout {
         center: impl FnOnce(Size<Pixels>) -> Bounds<Pixels>,
     ) -> (Option<D>, WindowBounds) {
         let state = last.or_else(|| {
-            let saved = if self.tile {
-                self.tile_bounds?
-            } else {
-                Bounds::new(self.window_origin?, self.window_size()?)
-            };
+            let saved = Bounds::new(self.window_origin?, self.window_size()?);
             Some(WindowBounds::Windowed(saved))
         });
         if let Some(state) = state
@@ -73,16 +54,12 @@ impl Layout {
             return (Some(id), state);
         }
 
-        // A display may have been unplugged. Tiles can be shorter than a normal window.
+        // A display may have been unplugged.
         let initial = state
             .map(|s| s.get_bounds().size)
             .or_else(|| self.window_size())
             .unwrap_or(size(px(1280.), px(800.)));
-        let bounds = center(if self.tile {
-            initial
-        } else {
-            initial.max(&MIN_WINDOW_SIZE)
-        });
+        let bounds = center(initial.max(&MIN_WINDOW_SIZE));
         let centered = match state {
             Some(WindowBounds::Maximized(_)) => WindowBounds::Maximized(bounds),
             Some(WindowBounds::Fullscreen(_)) => WindowBounds::Fullscreen(bounds),
@@ -183,32 +160,24 @@ mod tests {
     }
 
     #[test]
-    fn tile_reverses_only_the_height_it_could_remove() {
-        let mut layout = Layout::default();
-        assert_eq!(layout.toggle_tile(px(350.), px(120.), px(320.)), px(320.));
-        assert_eq!(layout.toggle_tile(px(400.), px(120.), px(320.)), px(430.));
-    }
-
-    #[test]
-    fn tile_restores_position_and_size_without_overwriting_normal_size() {
+    fn a_layout_saved_in_a_tile_opens_at_the_last_normal_size() {
         let dir = crate::support::Home::new();
         let path = dir.path().join("layout.json");
+        let saved = r#"{"mode":"cards","tile":true,"tile_shrink":100.0,
+            "tile_bounds":{"origin":{"x":-920.0,"y":60.0},"size":{"width":800.0,"height":122.0}},
+            "window_origin":{"x":40.0,"y":50.0},
+            "window_sizes":{"cards":{"width":940.0,"height":730.0}}}"#;
+        std::fs::write(&path, saved).unwrap();
         let mut layout = Layout::open(Some(path.clone()));
-        let normal = size(px(940.), px(730.));
-        layout.remember_windowed_size(Windowed(Bounds::new(Default::default(), normal)));
-        layout.tile = true;
-        let tile = Bounds::new(point(px(-920.), px(60.)), size(px(800.), px(122.)));
-        layout.remember_windowed_size(Windowed(tile));
-        layout.save();
-        let layout = Layout::open(Some(path));
-        assert!(layout.tile);
-        assert_eq!(layout.tile_bounds, Some(tile));
-        assert_eq!(layout.window_size(), Some(normal));
+        assert!(layout.error.is_none());
         let primary = Bounds::new(Default::default(), size(px(1920.), px(1080.)));
-        let (_, state) = layout.launch_bounds(None, None, [(1, primary)], |size| {
-            Bounds::centered_at(primary.center(), size)
-        });
-        assert_eq!(state.get_bounds().size, tile.size);
+        let normal = Bounds::new(point(px(40.), px(50.)), size(px(940.), px(730.)));
+        assert_eq!(
+            layout.launch_bounds(None, None, [(1, primary)], |_| unreachable!()),
+            (Some(1), Windowed(normal))
+        );
+        layout.save();
+        assert!(!std::fs::read_to_string(path).unwrap().contains("tile"));
     }
 
     #[test]

@@ -4,19 +4,27 @@
 //! the focus and takes over the live app from the main window. Once
 //! the box rests open, the mouse works inside it; the rest of the stage passes the
 //! pointer on.
+//!
+//! A peek is always a tile. Between it and the main window the stage plays the flight,
+//! looking exactly like the main window at that end of it.
 
 mod gesture;
 mod jelly;
 pub mod native;
+mod spring;
 
-use crate::{app::Fleetop, settings::ShortcutMode};
+use crate::{
+    app::{Fleetop, window::Placement},
+    settings::ShortcutMode,
+};
 pub use gesture::Release;
-use gesture::{Gesture, Press};
+use gesture::{FLIGHT, Gesture, Press, Settled};
 use global_hotkey::hotkey::Modifiers;
 use gpui_kit::{component::TitleBar, *};
-use jelly::{Frame, Placement};
+use jelly::{Frame, Placement as Drawn};
 pub use jelly::{Pose, RADIUS, SHADOW_BLUR, SHADOW_DROP};
 use native::{Native, Screen};
+use spring::Spring;
 use std::time::{Duration, Instant};
 
 pub enum Event {
@@ -25,8 +33,17 @@ pub enum Event {
     Release(Release),
     /// The animation may have arrived at its end.
     Settle,
+    /// The main window cannot close, because it holds a note that was not saved.
+    Stay,
     /// The preferences may have turned peeking on or off.
     Configure,
+}
+
+/// The content of a peek is as tall as the taller one.
+#[derive(Clone, Copy)]
+pub enum Part {
+    Grid,
+    Page,
 }
 
 #[derive(Default)]
@@ -36,6 +53,13 @@ pub struct Peek {
     gesture: Gesture,
     stage: Option<(AnyWindowHandle, Native)>,
     frame: Option<Frame>,
+    /// Share of the tallest height. Unknown until the content was laid out once.
+    height: Option<Spring>,
+    /// What each `Part` of the content needs.
+    parts: [Pixels; 2],
+    tiled: bool,
+    /// Whether something hangs from the content that may reach below it.
+    pub hangs: bool,
     handoff: Option<AnyWindowHandle>,
     last_tick: Option<Instant>,
     /// Watches the modifier keys while the shortcut is held, and while the window goes
@@ -65,52 +89,100 @@ impl Peek {
     }
 
     pub fn moving(&self) -> bool {
-        self.gesture.moving()
+        self.gesture.moving() || self.height.is_some_and(|height| height.moving())
+    }
+
+    pub fn pose(&self) -> Pose {
+        self.gesture.pose()
+    }
+
+    /// Whether the app shows only what belongs in a peek, not what is open in the main
+    /// window.
+    pub fn tiled(&self) -> bool {
+        self.tiled
+    }
+
+    /// Whether the cards wrap differently at the two ends of a flight.
+    pub fn reflows(&self) -> bool {
+        self.frame.is_some_and(|frame| frame.reflows())
     }
 
     pub fn showing(&self) -> bool {
         self.frame.is_some()
     }
 
-    /// Follows the main window into or out of a tile while showing.
-    pub fn fit_height(&mut self, height: Pixels) {
-        if let Some(frame) = &mut self.frame {
-            frame.fit_height(height);
-        }
+    /// Follows the height of the content, in logical pixels of the peek's screen.
+    /// Returns whether that takes another frame.
+    pub fn fit(&mut self, part: Part, height: Pixels) -> bool {
+        self.parts[part as usize] = height;
+        let [grid, page] = self.parts;
+        // The first height must be the final one, but the grid is laid out last.
+        let Some(frame) = self.frame.filter(|_| self.tiled && grid > px(0.)) else {
+            return false;
+        };
+        let tallest = grid.max(page);
+        let share = frame.share(tallest);
+        let first = self.height.is_none();
+        let height = self.height.get_or_insert_with(|| Spring::resting(share));
+        height.aim(share);
+        first || height.moving()
     }
 
     /// Where the stage takes the pointer: nowhere while the box springs.
     fn input(&self) -> Option<(Native, Option<Bounds<DevicePixels>>)> {
         let (_, native) = self.stage.clone()?;
-        let resting = self.gesture.held() && !self.moving();
-        Some((native, self.frame.filter(|_| resting).map(|f| f.hit())))
+        let resting = self.gesture.held() && !self.gesture.moving();
+        let area = |frame: Frame| {
+            if self.hangs {
+                frame.reach()
+            } else {
+                frame.hit()
+            }
+        };
+        Some((native, self.frame.filter(|_| resting).map(area)))
     }
 
     /// Advances the animation by the time since the last drawn frame.
-    pub fn tick(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Fleetop>,
-    ) -> Option<(Placement, Pose)> {
-        let frame = self.frame?;
+    pub fn tick(&mut self, window: &Window, cx: &mut Context<Fleetop>) -> Option<(Drawn, Pose)> {
+        self.frame?;
         // Wait until this first frame is presented so the desktop never flashes through.
         if let Some(main) = self.handoff.take() {
             let view = cx.entity();
             cx.defer(move |cx| {
                 let _ = main.update(cx, |_, window, cx| {
-                    view.update(cx, |app, cx| app.handoff_to_peek(window, cx));
+                    view.update(cx, |app, cx| {
+                        // Only now, so that the main window never shows a tile.
+                        if app.handoff_to_peek(window, cx) {
+                            app.enter_peek(cx);
+                        } else {
+                            app.peek.send(Event::Stay);
+                        }
+                    });
                 });
             });
         }
         let now = Instant::now();
-        if self.moving() {
+        // Without a height the box would set off toward the tallest one.
+        let waits = self.gesture.held() && self.height.is_none();
+        if self.moving() && !waits {
             let elapsed = self.last_tick.map_or(Duration::ZERO, |last| now - last);
-            self.gesture.advance(elapsed.min(Duration::from_millis(50)));
-            if !self.moving() {
-                self.send(Event::Settle);
+            let elapsed = elapsed.min(Duration::from_millis(50));
+            if self.gesture.moving() {
+                self.gesture.advance(elapsed);
+                if !self.gesture.moving() {
+                    self.send(Event::Settle);
+                }
+            }
+            if let Some(height) = &mut self.height {
+                height.advance(elapsed.as_secs_f32(), FLIGHT);
             }
         }
-        self.last_tick = self.moving().then_some(now);
+        let frame = self.frame.as_mut()?;
+        if let Some(height) = &self.height {
+            frame.resize(height.at());
+        }
+        let frame = *frame;
+        self.last_tick = (self.moving() && !waits).then_some(now);
         let pose = self.gesture.pose();
         Some((frame.layout(pose, desktop_scale(window)), pose))
     }
@@ -125,7 +197,35 @@ fn desktop_scale(window: &Window) -> f32 {
     }
 }
 
+/// What a peek shows differs from the main window, which gets its own state back.
 impl Fleetop {
+    fn enter_peek(&mut self, cx: &mut Context<Self>) {
+        if self.peek.pose().travel > 0. {
+            self.fade_changed_grid(cx);
+        }
+        self.peek.tiled = true;
+        self.overlays.stash();
+        cx.notify();
+    }
+
+    fn leave_for_main(&mut self, cx: &mut Context<Self>) {
+        self.peek.tiled = false;
+        if self.overlays.unstash(true) {
+            // The page open in the peek stays open in the main window.
+            self.peek.gesture.carry_page();
+            self.close_pages(cx);
+        }
+        self.fade_changed_grid(cx);
+        cx.notify();
+    }
+
+    fn leave_peek(&mut self) {
+        if std::mem::take(&mut self.peek.tiled) {
+            self.overlays.unstash(false);
+        }
+        self.end_peek();
+    }
+
     /// Whether the shortcut peeks instead of toggling the main window.
     pub fn peeks(&self) -> bool {
         self.layout.shortcut_mode == ShortcutMode::Hold
@@ -183,9 +283,16 @@ pub async fn handle(event: Event, view: &Entity<Fleetop>, cx: &mut AsyncApp) {
             Ok(())
         }
         Event::Settle => {
-            if cx.update(|cx| view.update(cx, |app, _| app.peek.gesture.settle())) {
-                clear_stage(view, cx).await;
+            match cx.update(|cx| view.update(cx, |app, _| app.peek.gesture.settle())) {
+                Some(Settled::Gone) => clear_stage(view, cx).await,
+                Some(Settled::Kept) => hand_over(view, cx).await,
+                None => {}
             }
+            Ok(())
+        }
+        Event::Stay => {
+            dismiss(view, cx).await;
+            crate::app::window::show(view, cx).await;
             Ok(())
         }
         Event::Connect | Event::Configure => configure(view, cx).await,
@@ -240,20 +347,28 @@ async fn press(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> 
     let action = cx.update(|cx| {
         view.update(cx, |app, cx| {
             let action = app.peek.gesture.press();
+            match action {
+                Press::Keep => app.leave_for_main(cx),
+                Press::Return => app.enter_peek(cx),
+                Press::Reveal | Press::Continue => {}
+            }
             if action != Press::Keep {
                 app.peek.watch = Some(watch(modifiers, cx));
-                cx.notify();
             }
+            cx.notify();
             action
         })
     });
     match action {
-        Press::Keep => {
-            dismiss(view, cx).await;
-            crate::app::window::show(view, cx).await;
+        Press::Keep =>
+        {
+            #[cfg(windows)]
+            if let Some((_, native)) = cx.update(|cx| view.read(cx).peek.stage.clone()) {
+                native.claim_foreground();
+            }
         }
         Press::Reveal => reveal(view, cx).await?,
-        Press::Continue => {}
+        Press::Return | Press::Continue => {}
     }
     Ok(())
 }
@@ -285,39 +400,57 @@ fn watch(modifiers: Modifiers, cx: &Context<Fleetop>) -> Task<()> {
     })
 }
 
+/// Puts the real main window under the stage, which already looks like it, and takes the
+/// stage away once nobody can see the difference.
+async fn hand_over(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
+    crate::app::window::show(view, cx).await;
+    let main = cx.update(|cx| view.read(cx).main.handle());
+    painted(main, cx).await;
+    // Desktops fade new windows in, and the stage hides that too.
+    cx.background_executor()
+        .timer(Duration::from_millis(250))
+        .await;
+    dismiss(view, cx).await;
+}
+
 async fn reveal(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<()> {
     let (handle, stage) = stage(view, cx).await?;
     let scale = handle.update(cx, |_, window, _| window.scale_factor())?;
     let screen = Screen::at_pointer(scale)?;
     let main = cx.update(|cx| view.read(cx).main.handle());
-    let source = main
+    let native = main
         .update(cx, |_, window, _| Native::of(window))
         .ok()
-        .and_then(Result::ok)
-        .and_then(|native| native.prepare_handoff());
+        .and_then(Result::ok);
+    let source = native.as_ref().and_then(Native::prepare_handoff);
+    #[cfg(windows)]
+    let maximizes = native.as_ref().and_then(Native::restores_maximized);
+    #[cfg(not(windows))]
+    let maximizes = None;
     let frame = cx.update(|cx| {
-        let main_size = main.update(cx, |_, window, _| {
-            let size = if source.is_some() {
-                window.viewport_size()
-            } else {
-                window.window_bounds().get_bounds().size
-            };
-            (size, desktop_scale(window))
+        let shown = main.update(cx, |_, window, cx| {
+            (Placement::capture(window, cx), desktop_scale(window))
         });
         view.update(cx, |app, cx| {
-            let (size, scale) = main_size.unwrap_or_else(|_| {
-                (
-                    app.main.launch_bounds(&app.layout, cx).1.get_bounds().size,
-                    screen.scale,
-                )
-            });
-            let mut frame = Frame::peek(screen.work, screen.scale, size);
-            if let Some(source) = source {
-                frame.extend_from(source, scale);
+            if let Ok((placement, scale)) = shown {
+                app.main
+                    .left_at(placement, source.map(|at| (at, scale)).or(maximizes));
+            }
+            let (home, scale) = app.main.home(&app.layout, screen.scale, cx);
+            let width = px(home.size.width.0 as f32 / scale);
+            let mut frame = Frame::peek(screen.work, screen.scale, width);
+            // Even without a flight now, keeping the peek flies there.
+            frame.extend_from(home, scale);
+            app.start_peek(source.is_some());
+            if source.is_some() {
                 app.peek.gesture.start_handoff();
                 app.peek.handoff = Some(main);
+            } else {
+                app.enter_peek(cx);
             }
             app.peek.frame = Some(frame);
+            app.peek.height = None;
+            app.peek.parts = Default::default();
             app.peek.last_tick = None;
             cx.notify();
             frame
@@ -335,6 +468,7 @@ async fn clear_stage(view: &Entity<Fleetop>, cx: &mut AsyncApp) {
     let stage = cx.update(|cx| {
         view.update(cx, |app, cx| {
             app.peek.frame.take()?;
+            app.leave_peek();
             cx.notify();
             app.peek.stage.clone()
         })
@@ -353,7 +487,9 @@ async fn configure(view: &Entity<Fleetop>, cx: &mut AsyncApp) -> anyhow::Result<
     let stage = cx.update(|cx| {
         view.update(cx, |app, _| {
             app.peek.reset();
-            app.peek.frame = None;
+            if app.peek.frame.take().is_some() {
+                app.leave_peek();
+            }
             app.peek.stage.take()
         })
     });
@@ -419,8 +555,32 @@ async fn painted(window: AnyWindowHandle, cx: &mut AsyncApp) {
 
 #[cfg(test)]
 mod tests {
-    use super::without_shortcut;
+    use super::{Frame, Part, Peek, without_shortcut};
     use global_hotkey::hotkey::Modifiers;
+    use gpui_kit::{Bounds, DevicePixels, point, px, size};
+
+    #[test]
+    fn a_peek_starts_at_the_height_of_its_cards_and_eases_to_later_ones() {
+        let work = Bounds::new(
+            point(DevicePixels(0), DevicePixels(0)),
+            size(DevicePixels(1920), DevicePixels(1000)),
+        );
+        let mut peek = Peek {
+            frame: Some(Frame::peek(work, 1., px(1000.))),
+            tiled: true,
+            ..Default::default()
+        };
+        // The page above the cards is laid out first.
+        peek.fit(Part::Page, px(26.));
+        peek.fit(Part::Grid, px(450.));
+        let height = peek.height.unwrap();
+        assert_eq!(height.at(), 0.5);
+        assert!(!height.moving());
+
+        assert!(peek.fit(Part::Page, px(900.)));
+        assert_eq!(peek.height.unwrap().at(), 0.5);
+        assert!(peek.height.unwrap().moving());
+    }
 
     #[test]
     fn a_click_ignores_only_the_modifiers_of_the_shortcut() {

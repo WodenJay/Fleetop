@@ -22,7 +22,7 @@ use x11 as platform;
 pub use platform::run_due_timers;
 pub use platform::{Native, holds};
 
-use gpui_kit::{Bounds, DevicePixels, Window, point, size};
+use gpui_kit::{Bounds, DevicePixels, DisplayId, Pixels, Window, point, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub struct Screen {
@@ -30,6 +30,20 @@ pub struct Screen {
     pub work: Bounds<DevicePixels>,
     /// Desktop units per logical pixel.
     pub scale: f32,
+}
+
+/// Where a main window that opens at `bounds` of `display` will be, and the desktop units
+/// per logical pixel there. Without a display that is the primary one.
+pub fn home(
+    display: Option<DisplayId>,
+    bounds: Bounds<Pixels>,
+    scale: f32,
+) -> (Bounds<DevicePixels>, f32) {
+    #[cfg(windows)]
+    let (bounds, scale) = platform::home(display, bounds, scale);
+    #[cfg(not(windows))]
+    let _ = display;
+    (bounds.to_device_pixels(scale), scale)
 }
 
 fn raw(window: &Window) -> anyhow::Result<RawWindowHandle> {

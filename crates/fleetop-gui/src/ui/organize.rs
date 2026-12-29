@@ -161,6 +161,8 @@ pub(super) fn menu(
         let Some(entity) = view.upgrade() else {
             return menu;
         };
+        let focus = menu.focus_handle(cx);
+        entity.update(cx, |app, _| app.overlays.popup_opened(focus));
         let armed = entity.read(cx).sessions.alert_armed(&alias);
         let qualified = entity
             .read(cx)
@@ -177,16 +179,6 @@ pub(super) fn menu(
             .detach();
         }
         let layout = &entity.read(cx).layout;
-        if layout.tile {
-            let view = view.clone();
-            menu = menu
-                .item(
-                    PopupMenuItem::new("Exit tile").on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |app, cx| app.toggle_tile(window, cx));
-                    }),
-                )
-                .separator();
-        }
         let pinned = layout.pinned(&alias);
         let selection = &entity.read(cx).selection;
         let custom = if selection.len() > 1 && selection.contains(&alias) {

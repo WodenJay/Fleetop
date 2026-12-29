@@ -52,8 +52,8 @@ pub(super) fn height_key(host: &Snapshot, width: f32, mode: Mode, subtitle: bool
         return HeightKey::Connecting;
     }
     if mode == Mode::Overview {
-        // The fixed Unreachable label can share a height. Driver messages can wrap.
-        if count == 0 && host.failure.is_none() {
+        // SSH errors and driver messages can wrap.
+        if count == 0 {
             return HeightKey::OverviewMessage;
         }
         return HeightKey::OverviewRows(count.div_ceil(usize::from(super::overview::GPU_COLUMNS)));
@@ -144,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_overview_measures_only_wrapping_messages() {
+    fn empty_overview_measures_wrapping_messages() {
         let mut host = Snapshot {
             vendor_errors: vec![crate::model::Vendor::Nvidia],
             ..Default::default()
@@ -153,10 +153,11 @@ mod tests {
             height_key(&host, 1200., Mode::Overview, false),
             HeightKey::OverviewMessage
         );
-        host.fail("offline".into());
+        host.vendor_errors.clear();
+        host.fail("Connection refused. Check the SSH port.".into());
         assert_eq!(
             height_key(&host, 1200., Mode::Overview, false),
-            HeightKey::OverviewRows(0)
+            HeightKey::OverviewMessage
         );
     }
 

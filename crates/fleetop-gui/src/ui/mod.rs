@@ -24,11 +24,14 @@ mod titlebar;
 pub(crate) use stats::Statistics;
 pub(crate) mod updates;
 
-use crate::{app::Fleetop, model::Snapshot};
+use crate::{app::Fleetop, model::Snapshot, peek::Part};
 use gpui_kit::{assets::IconName, component::Icon, prelude::*, *};
 
 use filter::Filter;
 use theme::{Colors, dp, palette, scale};
+
+/// The one line above the cards of a peek.
+const SUMMARY_HEIGHT: f32 = 26.;
 
 const MONO: &str = if cfg!(target_os = "windows") {
     "Consolas"
@@ -175,127 +178,89 @@ fn activity(vendor: crate::model::Vendor) -> &'static str {
     }
 }
 
-struct TileTransition {
-    started: std::time::Instant,
-    from: Pixels,
-    to: Pixels,
-    detail: Option<(String, detail::Origin)>,
-    /// Started in a peek, which must open the pending detail where its card was.
-    peek: bool,
-}
-
-impl TileTransition {
-    fn eased(&self) -> f32 {
-        let t = (self.started.elapsed().as_secs_f32() / 0.18).min(1.);
-        t * t * (3. - 2. * t)
-    }
+/// Makes a peek as tall as `content` needs without the `folding` part, in dp.
+fn fit_peek(part: Part, content: Div, folding: f32, cx: &Context<Fleetop>) -> Div {
+    let view = cx.entity();
+    let measure = canvas(
+        move |bounds, window, cx| {
+            let height = f32::from(bounds.size.height) / scale(window) - folding;
+            view.update(cx, |app, _| app.fit_peek(part, height, window));
+        },
+        |_, _, _, _| {},
+    );
+    // The canvas would miss the padding of the content itself.
+    div()
+        .relative()
+        .child(content)
+        .child(measure.absolute().inset_0())
 }
 
 impl Fleetop {
     fn filter(&self, cx: &App) -> Filter {
+        if self.peek.tiled() {
+            let mut filter = Filter::default();
+            filter.cpu = self.layout.cpu_view();
+            return filter;
+        }
         let mut filter = Filter::new(&self.search.read(cx).value());
         if self.layout.cpu_view() {
             filter.cpu = true;
-        } else if !self.layout.users_view || self.layout.tile {
+        } else if !self.layout.users_view {
             filter.criteria = self.filters.criteria.clone();
         }
         filter
     }
 
-    /// The main window owns the size of a tile, even while it is closed. A peek
-    /// changes that size and follows it.
-    fn toggle_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.motion.tile.is_some() {
-            return;
-        }
-        let mut shown = None;
-        if self.staged(window) {
-            let _ = self.main.handle().update(cx, |_, main, _| {
-                self.save_window_size(main);
-                shown = Some(main.viewport_size());
-            });
+    /// The filters in effect. A peek ignores those of the main window.
+    fn criteria(&self) -> &filter::Criteria {
+        static NONE: std::sync::LazyLock<filter::Criteria> =
+            std::sync::LazyLock::new(Default::default);
+        if self.peek.tiled() {
+            &NONE
         } else {
-            self.save_window_size(window);
-            shown = Some(window.viewport_size());
+            &self.filters.criteria
         }
-        let closed = match shown {
-            Some(_) => None,
-            None => Some(self.main.launch_bounds(&self.layout, cx).1),
-        };
-        let main = shown.or(closed.map(|state| state.get_bounds().size));
-        let Some(main) = main else { return };
-        // A peek may be capped smaller, but a tile is the same from either window.
-        let width = f32::from(main.width) / scale(window);
-        let removed =
-            px((self.bar_height(width) + self.dashboard_chrome(main.height) - 26.) * scale(window));
-        self.motion.restore_hover = false;
-        let to = self
-            .layout
-            .toggle_tile(main.height, removed, px(26. * scale(window)));
-        if let Some(state) = closed {
-            self.save_closed_bounds(state, size(main.width, to));
-        }
-        self.motion.tile = Some(TileTransition {
-            started: std::time::Instant::now(),
-            from: main.height,
-            to,
-            detail: None,
-            peek: self.staged(window),
-        });
-        window.blur(cx);
-        cx.notify();
     }
 
-    /// How far the title bar is folded away: 1 in a tile.
-    fn tile_progress(&self) -> f32 {
-        let t = self.motion.tile.as_ref().map_or(1., TileTransition::eased);
-        if self.layout.tile { t } else { 1. - t }
+    /// The cards that a peek and the main window have in common glide, but a search, a
+    /// filter or the users view swaps them for others.
+    pub(crate) fn fade_changed_grid(&mut self, cx: &App) {
+        let users = self.layout.users_view && !self.layout.cpu_view();
+        if self.filter(cx).active() || users || self.filters.open {
+            self.motion.switched = Some(std::time::Instant::now());
+        }
     }
 
-    fn tile_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
-        let progress = self.tile_progress();
-        let Some(animation) = self.motion.tile.as_ref() else {
-            return progress;
-        };
-        let t = animation.eased();
-        let height = animation.from + (animation.to - animation.from) * t;
-        if self.staged(window) {
-            self.peek.fit_height(height);
-        } else {
-            let mut target = window.viewport_size();
-            target.height = height;
-            if target != window.viewport_size() {
-                window.resize(target);
-            }
+    pub(crate) fn close_pages(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
+        if self.stats.open {
+            self.toggle_stats(cx);
         }
-        let peek_finishes = animation.peek && self.peek.showing();
-        if t < 1. {
+    }
+
+    /// How far the title bar is folded away: 1 in a peek.
+    fn tile_progress(&self, window: &Window) -> f32 {
+        if self.staged(window) {
+            1. - self.peek.pose().travel
+        } else {
+            0.
+        }
+    }
+
+    /// How solid the pages of the main window are.
+    fn pages(&self, window: &Window) -> f32 {
+        if self.staged(window) {
+            self.peek.pose().pages
+        } else {
+            1.
+        }
+    }
+
+    /// Reports the height of `part` of a peek, in dp.
+    fn fit_peek(&mut self, part: Part, height: f32, window: &Window) {
+        let height = px((SUMMARY_HEIGHT + height) * self.layout.scale.factor());
+        if self.peek.fit(part, height) {
             window.request_animation_frame();
-        } else if self.staged(window) || !peek_finishes {
-            self.finish_tile(window, cx);
-        }
-        progress
-    }
-
-    /// Either window may get there first: a covered main window may not draw at all.
-    fn finish_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(animation) = self.motion.tile.take() else {
-            return;
-        };
-        let save = |app: &mut Self, main: &mut Window| {
-            let target = size(main.viewport_size().width, animation.to);
-            if target != main.viewport_size() {
-                main.resize(target);
-            }
-            app.save_window_bounds(main, Some(target));
-        };
-        if self.staged(window) {
-            let _ = self.main.handle().update(cx, |_, main, _| save(self, main));
-        } else {
-            save(self, window);
-        }
-        if let Some((alias, origin)) = animation.detail {
-            self.open_detail(alias, origin, window, cx);
         }
     }
 }
@@ -304,10 +269,14 @@ impl Render for Fleetop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         if self.layout.incompatible.is_some() {
+            if self.staged(window) {
+                self.fit_peek(Part::Grid, 400., window);
+            }
             return self.disconnected(window, cx);
         }
         self.animate_search(window, cx);
-        let tile = self.tile_frame(window, cx);
+        let tile = self.tile_progress(window);
+        let pages = self.pages(window);
         let now = std::time::Instant::now();
         if self.note_glow().is_some() {
             window.request_animation_frame();
@@ -344,8 +313,25 @@ impl Render for Fleetop {
             self.save_draft(editor, cx);
         }
         self.reorder_frame(width, window, cx);
-        let layer = self.detail_layer(width, window, cx);
         let staged = self.staged(window);
+        if staged {
+            self.peek.hangs = self.overlays.hang(window) || self.dialog.upgrade().is_some();
+            // The note that could not be saved needs room to be resolved in.
+            let page = match self.layout.pending_note {
+                Some(_) => Some(400.),
+                None if self.overlays.detail().is_none_or(|detail| detail.closing) => Some(0.),
+                None => None,
+            };
+            if let Some(height) = page {
+                self.fit_peek(Part::Page, height, window);
+            }
+        }
+        let layer = self.detail_layer(width, window, cx);
+        let covered = self.stats.open && pages == 1. && !self.peek.tiled();
+        let page = |page: Div| {
+            page.opacity(pages)
+                .when(staged, |page| page.rounded_b(px(crate::peek::RADIUS)))
+        };
         div()
             .capture_key_down(cx.listener(Self::capture_shortcut))
             .size_full()
@@ -353,9 +339,6 @@ impl Render for Fleetop {
             .flex_col()
             // The stage draws the background with its own rounded corners.
             .when(!staged, |root| root.bg(rgb(p.bg)))
-            .when(self.layout.tile, |root| {
-                root.rounded(dp(10.)).overflow_hidden()
-            })
             .text_color(rgb(p.text))
             .text_size(dp(13.))
             .when(tile < 1., |root| {
@@ -379,17 +362,19 @@ impl Render for Fleetop {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(self.stats.open, |root| {
-                        root.child(self.statistics(width, cx))
-                    })
-                    .when(!self.stats.open, |root| {
+                    .when(!covered, |root| {
                         root.child(self.dashboard(width, &filter, tile, window, cx))
                             .children(self.selection_bar(cx))
                             .children(layer)
                     })
-                    .children(self.settings_layer(cx).map(|layer| {
-                        layer.when(staged, |layer| layer.rounded_b(px(crate::peek::RADIUS)))
-                    })),
+                    .when(self.stats.open && pages > 0., |root| {
+                        let layer = div().absolute().inset_0().flex().flex_col();
+                        let layer = layer.occlude().bg(rgb(p.bg));
+                        root.child(page(layer).child(self.statistics(width, cx)))
+                    })
+                    .when(pages > 0., |root| {
+                        root.children(self.settings_layer(cx).map(page))
+                    }),
             )
             .child(self.drag_layer(width, cx))
             .children(self.pending_note(cx))

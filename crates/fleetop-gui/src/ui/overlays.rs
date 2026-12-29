@@ -1,10 +1,15 @@
 use super::{detail::Detail, notes::Editor};
+use gpui_kit::{FocusHandle, Window};
 
 /// What is open on top of a host card. Each of them hangs from that card, so this
 /// decides what happens to it once the card is gone.
 #[derive(Default)]
 pub(crate) struct Overlays {
     detail: Option<Detail>,
+    /// The detail of the main window while a peek shows its own.
+    stashed: Option<Detail>,
+    /// The last menu of a card. It has the focus while it is open.
+    popup: Option<FocusHandle>,
     /// Host whose `…` menu is open.
     menu: Option<String>,
     editor: Option<Editor>,
@@ -26,6 +31,47 @@ impl Overlays {
 
     pub(super) fn set_detail(&mut self, detail: Option<Detail>) {
         self.detail = detail;
+    }
+
+    /// The detail to draw, which may be fading out as a peek opens.
+    pub(super) fn page_mut(&mut self) -> Option<&mut Detail> {
+        self.detail.as_mut().or(self.stashed.as_mut())
+    }
+
+    pub(super) fn page(&self) -> Option<&Detail> {
+        self.detail.as_ref().or(self.stashed.as_ref())
+    }
+
+    /// A peek starts at the cards.
+    pub(crate) fn stash(&mut self) {
+        self.stashed = self.detail.take();
+        self.menu = None;
+    }
+
+    /// Gives the main window its detail back, or the one open in the peek if that is to
+    /// `carry` over. Returns whether it did.
+    pub(crate) fn unstash(&mut self, carry: bool) -> bool {
+        let stashed = self.stashed.take();
+        self.menu = None;
+        self.detail.take_if(|detail| !carry || detail.closing);
+        let carried = self.detail.is_some();
+        if !carried {
+            self.detail = stashed;
+        }
+        carried
+    }
+
+    pub(super) fn popup_opened(&mut self, popup: FocusHandle) {
+        self.popup = Some(popup);
+    }
+
+    /// Whether a menu or an editor is open, which may reach out of a peek.
+    pub(super) fn hang(&self, window: &Window) -> bool {
+        self.editing()
+            || self
+                .popup
+                .as_ref()
+                .is_some_and(|popup| popup.is_focused(window))
     }
 
     pub(super) fn set_menu(&mut self, alias: &str, open: bool) {

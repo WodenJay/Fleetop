@@ -1,15 +1,16 @@
 use super::{Screen, area, raw};
 use anyhow::bail;
 use global_hotkey::hotkey::Modifiers;
-use gpui_kit::{Bounds, DevicePixels, Size, Window, point};
+use gpui_kit::{Bounds, DevicePixels, DisplayId, Pixels, Size, Window, point, px};
 use raw_window_handle::RawWindowHandle;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::{
         Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute},
         Gdi::{
-            ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-            MonitorFromPoint, ScreenToClient,
+            ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST,
+            MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
+            ScreenToClient,
         },
     },
     UI::{
@@ -19,11 +20,12 @@ use windows_sys::Win32::{
         },
         WindowsAndMessaging::{
             DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos,
-            GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsIconic,
-            IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW, SM_XVIRTUALSCREEN, SW_HIDE,
-            SW_RESTORE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
-            SetWindowPos, ShowWindow, WM_TIMER, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowPlacement,
+            GetWindowRect, IsIconic, IsWindowVisible, LWA_ALPHA, MSG, PM_REMOVE, PeekMessageW,
+            SM_XVIRTUALSCREEN, SW_HIDE, SW_RESTORE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes,
+            SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_TIMER,
+            WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
             WS_EX_TRANSPARENT, WS_POPUP,
         },
     },
@@ -75,6 +77,15 @@ impl Native {
             if GetForegroundWindow() != self.0 {
                 SetForegroundWindow(self.0);
             }
+        }
+    }
+
+    /// The flight to the main window outlasts the right to activate a window that the
+    /// shortcut gave, but an app already in front may always do so.
+    pub fn claim_foreground(&self) {
+        if crate::UI_SMOKE.get().is_none() {
+            // SAFETY: The UI thread activates its own GPUI window.
+            unsafe { SetForegroundWindow(self.0) };
         }
     }
 
@@ -173,6 +184,26 @@ impl Native {
         ))
     }
 
+    /// Where a minimized window that comes back maximized will be, and the scale there.
+    pub fn restores_maximized(&self) -> Option<(Bounds<DevicePixels>, f32)> {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: The queries take GPUI's opaque HWND by value and a writable buffer.
+        let monitor = unsafe {
+            if IsIconic(self.0) == 0
+                || GetWindowPlacement(self.0, &mut placement) == 0
+                || placement.flags & WPF_RESTORETOMAXIMIZED == 0
+            {
+                return None;
+            }
+            MonitorFromWindow(self.0, MONITOR_DEFAULTTONEAREST)
+        };
+        let screen = screen(monitor).ok()?;
+        Some((screen.work, screen.scale))
+    }
+
     /// Shows the window at `at` without focusing it.
     pub fn show(&self, at: Bounds<DevicePixels>) {
         self.place(at);
@@ -261,6 +292,24 @@ pub fn run_due_timers() {
 fn parked_left() -> i32 {
     // SAFETY: SM_XVIRTUALSCREEN is a valid metric index; no pointers are required.
     unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) - 8000 }
+}
+
+/// Windows scales the logical pixels of a window by the display that it opens on.
+pub fn home(
+    display: Option<DisplayId>,
+    mut bounds: Bounds<Pixels>,
+    scale: f32,
+) -> (Bounds<Pixels>, f32) {
+    if crate::UI_SMOKE.get().is_some() {
+        bounds.origin = point(px(parked_left() as f32 / scale), px(0.));
+        return (bounds, scale);
+    }
+    let monitor = display.map_or_else(
+        // SAFETY: plain Win32 call that takes the point by value.
+        || unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) },
+        |display| u64::from(display) as HMONITOR,
+    );
+    (bounds, screen(monitor).map_or(scale, |screen| screen.scale))
 }
 
 impl Screen {

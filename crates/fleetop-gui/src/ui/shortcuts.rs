@@ -40,7 +40,6 @@ struct KeyState {
     settings: bool,
     detail: bool,
     dragging: bool,
-    tile: bool,
     selected: bool,
     filtered: bool,
     search_focused: bool,
@@ -61,10 +60,8 @@ impl KeyState {
         let primary = stroke.modifiers == Modifiers::control()
             || (cfg!(target_os = "macos") && stroke.modifiers == Modifiers::command());
         let editing = self.search_focused || self.input_focused;
-        // Tile retains the filter but has no search field to clear.
-        let clear_search = !self.tile
-            && !self.settings
-            && (self.search_focused || (self.filtered && !self.detail));
+        let clear_search =
+            !self.settings && (self.search_focused || (self.filtered && !self.detail));
         match key {
             "up" if self.picker => Capture(StepPicker(-1)),
             "down" if self.picker => Capture(StepPicker(1)),
@@ -75,7 +72,6 @@ impl KeyState {
             "escape" if self.detail => Capture(CloseDetail),
             "escape" if self.selected => ClearSelection,
             "a" if primary && !editing && !self.settings && !self.detail => SelectAll,
-            _ if self.tile => Pass,
             "," if primary => ToggleSettings,
             _ if self.settings => Pass,
             "o" if primary => ToggleMode,
@@ -118,7 +114,6 @@ impl Fleetop {
             settings: self.settings.is_some(),
             detail: self.overlays.detail().is_some(),
             dragging: self.motion.reorder.dragging(),
-            tile: self.layout.tile,
             selected: !self.selection.is_empty(),
             filtered: self.search.read(cx).text().len() > 0,
             search_focused: self.search.focus_handle(cx).is_focused(window),
@@ -238,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn escape_clears_search_before_selection_except_in_tile() {
+    fn escape_clears_search_before_selection() {
         let esc = key("escape");
         let mut state = KeyState {
             selected: true,
@@ -246,9 +241,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(state.resolve(&esc), ClearSearch);
-        state.tile = true;
-        assert_eq!(state.resolve(&esc), ClearSelection);
-        state.tile = false;
         state.filtered = false;
         state.search_focused = true;
         assert_eq!(state.resolve(&esc), ClearSearch);
@@ -312,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn inputs_keep_text_shortcuts_and_tile_keeps_batch_selection() {
+    fn inputs_keep_text_shortcuts() {
         let mut state = KeyState::default();
         for (stroke, action) in [
             ("/", FocusSearch),
@@ -322,12 +314,6 @@ mod tests {
             state.input_focused = false;
             assert_eq!(state.resolve(&key(stroke)), action);
             state.input_focused = true;
-            assert_eq!(state.resolve(&key(stroke)), Pass);
-        }
-        state.input_focused = false;
-        state.tile = true;
-        assert_eq!(state.resolve(&key("ctrl-a")), SelectAll);
-        for stroke in ["/", "ctrl-k", "ctrl-o", "ctrl-,"] {
             assert_eq!(state.resolve(&key(stroke)), Pass);
         }
     }

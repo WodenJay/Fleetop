@@ -17,7 +17,7 @@ use gpui_kit::{
     *,
 };
 
-use super::{Colors, MONO, dot, dp, palette, row};
+use super::{Colors, MONO, SUMMARY_HEIGHT, dot, dp, palette, row};
 use crate::{
     app::{Counts, Fleetop, Totals},
     settings::Mode,
@@ -153,10 +153,10 @@ impl Fleetop {
             .child(segment(Mode::Overview, "Overview"))
     }
 
-    /// The filled part of the title bar, as tall as it shows, and its opacity. A tile
+    /// The filled part of the title bar, as tall as it shows, and its opacity. A peek
     /// has no title bar.
-    pub(crate) fn titlebar_fill(&self, width: f32) -> Option<(Rems, f32)> {
-        let open = 1. - self.tile_progress();
+    pub(crate) fn titlebar_fill(&self, width: f32, window: &Window) -> Option<(Rems, f32)> {
+        let open = 1. - self.tile_progress(window);
         (open > 0.).then(|| (dp(BAR.min(self.bar_height(width) * open)), open))
     }
 
@@ -180,54 +180,15 @@ impl Fleetop {
         width: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        // Reserve both sides before hover so Exit tile never shifts the summary.
-        let tiny = width < 220.;
-        let inset = if tiny { 20. } else { 40. };
-        let available = width - 2. * inset;
         row()
-            .id("tile-summary")
             .flex_shrink_0()
-            .h(dp(26. * tile))
-            .relative()
+            .h(dp(SUMMARY_HEIGHT * tile))
+            .px(dp(12.))
+            .justify_center()
             .overflow_hidden()
             .opacity(tile)
             .whitespace_nowrap()
-            .child(
-                row()
-                    .flex_1()
-                    .min_w_0()
-                    .mx(dp(inset))
-                    .justify_center()
-                    .overflow_hidden()
-                    .child(self.summary(available, true, cx).flex_shrink_0()),
-            )
-            .on_hover(cx.listener(|app, hovered, _, cx| {
-                app.motion.restore_hover = *hovered;
-                cx.notify();
-            }))
-            .when(self.motion.restore_hover, |bar| {
-                bar.child(
-                    row()
-                        .absolute()
-                        .right(dp(if tiny { 0. } else { 12. }))
-                        .h_full()
-                        .child(
-                            Button::new("restore-tile")
-                                .ghost()
-                                .map(|b| if tiny { b.xsmall() } else { b.small() })
-                                .icon(Icon::new(IconName::Maximize))
-                                .tooltip("Exit tile")
-                                .on_click(
-                                    cx.listener(|app, _, window, cx| app.toggle_tile(window, cx)),
-                                )
-                                .with_animation(
-                                    "restore-fade",
-                                    Animation::new(Duration::from_millis(120)),
-                                    |button, t| button.opacity(t),
-                                ),
-                        ),
-                )
-            })
+            .child(self.summary(width - 24., true, cx).flex_shrink_0())
     }
 
     pub(super) fn animate_search(&mut self, window: &mut Window, cx: &Context<Self>) {
@@ -408,21 +369,6 @@ impl Fleetop {
                         .anchor(Anchor::TopRight),
                 )
             })
-            .when(
-                !settings && !self.stats.open && self.overlays.detail().is_none(),
-                |bar| {
-                    bar.child(
-                        Button::new("tile")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Pin))
-                            .tooltip("Pin as tile")
-                            .on_click(
-                                cx.listener(|app, _, window, cx| app.toggle_tile(window, cx)),
-                            ),
-                    )
-                },
-            )
             .child(gear);
         let summary = || self.summary(width, false, cx);
         let content = row()
@@ -450,26 +396,21 @@ impl Fleetop {
             .when(inline, |bar| bar.child(summary()))
             .child(div().flex_1())
             .child(controls);
-        let bar = if self.staged(window) {
-            // A peek cannot be moved, maximized or closed, and the stage fills the bar
-            // to round it with its own corners.
-            row()
-                .h(dp(BAR))
-                .border_b_1()
-                .border_color(rgb(p.line))
-                .child(content)
-                .into_any_element()
-        } else {
-            TitleBar::new()
-                // Linux's custom close button bypasses the native close request.
-                .on_close_window(cx.listener(|app, _, window, cx| app.hide(window, cx)))
-                .h(dp(BAR))
-                .bg(rgb(p.title))
-                .border_b_1()
-                .border_color(rgb(p.line))
-                .child(content)
-                .into_any_element()
-        };
+        let bar = TitleBar::new()
+            // Linux's custom close button bypasses the native close request.
+            .on_close_window(cx.listener(|app, _, window, cx| app.hide(window, cx)))
+            .h(dp(BAR))
+            // The stage fills the bar to round it with its own corners.
+            .map(|bar| {
+                if self.staged(window) {
+                    bar.bg(transparent_black())
+                } else {
+                    bar.bg(rgb(p.title))
+                }
+            })
+            .border_b_1()
+            .border_color(rgb(p.line))
+            .child(content);
         div().flex_shrink_0().child(bar).when(!inline, |view| {
             view.child(summary().justify_center().h(dp(30.)))
         })
@@ -480,7 +421,7 @@ impl Fleetop {
         let p = palette(cx);
         let (online, unreachable) = (totals.online, totals.unreachable);
         if self.layout.cpu_view()
-            && (self.settings.is_none() || !self.layout.shared.monitoring().gpu())
+            && (tile || self.settings.is_none() || !self.layout.shared.monitoring().gpu())
         {
             let usage = super::cpu::summary(self.sessions.hosts());
             return row()

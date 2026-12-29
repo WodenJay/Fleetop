@@ -1,8 +1,8 @@
 # Run in a Windows desktop session: powershell.exe -NoProfile -File scripts/ui-smoke.ps1 [-Mode cards]
-# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|tile|stale|drag|search|update|incompatible|notes|draft|select|alerts|accelerators|users|filters|about|cpu|monitoring runs one interaction at normal scale instead of the screenshot matrix.
+# -Scenario stop|tray|background|autostart|toggle|coldpeek|peek|stale|drag|search|update|incompatible|notes|draft|select|alerts|accelerators|users|filters|about|cpu|monitoring runs one interaction at normal scale instead of the screenshot matrix.
 param(
     [ValidateSet('overview','cards')][string]$Mode = 'overview',
-    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','tile','stale','drag','search','update','incompatible','notes','draft','select','alerts','accelerators','users','filters','about','cpu','monitoring')][string]$Scenario,
+    [ValidateSet('stop','tray','background','autostart','toggle','coldpeek','peek','stale','drag','search','update','incompatible','notes','draft','select','alerts','accelerators','users','filters','about','cpu','monitoring')][string]$Scenario,
     [switch]$OwnFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -368,8 +368,19 @@ function Start-ColdPeek {
     for ($i=0; $i -lt 100 -and !(Test-Path "$root\peek.shown"); $i++) { Start-Sleep -Milliseconds 50 }
     Get-FixtureGui
 }
+# In the content of a peek as wide as the 1100dp main window. The stage starts 88dp before
+# the parked main window, on a fixture screen that is 1920 pixels wide.
+function Get-PeekLeft { 88 + (1920/$dpi - 1100)/2 }
+function Move-InPeek($x, $y) {
+    Move-Pointer ((Get-PeekLeft) + $x) (100 + $y)
+}
+function Click-InPeek($x, $y) {
+    $point = Move-InPeek $x $y
+    Send-Input $window 0x201 1 $point
+    Send-Input $window 0x202 0 $point
+}
 function Edit-PeekNote([char]$letter) {
-    if ($Mode -eq 'overview') { Click 271 192 } else { Click 1115 213 }
+    if ($Mode -eq 'overview') { Click-InPeek 166 66 } else { Click-InPeek 1010 85 }
     Wait-Frames $window 450
     Send-Input $window 0x102 ([int]$letter) 1
     Wait-Frames $window 250
@@ -381,7 +392,7 @@ function Test-Interaction($process) {
     Save-Window $process 1100 "$shots\before.png"
     $before = Get-Bounds $window
     if ($Scenario -in 'search','update') {
-        Click 805 24
+        Click 841 24
         Capture expanded
         foreach ($ch in 'lab-02'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
         Capture filtered
@@ -459,7 +470,7 @@ function Test-Interaction($process) {
             if ((Changes gpu-only cpu-only 35 175 950 350) -lt 500) { throw 'Resource view did not follow monitoring' }
         }
         'cpu' {
-            Click 610 24
+            Click 646 24
             Capture cpu
             Save-Window $process 460 "$shots\narrow.png"
             Save-Window $process 1100 "$shots\restored.png"
@@ -485,7 +496,7 @@ function Test-Interaction($process) {
         'filters' {
             $top = if ($Mode -eq 'overview') { 105 } else { 111 }
             $corner = if ($Mode -eq 'overview') { 163 } else { 173 }
-            Click 905 24
+            Click 941 24
             Wait-Frames $window 400
             foreach ($ch in 'a100'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
             Capture search
@@ -558,7 +569,7 @@ function Test-Interaction($process) {
                 $query.Dispose()
             }
             if ((Changes jobs changed 30 125 1000 400) -lt 60) { throw 'Jobs did not refresh' }
-            Click 905 24
+            Click 941 24
             Wait-Frames $window 400
             foreach ($ch in 'SAM'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
             Capture filtered
@@ -623,10 +634,6 @@ function Test-Interaction($process) {
             $process.Refresh()
             $window = $process.MainWindowHandle
             Save-Window $process 1100 "$shots\restored.png"
-            Click 932 24
-            Capture tile
-            if ((Get-Bounds $window)[3] -ge $before[3]) { throw 'Tile did not shrink' }
-            Save-Window $process 440 "$shots\tile-narrow.png"
             return
         }
         'background' {
@@ -667,7 +674,7 @@ function Test-Interaction($process) {
             Assert-OneActivationRequest $window 'cold Toggle'
             Click 968 24
             Capture general
-            Click 922 425
+            Click 922 367
             Capture recording
             Show-FromTray '--press'
             Wait-Frames $window 250
@@ -703,7 +710,7 @@ function Test-Interaction($process) {
         }
         'tray' {
             Assert-OneActivationRequest $window 'startup'
-            Click 805 24
+            Click 841 24
             Wait-Frames $window 450
             foreach ($ch in 'lab-01'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
             Capture filtered
@@ -753,7 +760,12 @@ function Test-Interaction($process) {
         }
         'peek' {
             Assert-OneActivationRequest $window 'startup'
-            foreach ($state in 'inactive','active','interrupted','keep','tray') {
+            foreach ($state in 'inactive','active','interrupted','keep','settings','detail','tray') {
+                $keeps = $state -in 'keep','settings','detail'
+                if ($state -eq 'settings') {
+                    Click 968 24
+                    Capture settings
+                }
                 # Simulate activation only inside the fixture, never take desktop focus.
                 if ($state -eq 'active') { Send-Input $window 0x006 1 0 }
                 Show-FromTray '--press'
@@ -763,6 +775,25 @@ function Test-Interaction($process) {
                 Wait-Frames $peek 650
                 Save-Frame $peek "$shots\peek-$state.png"
                 if ([Shot]::IsWindowVisible($window)) { throw 'Main window still visible during Peek' }
+                if ($state -eq 'inactive' -and $Mode -eq 'cards') {
+                    # The cards do not fit on the screen.
+                    $main = $window
+                    $window = $peek
+                    $null = Move-InPeek 500 300
+                    $at = Get-Bounds $peek
+                    $x = [int]($at[0] + ((Get-PeekLeft) + 500)*$dpi)
+                    Send-Input $peek 0x20a (-240 -shl 16) (([int]($at[1] + 400*$dpi) -shl 16) + $x)
+                    Capture peek-scrolled
+                    if ((Changes peek-inactive peek-scrolled 200 160 1000 300) -lt 300) { throw 'A tall Peek did not scroll' }
+                    $window = $main
+                }
+                if ($state -eq 'settings' -and (Changes peek-active peek-settings 190 100 1000 300) -gt 50) { throw 'Peek did not hide Settings' }
+                if ($state -eq 'detail') {
+                    $window = $peek
+                    Click-InPeek 90 60
+                    Capture peek-opened
+                    if ((Changes peek-detail peek-opened 700 240 500 150) -lt 300) { throw 'Peek did not open the detail' }
+                }
                 if ($state -eq 'tray') { Show-FromTray } else { Show-FromTray '--release' }
                 if ($state -eq 'interrupted') {
                     Set-Content "$root\modifier-up" 1
@@ -773,10 +804,11 @@ function Test-Interaction($process) {
                     if (![Shot]::IsWindowVisible($peek)) { throw 'Modifier release did not interrupt Keep peek' }
                     Show-FromTray '--release'
                 }
-                if ($state -eq 'keep') { Show-FromTray '--press' }
-                Wait-Frames $peek 650
+                if ($keeps) { Show-FromTray '--press' }
+                # Keep peek flies back and waits for the main window before the stage goes.
+                Wait-Frames $peek $(if ($keeps) { 1500 } else { 650 })
                 if ([Shot]::IsWindowVisible($peek)) { throw 'Peek did not close' }
-                if ($state -notin 'keep','tray') {
+                if (!$keeps -and $state -ne 'tray') {
                     if ([Shot]::OtherVisibleWindow($process.Id, $peek) -ne [IntPtr]::Zero) { throw 'Main window returned after Peek' }
                     Show-FromTray
                 }
@@ -786,6 +818,19 @@ function Test-Interaction($process) {
                 if ($window -eq [IntPtr]::Zero) { throw 'Main window did not reopen' }
                 Capture "restored-$state"
                 Assert-OneActivationRequest $window "restoring from Peek ($state)"
+                if ($state -eq 'settings') {
+                    # The fixture resizes a new window, which narrows the sidebar.
+                    if ((Changes settings restored-settings 890 190 190 420) -gt 50) { throw 'Settings did not return with the main window' }
+                    Click 48 102
+                    Wait-Frames $window 400
+                }
+                if ($state -eq 'detail') {
+                    if ((Changes restored-keep restored-detail 30 90 1000 500) -lt 300) { throw 'Keep peek lost the open detail' }
+                    Send-Input $window 0x100 27 1
+                    Send-Input $window 0x101 27 1
+                    Capture closed-detail
+                    if ((Changes restored-keep closed-detail 30 90 1000 500) -gt 50) { throw 'Esc did not close the kept detail' }
+                }
             }
             Show-FromTray
             Wait-Frames $window 600
@@ -806,57 +851,6 @@ function Test-Interaction($process) {
             foreach ($frame in 'hovered','stale','recovered') {
                 if ((Changes before $frame 42 255 180 68) -gt 20) { throw "Second row moved: $frame" }
             }
-        }
-        'tile' {
-            Click 932 24
-            $null = Move-Pointer 100 40
-            Capture pinned
-            $tile = Get-Bounds $window
-            if ($tile[3] -ge $before[3] -or ($tile[0..2] -join ',') -ne ($before[0..2] -join ',')) { throw "Unexpected tile bounds: $tile" }
-            # The tile keeps the theme background and shrinks by exactly the chrome above the bottom edge.
-            $a = [Drawing.Bitmap]::new("$shots\before.png")
-            $b = [Drawing.Bitmap]::new("$shots\pinned.png")
-            try {
-                if ($a.GetPixel([int](700*$dpi),[int](125*$dpi)) -ne $b.GetPixel([int](240*$dpi),[int](13*$dpi))) { throw 'Tile background left the theme' }
-                $moved = 0
-                for ($i = 40; $i -lt 1060; $i += 3) {
-                    for ($j = 4; $j -lt 40; $j += 3) {
-                        $u = [int]($i*$dpi); $v = [int]($j*$dpi) + 1
-                        if ([Math]::Abs([int]$a.GetPixel($u,$a.Height-$v).G - $b.GetPixel($u,$b.Height-$v).G) -gt 40) { $moved++ }
-                    }
-                }
-                if ($moved -gt 20) { throw "Bottom edge content moved: $moved" }
-            } finally { $a.Dispose(); $b.Dispose() }
-            $null = Move-Pointer 900 14
-            Capture hovered
-            if ((Changes pinned hovered 240 3 620 20) -gt 10 -or (Changes pinned hovered 1040 3 45 20) -lt 3) {
-                throw 'Exit tile button missing or moved the summary'
-            }
-            $null = Move-Pointer 100 40
-            foreach ($width in 560,360,180,1100) {
-                if (![Shot]::MoveWindow($window,$tile[0],$tile[1],[int]($width*$dpi),$tile[3],$true)) { throw 'Resize failed' }
-                Capture "tile-$width"
-                # Window borders would make even a left-aligned summary look centered.
-                $frame = [Drawing.Bitmap]::new("$shots\tile-$width.png")
-                try {
-                    $left = $width; $right = 0
-                    for ($x = 15; $x -lt $width-15; $x += 2) {
-                        for ($y = 4; $y -lt 22; $y += 2) {
-                            if ($frame.GetPixel([int]($x*$dpi),[int]($y*$dpi)).B -gt 100) {
-                                $left = [Math]::Min($left,$x); $right = $x
-                                break
-                            }
-                        }
-                    }
-                    if ($right -le $left -or [Math]::Abs($left+$right-$width) -gt 12) { throw "Off-center tile summary at $width" }
-                    $span = $right - $left
-                    if ($width -le 360 -and ($span -lt 110 -or $span -gt 220)) { throw 'Expected free and yours only' }
-                    if ($width -eq 560 -and ($span -lt 300 -or $span -gt 415)) { throw 'Expected compact summary' }
-                    if ($width -eq 1100 -and $span -lt 420) { throw 'Expected full summary' }
-                } finally { $frame.Dispose() }
-            }
-            Click 1060 14
-            Capture restored
         }
         'incompatible' {
             $marker = "$root\incompatible"
@@ -1003,7 +997,7 @@ function Test-Interaction($process) {
         }
         'notes' {
             if ($Mode -eq 'overview') { $x = 166; $y = 180 } else { $x = 995; $y = 201 }
-            Click 805 24
+            Click 841 24
             Capture expanded
             foreach ($ch in 'lab'.ToCharArray()) { Send-Input $window 0x102 ([int]$ch) 1 }
             Capture filtered
@@ -1077,7 +1071,7 @@ function Test-Interaction($process) {
         }
         'draft' {
             # Only offline lab-12 is shown. It recovers into a collapsed group during the edit.
-            if ($Mode -eq 'overview') { $x = 166; $y = 262 } else { $x = 230; $y = 281 }
+            if ($Mode -eq 'overview') { $x = 166; $y = 314 } else { $x = 230; $y = 339 }
             $null = Move-Pointer $x $y
             Click $x $y
             Capture editing
@@ -1283,16 +1277,14 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                         $shots = "$root\screenshots"
                         $dpi = [Shot]::GetDpiForWindow($peek) / 96.0
                         Save-Frame $peek "$shots\cold.png"
-                        # The stage leaves a 105dp shadow margin and a 12dp gap above the content.
-                        Click 1025 36
-                        Wait-Frames $peek 400
-                        foreach ($ch in 'lab-01'.ToCharArray()) { Send-Input $peek 0x102 ([int]$ch) 1 }
-                        Capture searched
                         if ($Mode -eq 'overview') {
-                            $null = Move-Pointer 271 192
+                            $null = Move-InPeek 166 66
                             Capture preview
-                            if ((Changes searched preview 140 210 130 85) -lt 100) { throw 'Note preview missing before release' }
+                            if ((Changes cold preview 130 190 200 80) -lt 100) { throw 'Note preview missing before release' }
                         }
+                        Click-InPeek 60 66
+                        Capture opened
+                        if ((Changes cold opened 700 240 500 150) -lt 300) { throw 'Peek did not open the detail' }
                         Show-FromTray '--release'
                         Wait-Frames $peek 650
                         if ([Shot]::IsWindowVisible($peek) -or (Test-Path "$root\activations.txt")) { throw 'Cold Peek remained visible or requested focus' }
@@ -1303,8 +1295,7 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                         Set-Content "$root\clock" 120 -Encoding ASCII
                         Capture warm
                         if ($p.HasExited -or ![Shot]::IsWindowVisible($peek) -or (Get-Content "$root\gui.pid") -ne $p.Id) { throw 'Peek did not reuse the window and process' }
-                        if ($Mode -eq 'overview' -and (Changes searched warm 140 210 130 85) -gt 30) { throw 'Warm Peek retained the note preview without pointer input' }
-                        if ((Changes cold searched 140 175 720 250) -lt 100 -or (Changes searched warm 140 175 720 250) -gt 50) { throw 'Warm Peek lost search' }
+                        if ((Changes cold warm 200 160 1000 250) -gt 50) { throw 'Warm Peek did not start at the cards' }
                         Edit-PeekNote 'X'
                         Capture editing
                         Show-FromTray '--release'
@@ -1320,7 +1311,6 @@ foreach ($theme in 'fleetop-dark','fleetop-light','nord','catppuccin-latte') {
                         Start-Sleep -Milliseconds 200
                         $window = [Shot]::OtherVisibleWindow($p.Id, [IntPtr]::Zero)
                         Capture fresh
-                        if ((Changes searched fresh 140 175 720 250) -lt 100) { throw 'New Peek retained search' }
                         if (@(Get-Content "$root\lab-01.sessions").Count -ne 1) { throw 'GUI churn restarted monitoring' }
                         Edit-PeekNote 'Y'
                         $lock = [IO.File]::OpenRead("$root\Fleetop\layout.json")

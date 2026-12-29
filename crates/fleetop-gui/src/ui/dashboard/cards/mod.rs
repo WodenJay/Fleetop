@@ -71,7 +71,7 @@ impl Cards {
         // Vendor groups and partial failures have independent wrapping rows.
         if app.layout.cpu_view()
             || self.eager
-            || app.filters.criteria.active()
+            || app.criteria().active()
             || (app.layout.mode == Mode::Cards && crate::ui::mixed_models(host))
             || host.vendor_labels()
             || !host.vendor_errors.is_empty()
@@ -204,8 +204,7 @@ fn rows<'a>(
     app: &'a Fleetop,
 ) -> impl Iterator<Item = crate::ui::motion::GpuDisplay<'a>> {
     let selection = app
-        .filters
-        .criteria
+        .criteria()
         .devices
         .on(host, app.layout.display_name(&host.alias));
     app.motion
@@ -219,10 +218,8 @@ fn groups(
     render: impl Fn(crate::ui::motion::GpuDisplay) -> AnyElement,
     overview: bool,
 ) -> Div {
-    let totals = fleetop_core::summary::filtered_totals(
-        std::iter::once(host),
-        &app.filters.criteria.devices,
-    );
+    let totals =
+        fleetop_core::summary::filtered_totals(std::iter::once(host), &app.criteria().devices);
     div()
         .flex()
         .flex_wrap()

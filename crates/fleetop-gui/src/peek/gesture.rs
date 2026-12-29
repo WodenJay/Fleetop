@@ -1,9 +1,11 @@
-use super::jelly::Pose;
+use super::{jelly::Pose, spring::Spring};
 use std::time::Duration;
 
 /// Seconds.
 const OPEN: f32 = 0.52;
 const CLOSE: f32 = 0.18;
+pub(super) const FLIGHT: f32 = 0.24;
+const PAGES: f32 = 0.6 * FLIGHT;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Release {
@@ -17,6 +19,17 @@ pub enum Press {
     Reveal,
     Continue,
     Keep,
+    /// The main window was on its way back, and turns into a peek again.
+    Return,
+}
+
+/// What an animation that reached its end leaves to do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// The window is gone, so the stage must come down.
+    Gone,
+    /// The stage looks like the main window, which can now take its place.
+    Kept,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -25,8 +38,11 @@ enum Phase {
     Gone,
     /// Springing open, or resting open while the shortcut is held.
     Opening,
+    /// Flying from the main window to the peek.
     Handoff,
     Closing(Release),
+    /// Flying from the peek to the main window.
+    Keeping,
 }
 
 /// Turns holding the shortcut into the pose of the window.
@@ -36,16 +52,23 @@ pub struct Gesture {
     /// Where the current phase started, so that a change of direction never jumps.
     from: Pose,
     progress: f32,
+    /// From the peek at 0 to the main window at 1.
+    travel: Spring,
+    /// How solid the pages of the main window are.
+    pages: Spring,
 }
 
 impl Gesture {
     pub fn pose(&self) -> Pose {
-        match self.phase {
+        let mut pose = match self.phase {
             Phase::Gone => Pose::CLOSED,
             Phase::Opening => self.from.opening(self.progress),
-            Phase::Handoff => Pose::moving(self.progress),
+            Phase::Handoff | Phase::Keeping => self.from.restoring(self.progress),
             Phase::Closing(_) => self.from.closing(self.progress),
-        }
+        };
+        pose.travel = self.travel.at();
+        pose.pages = self.pages.at();
+        pose
     }
 
     pub fn held(&self) -> bool {
@@ -58,7 +81,12 @@ impl Gesture {
 
     /// Whether the animation has yet to reach its end.
     pub fn moving(&self) -> bool {
-        self.phase != Phase::Gone && self.progress < 1.
+        match self.phase {
+            Phase::Gone => false,
+            // Nothing is left to see once the box is closed, wherever it was going.
+            Phase::Closing(_) => self.progress < 1.,
+            _ => self.progress < 1. || self.travel.moving() || self.pages.moving(),
+        }
     }
 
     pub fn press(&mut self) -> Press {
@@ -68,19 +96,37 @@ impl Gesture {
                 Press::Reveal
             }
             Phase::Closing(Release::MainKey) if self.moving() => {
-                *self = Self::default();
+                self.start(Phase::Keeping);
+                self.aim(1.);
                 Press::Keep
             }
             Phase::Closing(_) => {
                 self.start(Phase::Opening);
                 Press::Continue
             }
+            Phase::Keeping => {
+                self.start(Phase::Handoff);
+                self.aim(0.);
+                Press::Return
+            }
             Phase::Opening | Phase::Handoff => Press::Continue,
         }
     }
 
     pub fn start_handoff(&mut self) {
-        self.start(Phase::Handoff);
+        *self = Self {
+            phase: Phase::Handoff,
+            from: Pose::OPEN,
+            progress: 1.,
+            travel: Spring::resting(1.),
+            pages: Spring::resting(1.),
+        };
+        self.aim(0.);
+    }
+
+    /// The main window comes back with a page that the peek already shows.
+    pub fn carry_page(&mut self) {
+        self.pages = Spring::resting(1.);
     }
 
     /// Only the first release closes the stage to pointer input.
@@ -96,31 +142,43 @@ impl Gesture {
     }
 
     fn start(&mut self, phase: Phase) {
-        *self = Self {
-            phase,
-            from: self.pose(),
-            progress: 0.,
-        };
+        self.from = self.pose();
+        self.phase = phase;
+        self.progress = 0.;
+    }
+
+    fn aim(&mut self, travel: f32) {
+        self.travel.aim(travel);
+        self.pages.aim(travel);
     }
 
     pub fn advance(&mut self, dt: Duration) {
         let duration = match self.phase {
             Phase::Gone => return,
             Phase::Opening => OPEN,
-            Phase::Handoff | Phase::Closing(_) => CLOSE,
+            Phase::Closing(_) => CLOSE,
+            Phase::Handoff | Phase::Keeping => FLIGHT,
         };
-        self.progress = (self.progress + dt.as_secs_f32() / duration).min(1.);
+        let dt = dt.as_secs_f32();
+        self.progress = (self.progress + dt / duration).min(1.);
+        self.travel.advance(dt, FLIGHT);
+        self.pages.advance(dt, PAGES);
     }
 
-    /// Returns whether the window is gone, so that the stage must come down. Drawing
-    /// only advances the animation, because a press may come in before the native
-    /// window can follow.
-    pub fn settle(&mut self) -> bool {
-        let gone = matches!(self.phase, Phase::Closing(_)) && !self.moving();
-        if gone {
-            *self = Self::default();
+    /// Drawing only advances the animation, because a press may come in before the
+    /// native window can follow.
+    pub fn settle(&mut self) -> Option<Settled> {
+        if self.moving() {
+            return None;
         }
-        gone
+        match self.phase {
+            Phase::Closing(_) => {
+                *self = Self::default();
+                Some(Settled::Gone)
+            }
+            Phase::Keeping => Some(Settled::Kept),
+            _ => None,
+        }
     }
 }
 
@@ -143,31 +201,34 @@ mod tests {
     fn the_window_stays_while_held_and_goes_180ms_after_release() {
         let mut gesture = opened();
         assert!(!gesture.moving());
-        assert!(!gesture.settle());
+        assert_eq!(gesture.settle(), None);
         assert_eq!(gesture.pose(), Pose::OPEN);
 
         gesture.release(Release::MainKey);
         gesture.advance(ms(170));
         assert!(gesture.moving());
-        assert!(!gesture.settle());
+        assert_eq!(gesture.settle(), None);
         gesture.advance(ms(11));
-        assert!(gesture.settle());
-        assert!(!gesture.settle());
+        assert_eq!(gesture.settle(), Some(Settled::Gone));
+        assert_eq!(gesture.settle(), None);
         assert_eq!(gesture.press(), Press::Reveal);
     }
 
     #[test]
-    fn a_visible_main_window_moves_without_springing_open() {
+    fn a_visible_main_window_flies_to_the_peek_in_240ms() {
         let mut gesture = Gesture::default();
         gesture.press();
         gesture.start_handoff();
         assert!(gesture.held());
         assert_eq!(gesture.pose().travel, 1.);
-        gesture.advance(ms(90));
+        assert_eq!(gesture.pose().pages, 1.);
+        gesture.advance(ms(144));
         let midway = gesture.pose();
-        assert_eq!(midway.travel, 0.25);
         assert_eq!(midway.tall, 1.);
-        gesture.advance(ms(90));
+        assert!(midway.pages < 0.02 && midway.travel > 0.05);
+        gesture.advance(ms(96));
+        assert!(gesture.pose().travel < 0.011);
+        gesture.advance(ms(200));
         assert_eq!(gesture.pose(), Pose::OPEN);
         assert!(!gesture.moving());
     }
@@ -190,6 +251,46 @@ mod tests {
         assert!(gesture.pose().travel < closing.travel);
         gesture.advance(ms(520));
         assert_eq!(gesture.pose(), Pose::OPEN);
+    }
+
+    #[test]
+    fn keeping_a_shrinking_peek_flies_from_that_box_to_the_main_window() {
+        let mut gesture = opened();
+        gesture.release(Release::MainKey);
+        gesture.advance(ms(90));
+        let shrunk = gesture.pose();
+        assert_eq!(gesture.press(), Press::Keep);
+        assert_eq!(gesture.pose(), shrunk);
+        assert!(!gesture.held());
+        gesture.advance(ms(60));
+        let flying = gesture.pose();
+        assert!(flying.tall > shrunk.tall && flying.travel > 0.);
+        assert_eq!(gesture.settle(), None);
+        gesture.advance(ms(400));
+        // Letting go of the second press must not close the main window.
+        assert!(!gesture.release(Release::MainKey));
+        assert!(!gesture.release(Release::Interrupted));
+        assert_eq!(gesture.settle(), Some(Settled::Kept));
+        let kept = gesture.pose();
+        assert_eq!((kept.travel, kept.tall, kept.pages), (1., 1., 1.));
+    }
+
+    #[test]
+    fn a_press_on_the_way_to_the_main_window_turns_back_without_a_jump() {
+        let mut gesture = opened();
+        gesture.release(Release::MainKey);
+        gesture.advance(ms(60));
+        gesture.press();
+        gesture.advance(ms(80));
+        let turned = gesture.pose();
+        assert_eq!(gesture.press(), Press::Return);
+        assert_eq!(gesture.pose(), turned);
+        assert!(gesture.held());
+        gesture.advance(ms(5));
+        assert!(gesture.pose().travel > turned.travel);
+        gesture.advance(ms(600));
+        assert_eq!(gesture.pose(), Pose::OPEN);
+        assert_eq!(gesture.settle(), None);
     }
 
     #[test]
@@ -229,7 +330,7 @@ mod tests {
         gesture.release(Release::MainKey);
         gesture.advance(ms(200));
         assert_eq!(gesture.press(), Press::Continue);
-        assert!(!gesture.settle());
+        assert_eq!(gesture.settle(), None);
         assert!(gesture.moving());
     }
 
@@ -239,10 +340,8 @@ mod tests {
         assert!(gesture.release(Release::MainKey));
         gesture.advance(ms(170));
         assert_eq!(gesture.press(), Press::Keep);
-        assert!(gesture.gone());
         assert!(!gesture.release(Release::MainKey));
-        assert!(!gesture.settle());
-        assert_eq!(gesture.press(), Press::Reveal);
+        assert_eq!(gesture.press(), Press::Return);
     }
 
     #[test]
@@ -259,7 +358,7 @@ mod tests {
         gesture.advance(ms(520));
         assert!(gesture.release(Release::MainKey));
         gesture.advance(ms(180));
-        assert!(gesture.settle());
+        assert_eq!(gesture.settle(), Some(Settled::Gone));
         assert!(gesture.gone());
     }
 
@@ -267,13 +366,13 @@ mod tests {
     fn only_the_first_release_counts() {
         let mut gesture = Gesture::default();
         gesture.release(Release::MainKey);
-        assert!(!gesture.settle());
+        assert_eq!(gesture.settle(), None);
 
         let mut gesture = opened();
         gesture.release(Release::MainKey);
         gesture.advance(ms(100));
         gesture.release(Release::MainKey);
         gesture.advance(ms(81));
-        assert!(gesture.settle());
+        assert_eq!(gesture.settle(), Some(Settled::Gone));
     }
 }

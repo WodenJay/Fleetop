@@ -3,14 +3,15 @@
 //! Only a handoff to Peek keeps the session alive after removing the Main window.
 
 use super::Fleetop;
+use crate::peek::native;
 #[cfg(windows)]
 use crate::peek::native::Native;
 use crate::settings::Layout;
 use anyhow::Context as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, DisplayId, EmptyView, Entity,
-    Pixels, Point, Size, Task, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions, component::TitleBar, px, size,
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, DevicePixels, DisplayId,
+    EmptyView, Entity, Pixels, Point, Task, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowKind, WindowOptions, component::TitleBar, px, size,
 };
 
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,8 @@ pub struct MainWindow {
     /// Stays after its window is gone. Updating it then fails.
     handle: AnyWindowHandle,
     last: Option<Placement>,
+    /// Where the desktop showed its content before a peek took over, and at what scale.
+    shown: Option<(Bounds<DevicePixels>, f32)>,
 }
 
 impl MainWindow {
@@ -50,6 +53,7 @@ impl MainWindow {
         Self {
             handle: window.window_handle(),
             last: None,
+            shown: None,
         }
     }
 
@@ -65,28 +69,21 @@ impl MainWindow {
         cx.windows().contains(&self.handle)
     }
 
-    /// Where the window opens when it is gone.
-    pub fn launch_bounds(&self, layout: &Layout, cx: &App) -> (Option<DisplayId>, WindowBounds) {
-        launch_bounds(layout, self.last, cx)
+    /// Notes where the window is as a peek opens, and where it is `shown` or, if minimized,
+    /// maximizes to.
+    pub fn left_at(&mut self, at: Placement, shown: Option<(Bounds<DevicePixels>, f32)>) {
+        self.last = Some(at);
+        self.shown = shown;
     }
 
-    /// Remembers the bounds for the next launch. `target` is the size an animation ends
-    /// at. Returns whether `layout` needs saving.
-    fn remember(
-        &mut self,
-        mut state: WindowBounds,
-        target: Option<Size<Pixels>>,
-        layout: &mut Layout,
-    ) -> bool {
-        // Native resize can complete after the final animation frame.
-        if let (WindowBounds::Windowed(bounds), Some(size)) = (&mut state, target) {
-            bounds.size = size;
-        }
-        self.last = Some(Placement {
-            bounds: state,
-            display: self.last.and_then(|last| last.display),
-        });
-        layout.remember_windowed_size(state) || target.is_some()
+    /// Where on the desktop the window comes back, and the desktop units per logical
+    /// pixel there. `scale` is a guess for platforms that cannot tell them apart.
+    pub fn home(&self, layout: &Layout, scale: f32, cx: &App) -> (Bounds<DevicePixels>, f32) {
+        let (display, state) = launch_bounds(layout, self.last, cx);
+        // Its display may have been unplugged since.
+        self.shown
+            .filter(|_| display.is_some())
+            .unwrap_or_else(|| native::home(display, state.get_bounds(), scale))
     }
 }
 
@@ -103,6 +100,7 @@ impl Fleetop {
         self.main.handle = window.window_handle();
         crate::ui::theme::restyle(&self.layout, window, cx);
         Self::watch_close(window, cx);
+        self.focus_detail(window, cx);
         self.reopen_settings(window, cx);
     }
 
@@ -124,10 +122,13 @@ impl Fleetop {
         true
     }
 
-    pub fn handoff_to_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prepare_close(window, cx) {
+    /// Returns whether the window could close.
+    pub fn handoff_to_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let closes = self.prepare_close(window, cx);
+        if closes {
             window.remove_window();
         }
+        closes
     }
 
     fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -141,18 +142,7 @@ impl Fleetop {
     }
 
     pub fn save_window_size(&mut self, window: &Window) {
-        self.save_window_bounds(window, None);
-    }
-
-    /// Gives the closed main window the size it opens at next.
-    pub fn save_closed_bounds(&mut self, state: WindowBounds, target: Size<Pixels>) {
-        if self.main.remember(state, Some(target), &mut self.layout) {
-            self.layout.save();
-        }
-    }
-
-    pub fn save_window_bounds(&mut self, window: &Window, target: Option<Size<Pixels>>) {
-        if self.main.remember(state(window), target, &mut self.layout) {
+        if self.layout.remember_windowed_size(state(window)) {
             self.layout.save();
         }
     }
@@ -267,7 +257,6 @@ pub fn options(layout: &Layout, last: Option<Placement>, cx: &App) -> WindowOpti
         focus: crate::UI_SMOKE.get().is_none(),
         window_bounds: Some(bounds),
         display_id,
-        // No window_min_size: a tile may be resized freely.
         app_id: Some("fleetop".into()),
         #[cfg(target_os = "linux")]
         icon: Some(
@@ -303,27 +292,5 @@ pub fn state(window: &Window) -> WindowBounds {
         WindowBounds::Maximized(state.get_bounds())
     } else {
         state
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::MainWindow;
-    use crate::settings::Layout;
-    use gpui_kit::{Bounds, WindowBounds::*, WindowHandle, WindowId, point, px, size};
-
-    #[test]
-    fn an_animation_saves_the_size_it_ends_at() {
-        let mut main = MainWindow {
-            handle: WindowHandle::<gpui_kit::EmptyView>::new(WindowId::from(1)).into(),
-            last: None,
-        };
-        let shown = Bounds::new(point(px(360.), px(12.)), size(px(1200.), px(700.)));
-        let target = size(px(1200.), px(400.));
-        assert!(main.remember(Windowed(shown), Some(target), &mut Layout::default()));
-        assert_eq!(
-            main.last.map(|p| p.bounds),
-            Some(Windowed(Bounds::new(shown.origin, target)))
-        );
     }
 }

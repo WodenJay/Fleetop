@@ -7,7 +7,7 @@ mod summary;
 pub(super) use process_table::Table;
 
 use super::{Colors, MONO, chart, dot, dp, metrics, palette, row, scale, status, status_dot};
-use crate::{app::Fleetop, model::Snapshot};
+use crate::{app::Fleetop, model::Snapshot, peek::Part};
 use gpui_kit::{prelude::*, *};
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -29,13 +29,6 @@ impl Fleetop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.layout.tile {
-            self.toggle_tile(window, cx);
-            if let Some(animation) = &mut self.motion.tile {
-                animation.detail = Some((alias, origin));
-            }
-            return;
-        }
         self.show_detail(alias, origin, Table::default(), window, cx);
     }
 
@@ -60,6 +53,13 @@ impl Fleetop {
         cx.notify();
     }
 
+    /// Esc only reaches the app through a focused element.
+    pub(crate) fn focus_detail(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(detail) = self.overlays.detail() {
+            window.focus(&detail.focus, cx);
+        }
+    }
+
     pub(super) fn close_detail(&mut self, cx: &mut Context<Self>) {
         if let Some(detail) = self.overlays.detail_mut()
             && !detail.closing
@@ -77,11 +77,18 @@ impl Fleetop {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let p = palette(cx);
+        let tiled = self.peek.tiled();
+        // In a peek, the detail of the main window only fades out.
+        let fading = !tiled || self.overlays.detail().is_none();
+        let pages = if fading { self.pages(window) } else { 1. };
+        if pages == 0. || (fading && self.stats.open) {
+            return None;
+        }
         let monitoring = self.layout.shared.monitoring();
         if !monitoring.cpu() {
-            self.overlays.detail_mut()?.table.hide_cpu();
+            self.overlays.page_mut()?.table.hide_cpu();
         }
-        let detail = self.overlays.detail()?;
+        let detail = self.overlays.page()?;
         // A restored detail has no card until the first dashboard arrives.
         if !self.sessions.connected() && self.sessions.error.is_none() && !detail.closing {
             return None;
@@ -96,7 +103,9 @@ impl Fleetop {
                 .map(|host| (section, host))
         });
         let Some((section, host)) = current.filter(|_| !closing || elapsed < 0.34) else {
-            self.overlays.set_detail(None);
+            if !(tiled && fading) {
+                self.overlays.set_detail(None);
+            }
             return None;
         };
         let content_width = (width - 56.).min(1444.);
@@ -156,7 +165,7 @@ impl Fleetop {
         let body = div()
             .w(dp(content_width))
             .pt(dp(18.))
-            .pb(dp(100.))
+            .pb(dp(if tiled { 24. } else { 100. }))
             .child(back)
             .child(title)
             .children(if cpu_view {
@@ -215,6 +224,7 @@ impl Fleetop {
             .absolute()
             .inset_0()
             .occlude()
+            .opacity(pages)
             .track_focus(&detail.focus);
         if elapsed < 0.43 {
             window.request_animation_frame();
@@ -259,7 +269,11 @@ impl Fleetop {
                     })
                     .px(dp((width - content_width) / 2.))
                     .opacity(opacity.clamp(0., 1.))
-                    .child(body),
+                    .child(if tiled && !fading && !closing {
+                        super::fit_peek(Part::Page, body, 0., cx)
+                    } else {
+                        body
+                    }),
             ),
         )
     }

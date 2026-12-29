@@ -8,7 +8,7 @@ use fleetop_core::{
     daemon::{Client, Settings},
     settings::{self, Organization},
 };
-use gpui_kit::{Bounds, Pixels, Point, Size};
+use gpui_kit::{Pixels, Point, Size};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::fs;
@@ -125,9 +125,6 @@ pub struct Layout {
     pub users_view: bool,
     window_sizes: HashMap<Mode, Size<Pixels>>,
     window_origin: Option<Point<Pixels>>,
-    pub tile: bool,
-    tile_bounds: Option<Bounds<Pixels>>,
-    tile_shrink: Option<Pixels>,
     pub terminal: Terminal,
     #[serde(flatten)]
     pub shared: Settings,
@@ -660,7 +657,6 @@ args 42 1 {args}
         layout.scale = Scale::Large;
         layout.mode = Mode::Overview;
         layout.users_view = true;
-        layout.tile = true;
         layout.toggle("Training");
         layout.save();
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -669,7 +665,7 @@ args 42 1 {args}
         assert_eq!(restored.theme, Appearance::Nord);
         assert_eq!(restored.scale, Scale::Large);
         assert_eq!(restored.mode, Mode::Overview);
-        assert!(restored.users_view && restored.tile);
+        assert!(restored.users_view);
         assert!(restored.collapsed.contains("Training"));
     }
 

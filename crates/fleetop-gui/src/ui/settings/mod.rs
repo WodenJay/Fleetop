@@ -136,10 +136,7 @@ impl Fleetop {
             self.close_picker(false, window, cx);
             self.finish_settings(cx);
             self.settings = None;
-            // Esc only reaches the app through a focused element.
-            if let Some(detail) = self.overlays.detail() {
-                window.focus(&detail.focus, cx);
-            }
+            self.focus_detail(window, cx);
         } else {
             self.updates.update(cx, |updates, cx| updates.refresh(cx));
             self.settings = Some(SettingsPanel::open(self, None, window, cx));

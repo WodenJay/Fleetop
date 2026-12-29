@@ -207,7 +207,7 @@ pub(super) fn card(
         .child(status_dot(host, p))
         .children(organize::alert_bell(app, &host.alias))
         .child(name)
-        .when(app.filters.criteria.active(), |r| {
+        .when(app.criteria().active(), |r| {
             r.child(
                 div()
                     .flex_shrink_0()

@@ -52,22 +52,19 @@ impl Render for Stage {
                     .bg(rgb(p.bg))
                     .shadow(vec![shadow])
                     .overflow_hidden()
-                    .children(
-                        self.0
-                            .read(cx)
-                            .titlebar_fill(width)
-                            .map(|(height, opacity)| {
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .top_0()
-                                    .h(height)
-                                    .opacity(opacity)
-                                    .rounded_t(px(RADIUS * zoom))
-                                    .bg(rgb(p.title))
-                            }),
-                    )
+                    .children(self.0.read(cx).titlebar_fill(width, window).map(
+                        |(height, opacity)| {
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top_0()
+                                .h(height)
+                                .opacity(opacity)
+                                .rounded_t(px(RADIUS * zoom))
+                                .bg(rgb(p.title))
+                        },
+                    ))
                     .child(Content {
                         app: self.0.clone().into_any_element(),
                         size,

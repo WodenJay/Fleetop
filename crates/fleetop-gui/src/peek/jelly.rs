@@ -28,7 +28,9 @@ pub struct Shape {
 pub struct Pose {
     pub tall: f32,
     /// Fraction of the distance back to the main window.
-    pub(super) travel: f32,
+    pub travel: f32,
+    /// Opacity of the pages open in the main window. A peek shows only the grid.
+    pub pages: f32,
     wide: f32,
     opacity: f32,
     shadow: f32,
@@ -47,17 +49,11 @@ impl Pose {
     const fn all(share: f32) -> Self {
         Self {
             travel: 0.,
+            pages: 0.,
             tall: share,
             wide: share,
             opacity: share,
             shadow: share,
-        }
-    }
-
-    pub fn moving(progress: f32) -> Self {
-        Self {
-            travel: remaining(progress),
-            ..Self::OPEN
         }
     }
 
@@ -68,7 +64,8 @@ impl Pose {
         }
         let toward = |from: f32, share: f32| from + (1. - from) * share;
         Self {
-            travel: self.travel * remaining(progress),
+            travel: self.travel,
+            pages: self.pages,
             // Height leads and bounces harder; width follows about 7% later.
             tall: toward(self.tall, spring(progress, BOUNCE + 0.3)),
             wide: toward(self.wide, spring(1. - (1. - progress) / 0.93, BOUNCE)),
@@ -82,12 +79,27 @@ impl Pose {
     pub fn closing(self, progress: f32) -> Self {
         let left = remaining(progress);
         Self {
-            travel: self.travel * left,
+            travel: self.travel,
+            pages: self.pages,
             tall: self.tall * left,
             wide: self.wide * left,
             // Fades only once the box is small.
             opacity: self.opacity * (left / 0.15).min(1.),
             shadow: self.shadow * left,
+        }
+    }
+
+    /// Returns to full size from here, while the window flies.
+    pub fn restoring(self, progress: f32) -> Self {
+        let left = (1. - progress).powi(3);
+        let toward = |from: f32| 1. - (1. - from) * left;
+        Self {
+            travel: self.travel,
+            pages: self.pages,
+            tall: toward(self.tall),
+            wide: toward(self.wide),
+            opacity: toward(self.opacity),
+            shadow: toward(self.shadow),
         }
     }
 
@@ -140,37 +152,29 @@ pub struct Frame {
     source_scale: f32,
     work_top: DevicePixels,
     scale: f32,
-    /// The tallest the content may become.
+    /// The tallest the content may become. The stage has room for it from the start.
     cap: DevicePixels,
 }
 
 impl Frame {
-    pub fn peek(work: Bounds<DevicePixels>, scale: f32, window: Size<Pixels>) -> Self {
+    pub fn peek(work: Bounds<DevicePixels>, scale: f32, width: Pixels) -> Self {
         let cap = |available: DevicePixels| available.0 as f32 * MAX_SHARE;
-        let fit = |length: Pixels, available: DevicePixels| {
-            let length = (f32::from(length) * scale).min(cap(available));
-            DevicePixels(length.round() as i32)
-        };
-        let size = size(
-            fit(window.width, work.size.width),
-            fit(window.height, work.size.height),
-        );
-        let cap = DevicePixels(cap(work.size.height).round() as i32);
+        let cap = size(cap(work.size.width), cap(work.size.height));
+        let width = DevicePixels((f32::from(width) * scale).min(cap.width).round() as i32);
+        let cap = DevicePixels(cap.height.round() as i32);
         let origin = point(
-            work.left() + DevicePixels((work.size.width.0 - size.width.0) / 2),
+            work.left() + DevicePixels((work.size.width.0 - width.0) / 2),
             work.top() + device(TOP, scale),
         );
-        let content = Bounds::new(origin, size);
+        let content = Bounds::new(origin, size(width, cap));
         let shadow = device(SHADOW_BLUR * 3., scale);
-        let side = shadow + device_share(size.width, 0.03);
-        let below = shadow + device(SHADOW_DROP, scale) + device_share(size.height, 0.13);
-        // Leaving a tile may grow the content up to the cap while it shows.
-        let bottom = (content.bottom() + below).max(content.top() + cap + shadow);
+        let side = shadow + device_share(width, 0.03);
+        let below = shadow + device(SHADOW_DROP, scale) + device_share(cap, 0.13);
         Self {
             // The box slides out from behind the screen edge, not from a screen above.
             stage: Bounds::from_corners(
                 point(content.left() - side, work.top()),
-                point(content.right() + side, bottom),
+                point(content.right() + side, content.bottom() + below),
             ),
             content,
             source: content,
@@ -181,15 +185,31 @@ impl Frame {
         }
     }
 
-    /// Resizes the content to `height` of the main window, as far as the cap allows.
-    pub fn fit_height(&mut self, height: Pixels) {
-        let height = (f32::from(height) * self.scale).round() as i32;
-        self.content.size.height = DevicePixels(height.min(self.cap.0));
+    /// The share of the tallest height that content of `height` needs. `height` is in
+    /// logical pixels of the peek's screen.
+    pub fn share(&self, height: Pixels) -> f32 {
+        ((f32::from(height) * self.scale).ceil() / self.cap.0 as f32).min(1.)
+    }
+
+    pub fn reflows(&self) -> bool {
+        let width = |bounds: Bounds<DevicePixels>, scale| bounds.size.width.0 as f32 / scale;
+        (width(self.content, self.scale) - width(self.source, self.source_scale)).abs() > 1.
+    }
+
+    /// Resizes the content to a `share` of the tallest height. Its top stays.
+    pub fn resize(&mut self, share: f32) {
+        self.content.size.height = DevicePixels((self.cap.0 as f32 * share).round() as i32);
     }
 
     /// The content within the stage, the only part that takes the pointer.
     pub fn hit(&self) -> Bounds<DevicePixels> {
         Bounds::new(self.content.origin - self.stage.origin, self.content.size)
+    }
+
+    /// Like `hit`, but down to where a menu or note of the content may hang.
+    pub fn reach(&self) -> Bounds<DevicePixels> {
+        let hit = self.hit();
+        Bounds::new(hit.origin, size(hit.size.width, self.cap))
     }
 
     /// Keep the native window still, even when travelling between displays.
@@ -266,70 +286,77 @@ mod tests {
         )
     }
 
+    fn flying(travel: f32) -> Pose {
+        Pose {
+            travel,
+            ..Pose::OPEN
+        }
+    }
+
     #[test]
     fn a_peek_is_centered_at_the_top_of_the_work_area_and_capped() {
         // A 150% screen left of the primary one, below a 60 px menu bar.
         let work = area(-3000, 60, 3000, 1900);
-        let frame = Frame::peek(work, 1.5, size(px(1000.), px(600.)));
-        assert_eq!(frame.content, area(-2250, 78, 1500, 900));
+        let frame = Frame::peek(work, 1.5, px(1000.));
+        assert_eq!(frame.content, area(-2250, 78, 1500, 1710));
         // The stage never spills onto a screen above.
         assert_eq!(frame.stage.origin.y, DevicePixels(60));
         assert_eq!(frame.layout(Pose::OPEN, 1.5).bounds.top(), px(12.));
 
-        let frame = Frame::peek(work, 1.5, size(px(5000.), px(5000.)));
+        let frame = Frame::peek(work, 1.5, px(5000.));
         assert_eq!(frame.content, area(-2850, 78, 2700, 1710));
     }
 
     #[test]
     fn a_move_covers_both_displays_and_interpolates_in_desktop_pixels() {
         let main = area(98, 402, 1000, 600);
-        let mut frame = Frame::peek(area(-2400, 0, 2400, 1600), 1.5, size(px(1000.), px(600.)));
+        let mut frame = Frame::peek(area(-2400, 0, 2400, 1600), 1.5, px(1000.));
+        frame.resize(frame.share(px(600.)));
         frame.extend_from(main, 1.);
         assert_eq!(frame.stage.intersect(&main), main);
         // The stage can inherit a different DPI from the pointer's screen.
         let desktop =
             |pose| frame.layout(pose, 1.).bounds.to_device_pixels(1.) + frame.stage.origin;
-        assert_eq!(desktop(Pose::moving(0.)), main);
-        assert_eq!(desktop(Pose::moving(0.5)), area(-1438, 114, 1375, 825));
+        assert_eq!(desktop(flying(1.)), main);
+        assert_eq!(desktop(flying(0.25)), area(-1438, 114, 1375, 825));
         assert_eq!(desktop(Pose::OPEN), area(-1950, 18, 1500, 900));
     }
 
     #[test]
     fn a_move_scales_the_ui_and_restores_the_top_clip_on_the_lower_display() {
-        let mut frame = Frame::peek(area(0, 0, 1920, 1080), 1., size(px(1000.), px(600.)));
+        let mut frame = Frame::peek(area(0, 0, 1920, 1080), 1., px(1000.));
         frame.extend_from(area(0, -1200, 1500, 900), 1.5);
-        let start = frame.layout(Pose::moving(0.), 1.);
+        let start = frame.layout(flying(1.), 1.);
         assert_eq!(start.zoom, 1.5);
         assert!(start.clip_top <= start.bounds.top());
-        assert_eq!(frame.layout(Pose::moving(0.5), 1.).zoom, 1.125);
+        assert_eq!(frame.layout(flying(0.25), 1.).zoom, 1.125);
         let end = frame.layout(Pose::OPEN.closing(0.3), 1.);
         assert_eq!(end.zoom, 1.);
         assert_eq!(end.clip_top, px(-frame.stage.top().0 as f32));
     }
 
     #[test]
-    fn a_tile_in_a_peek_keeps_its_top_and_never_grows_past_the_cap() {
-        let mut frame = Frame::peek(area(0, 0, 1920, 1000), 1., size(px(1000.), px(500.)));
-
-        frame.fit_height(px(300.));
+    fn a_peek_is_as_tall_as_its_cards_up_to_the_cap() {
+        let mut frame = Frame::peek(area(0, 0, 1920, 1000), 1., px(1000.));
+        frame.resize(frame.share(px(300.)));
         assert_eq!(frame.content, area(460, 12, 1000, 300));
         assert_eq!(
             frame.layout(Pose::OPEN, 1.).bounds.size,
             size(px(1000.), px(300.))
         );
+        assert_eq!(frame.hit(), area(102, 12, 1000, 300));
+        assert_eq!(frame.reach(), area(102, 12, 1000, 900));
 
-        frame.fit_height(px(5000.));
+        frame.resize(frame.share(px(5000.)));
         assert_eq!(frame.content, area(460, 12, 1000, 900));
-        // The stage was made tall enough for that from the start.
-        assert!(frame.stage.bottom().0 >= 912 + SHADOW_DROP as i32);
-        assert_eq!(frame.hit(), area(102, 12, 1000, 900));
     }
 
     #[test]
     fn the_stage_leaves_room_for_overshoot_and_shadow() {
-        let window = size(px(1000.), px(500.));
-        let Frame { stage, content, .. } = Frame::peek(area(0, 0, 1920, 1040), 1., window);
-        let overshoot = Pose::CLOSED.opening(0.31).shape(window).height as i32;
+        let frame = Frame::peek(area(0, 0, 1920, 1040), 1., px(1000.));
+        let Frame { stage, content, .. } = frame;
+        let tallest = size(px(1000.), px(936.));
+        let overshoot = Pose::CLOSED.opening(0.31).shape(tallest).height as i32;
         assert!(stage.bottom().0 >= content.top().0 + overshoot + 60);
         assert!(stage.left().0 <= content.left().0 - 12 - 60);
     }

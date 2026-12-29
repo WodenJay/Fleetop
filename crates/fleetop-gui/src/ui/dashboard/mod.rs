@@ -19,6 +19,7 @@ use super::{
 use crate::{
     app::Fleetop,
     model::Snapshot,
+    peek::Part,
     settings::{PINNED, Section, UNREACHABLE},
 };
 use std::{cell::Cell, rc::Rc, time::Instant};
@@ -80,19 +81,7 @@ fn cards_width(width: f32) -> f32 {
 const GROUP_HEIGHT: f32 = 30.;
 const HEADING_HEIGHT: f32 = 22.;
 
-fn heading_gap(overview: bool) -> f32 {
-    if overview { 8. } else { 10. }
-}
-
 impl Fleetop {
-    /// Chrome that tiling removes above `bottom`, so the bottom card stays at the edge.
-    pub(super) fn dashboard_chrome(&self, bottom: Pixels) -> f32 {
-        let groups = self.motion.reorder.groups_above(bottom);
-        HEADING_HEIGHT
-            + heading_gap(self.layout.mode == crate::settings::Mode::Overview)
-            + GROUP_HEIGHT * groups as f32
-    }
-
     pub(super) fn dashboard(
         &self,
         width: f32,
@@ -113,12 +102,18 @@ impl Fleetop {
         let overview = self.layout.mode == crate::settings::Mode::Overview;
         let chrome = 1. - tile_progress;
         let cpu = self.layout.cpu_view();
-        let users = !cpu && self.layout.users_view && tile_progress == 0.;
+        let tiled = self.peek.tiled();
+        let users = !cpu && self.layout.users_view && !tiled;
+        let heading_gap = if overview { 8. } else { 10. };
+        let group_gap = if overview { 12. } else { 14. };
+        let padding = if overview { 14. } else { 20. };
+        // Everything that folds away on the way to a peek.
+        let mut folding = HEADING_HEIGHT + heading_gap + group_gap;
         let heading = row()
             .h(dp(HEADING_HEIGHT * chrome))
             .overflow_hidden()
             .opacity(chrome)
-            .mb(dp(heading_gap(overview) * chrome))
+            .mb(dp(heading_gap * chrome))
             .gap(dp(8.))
             .text_color(rgb(p.muted))
             .text_size(dp(11.))
@@ -201,13 +196,14 @@ impl Fleetop {
                     .child("Idle")
             });
         let mut content = div()
+            .relative()
             .w(dp(cards_width))
             .when_some(self.motion.switch_remaining(), |view, remaining| {
-                view.relative()
-                    .top(dp(6. * remaining))
-                    .opacity(1. - remaining)
+                view.top(dp(6. * remaining)).opacity(1. - remaining)
             })
-            .py(dp(if overview { 14. } else { 20. }))
+            .pt(dp(padding))
+            // The gap below the last group is enough in a peek.
+            .pb(dp(padding - group_gap * tile_progress))
             .child(heading.when(pin_zone, |row| {
                 row.relative().child(reorder.measure(PINNED.into())).child(
                     div()
@@ -219,10 +215,9 @@ impl Fleetop {
                         .child(PINNED),
                 )
             }))
-            .when(
-                !cpu && !users && self.filters.open && tile_progress == 0.,
-                |body| body.child(self.filter_panel(cx)),
-            )
+            .when(!cpu && !users && self.filters.open && !tiled, |body| {
+                body.child(self.filter_panel(cx))
+            })
             .children(self.layout.error.clone())
             .children(self.sessions.error.clone());
         if users {
@@ -252,6 +247,18 @@ impl Fleetop {
                 continue;
             }
             found = true;
+            // A group without cards leaves nothing behind in a peek.
+            let bare = collapsed || (hosts.is_empty() && !reorder.dragging());
+            folding += GROUP_HEIGHT;
+            let mut above = if overview { 6. } else { 8. };
+            let mut below = if overview { 4. } else { 6. };
+            let mut gap = group_gap;
+            if bare {
+                folding += gap + if collapsed { 0. } else { above + below };
+                above *= chrome;
+                below *= chrome;
+                gap *= chrome;
+            }
             let group = section.name.clone();
             let fold = self
                 .motion
@@ -351,7 +358,7 @@ impl Fleetop {
                 div()
                     .relative()
                     .child(reorder.measure(section.name.clone()))
-                    .mb(dp(if overview { 12. } else { 14. }))
+                    .mb(dp(gap))
                     .when(chrome > 0., |section| section.child(header))
                     .when(!collapsed || fold.is_some(), |body| {
                         // Clip a naturally sized grid so wrapping and card origins stay stable.
@@ -374,8 +381,8 @@ impl Fleetop {
                                         grid.grid()
                                             .grid_cols(columns)
                                             .gap(dp(8.))
-                                            .pt(dp(6.))
-                                            .pb(dp(4.))
+                                            .pt(dp(above))
+                                            .pb(dp(below))
                                     })
                                     .when(cpu && !overview, |grid| {
                                         let count =
@@ -383,11 +390,15 @@ impl Fleetop {
                                         grid.grid()
                                             .grid_cols(count)
                                             .gap(dp(12.))
-                                            .pt(dp(8.))
-                                            .pb(dp(6.))
+                                            .pt(dp(above))
+                                            .pb(dp(below))
                                     })
                                     .when(!cpu && !overview, |grid| {
-                                        grid.flex().flex_wrap().gap(dp(12.)).pt(dp(8.)).pb(dp(6.))
+                                        grid.flex()
+                                            .flex_wrap()
+                                            .gap(dp(12.))
+                                            .pt(dp(above))
+                                            .pb(dp(below))
                                     })
                                     .when(hosts.is_empty() && reorder.dragging(), |grid| {
                                         grid.child(
@@ -415,19 +426,18 @@ impl Fleetop {
             .id("dashboard")
             .flex_1()
             .min_h_0()
-            .when(chrome > 0., |d| {
-                d.overflow_y_scroll().track_scroll(&reorder.scroll)
-            })
-            .when(chrome == 0., |d| d.overflow_hidden())
+            .overflow_y_scroll()
+            .track_scroll(&reorder.scroll)
             .px(dp((width - cards_width) / 2.))
-            .child(
-                content
-                    .when(chrome == 0., |c| {
-                        c.relative().top(reorder.scroll.offset().y)
-                    })
-                    .when(!found, |c| {
-                        c.child(div().text_color(rgb(p.muted)).child("No matching hosts"))
-                    }),
-            )
+            .child({
+                let content = content.when(!found, |c| {
+                    c.child(div().text_color(rgb(p.muted)).child("No matching hosts"))
+                });
+                if tiled && self.staged(window) {
+                    super::fit_peek(Part::Grid, content, folding * chrome, cx)
+                } else {
+                    content
+                }
+            })
     }
 }
