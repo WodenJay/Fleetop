@@ -3,7 +3,7 @@
 ## Talk is cheap, show you the Fleetop
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/75f155d2-d74d-4589-9861-b89f5720383f" alt="Fleetop demo" width="50%">
+  <img src="https://github.com/user-attachments/assets/f81ffa54-a7a4-4b14-9621-661a86eaa383" alt="Fleetop demo" width="75%">
 </p>
 
 ## Installation
